@@ -155,6 +155,44 @@ class StatusLedgerTests(unittest.TestCase):
         self.assertIn("historical_unlinked_entries=1", result.stdout)
         self.assertIn("evaluation_pending_entries=1", result.stdout)
 
+    def test_uppercase_slug_is_recognized_as_report_target(self):
+        name = "2026-09-30-branch-D-without-approval-after-squash-merge.md"
+        report = self.root / "triage/2026-10-03.md"
+        report.write_text(
+            f"""# report
+## 対象 entry 一覧（1件）
+- {name}
+## 対策
+""",
+            encoding="utf-8",
+        )
+        self.assertEqual(status_ledger.target_names(report), {name})
+
+    def test_uppercase_slug_entry_gets_triaged_row_and_validates(self):
+        name = "2026-09-30-branch-D-without-approval-after-squash-merge.md"
+        (self.root / "entries/2026-08" / name).write_text("---\n---\n", encoding="utf-8")
+        (self.root / "triage/2026-10-03.md").write_text(
+            f"""# report
+## 対象 entry 一覧（1件）
+- {name}
+## 対策
+""",
+            encoding="utf-8",
+        )
+        result = self.run_cli("sync")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        rows = status_ledger.read_ledger(self.root / "triage/status.tsv")
+        self.assertEqual(rows[name]["triage_status"], "triaged")
+        self.assertEqual(rows[name]["last_triaged"], "2026-10-03")
+        validate = self.run_cli("validate")
+        self.assertEqual(validate.returncode, 0, validate.stdout + validate.stderr)
+
+    def test_slug_rule_still_rejects_underscore_and_non_iso_date(self):
+        for name in ("2026-09-30-bad_name.md", "2026-9-30-lower.md"):
+            with self.subTest(name=name):
+                self.assertIsNone(status_ledger.ENTRY_NAME_RE.fullmatch(name))
+                self.assertIsNone(status_ledger.TARGET_RE.fullmatch(f"- {name}"))
+
 
 if __name__ == "__main__":
     unittest.main()

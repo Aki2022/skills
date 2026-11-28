@@ -18,9 +18,9 @@ from datetime import date
 from pathlib import Path
 
 
-ENTRY_NAME_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9-]+\.md$")
+ENTRY_NAME_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}-[A-Za-z0-9-]+\.md$")
 DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
-TARGET_RE = re.compile(r"^- ([0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9-]+\.md)$")
+TARGET_RE = re.compile(r"^- ([0-9]{4}-[0-9]{2}-[0-9]{2}-[A-Za-z0-9-]+\.md)$")
 
 LEDGER_FIELDS = (
     "entry",

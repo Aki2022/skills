@@ -19,6 +19,13 @@ section_body() {
   ' "$file"
 }
 
+# has_user_path: exit 0 when stdin has a user-named absolute path.
+# The rule is in the comment above the check in check_file.
+has_user_path() {
+  sed -E -e 's#/(Users|home)/<user>#<USER>#g' -e 's#/Users/\\[|]#<PATTERN>#g' \
+    | grep -Eq '/(Users|home)/[^/[:space:]]+/'
+}
+
 check_file() {
   local file=$1
   [ -f "$file" ] || { error "$file" "file not found"; return; }
@@ -33,9 +40,14 @@ check_file() {
       || error "$file" "frontmatter missing ${key}:"
   done
 
-  if printf '%s\n' "$fm" | grep -Eq '/(Users|home)/[^/[:space:]]+/'; then
+  # User-named absolute path (/Users/<name>/, /home/<name>/) is flagged, except:
+  #   - the placeholder <user> in that position (/Users/<user>, /home/<user>)
+  #   - a grep alternation pattern: /Users/ directly followed by \| (/Users/\|)
+  # has_user_path rewrites only those prefixes, so a real name later on the
+  # same line is still flagged.
+  if printf '%s\n' "$fm" | has_user_path; then
     error "$file" "frontmatter contains a user-named absolute path"
-  elif grep -Eq '/(Users|home)/[^/[:space:]]+/' "$file"; then
+  elif has_user_path < "$file"; then
     error "$file" "entry contains a user-named absolute path"
   fi
 

@@ -238,7 +238,7 @@ python3 ~/.agents/skills/own-trouble-log/scripts/status_ledger.py --root "$ROOT"
    ```bash
    TARGETS() {
      awk '/^## 対象 entry 一覧/{on=1; next} on && /^## /{exit} on' "$1" \
-       | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9-]+\.md'
+       | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}-[A-Za-z0-9-]+\.md'
    }
    for report in "$ROOT"/triage/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].md; do
      [ -f "$report" ] && TARGETS "$report"
@@ -294,7 +294,7 @@ triaged=$(mktemp)
 for report in "$ROOT"/triage/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].md; do
   [ -f "$report" ] || continue
   awk '/^## 対象 entry 一覧/{on=1; next} on && /^## /{exit} on' "$report" \
-    | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9-]+\.md' || true
+    | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}-[A-Za-z0-9-]+\.md' || true
 done | sort -u > "$triaged"
 comm -13 "$triaged" \
   <(cd "$ROOT/entries" && find . -mindepth 2 -maxdepth 2 -type f -name '*.md' \

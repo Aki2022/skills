@@ -15,6 +15,7 @@ Read this file first. Do not scan all docs unless needed. Read the active workst
 ## Active Workstreams
 
 <!-- own-doc-update:generated active-workstreams begin -->
+- [WS-20261130-marketing-route-steps](workstreams/WS-20261130-marketing-route-steps.md) — own-marketing-route の手順を core の案内と突き合わせ、正典を決める · low · due none
 <!-- own-doc-update:generated active-workstreams end -->
 
 

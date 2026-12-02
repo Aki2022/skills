@@ -331,6 +331,12 @@ settings, lifting a recorded gate, or widening an envelope requires.
    alternative, deleting the directory recursively, matches a common deny rule and
    is refused, and a reviewer left to guess reaches for it. A creation
    instruction without a teardown instruction leaves worktrees behind.
+   Give each reviewer its own path (put the PR head sha or the attempt number in
+   `<tmpdir>`), so a leftover from an earlier reviewer cannot collide with the next
+   one. **A reviewer that is interrupted (a rate limit, a crash) never reaches its
+   teardown: when any reviewer ends, finished or failed, run `git worktree list`
+   yourself and `git worktree remove --force` any checkout of that reviewer that is
+   still there.**
    A shell-capable
    reviewer left to its own devices will `git checkout` the PR head in the
    shared tree, which moves the branch the loop itself is standing on and can

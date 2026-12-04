@@ -7,7 +7,7 @@ description: "成果物づくりの入口。LP・サイト・説明のページ�
 
 人はここに目的を伝える。ここが種類を判定し、手順書を 1 本選び、その手順の中で個別の skill を呼ぶ。
 
-持つものは 3 つ：**種類の判定**、**種類ごとの手順書**（`playbooks/`）、**プラクティスの正典**（`references/practice.md`）。道具（検査・生成・承認）は持たない。道具は個別の skill が持つ。
+持つものは 4 つ：**種類の判定**、**種類ごとの手順書**（`playbooks/`）、**媒体ごとの型**（`references/types/`）、**プラクティスと審査**（`references/practice.md`・`references/judging.md`）。道具（検査・生成・承認）は持たない。道具は個別の skill が持つ。
 
 ## 手順
 
@@ -56,4 +56,5 @@ description: "成果物づくりの入口。LP・サイト・説明のページ�
 - ここを通らずに個別の skill が直接呼ばれるのは止められない。個別の skill の説明文は変えていない。
 - `playbooks/persuade.md` は、own-web-build の「台本がある成果物」の手順（台本 → 組み方の計画 → カンプ → HTML）を使わない。同じ目的の道が 2 本ある。どちらで作ったかを報告に書く。
 - 説明するページの手順書は、実物で 1 度も試していない。
-- 根拠と決定は biz_ops の SPEC-deliverable-production-layers（Requirements 28〜36）と ADR-20261203-rough-before-script-and-practice-canon。
+- チラシ・ポスターの型は、実物で 1 度も試していない。
+- 根拠と決定は biz_ops の SPEC-deliverable-production-layers（Requirements 28〜41）と ADR-20261203-rough-before-script-and-practice-canon。

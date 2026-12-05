@@ -7,7 +7,7 @@ description: "成果物づくりの入口。LP・サイト・説明のページ�
 
 人はここに目的を伝える。ここが種類を判定し、手順書を 1 本選び、その手順の中で個別の skill を呼ぶ。
 
-持つものは 4 つ：**種類の判定**、**種類ごとの手順書**（`playbooks/`）、**媒体ごとの型**（`references/types/`）、**プラクティスと審査**（`references/practice.md`・`references/judging.md`）。道具（検査・生成・承認）は持たない。道具は個別の skill が持つ。
+持つものは 5 つ：**種類の判定**、**種類ごとの手順書**（`playbooks/`）、**媒体ごとの型**（`references/types/`）、**プラクティスと審査**（`references/practice.md`・`references/judging.md`）、**outline とページの検査と控え**（`scripts/outline_check.mjs`。使い方は `references/outline-check.md`）。それ以外の道具（検査・生成・承認）は持たない。個別の skill が持つ。
 
 ## 手順
 

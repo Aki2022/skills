@@ -87,10 +87,21 @@ def write_evidence(root):
     (root / 'docs/evidence/study-1/data.csv').write_text('a,b\n', encoding='utf-8')
 
 
-def write_directions(root, *directions, ssot=None, name=None):
+BRAND_ID = 'acme'
+
+
+def write_brand_core(root, record=None):
+    """The repository's brand core record. This check reads only its `brand` id (design-author check judges the rest), so
+    the fixture is the smallest record that has one."""
+    dump(layer_paths.path(root, 'brand_core'), {'schema_version': 1, 'brand': BRAND_ID} if record is None else record)
+
+
+def write_directions(root, *directions, ssot=None, name=None, brand_core=True):
     kwargs = {'ssot': ssot} if ssot is not None else {}
     write_repo(root, **kwargs)
     write_evidence(root)
+    if brand_core:
+        write_brand_core(root)
     for d in directions:
         dump(base_dir(root) / DIR / f'{name or d["id"]}.yaml', d)
     return base_dir(root)
@@ -110,7 +121,7 @@ def test_plain_outline_and_a_variant_pass_and_are_counted(tmp_path):
     write_directions(tmp_path, DIRECTION, VARIANT)
     rc, report = run_check(tmp_path)
     assert rc == 0, report['findings']
-    assert entry(report, 'ia-directions')['targets'] == {'directions': 2, 'proposals': 0, 'external_urls': 0}
+    assert entry(report, 'ia-directions')['targets'] == {'directions': 2, 'proposals': 0, 'external_urls': 0, 'brand_unverified': 0}
     assert entry(report, 'ia-directions', 'skipped') is None
 
 
@@ -126,7 +137,7 @@ def test_proposals_are_allowed_warned_and_counted(tmp_path):
     assert not codes(report), codes(report)  # nothing fails
     warns = [f for f in report['findings'] if f['level'] == 'warn' and f['code'] == 'IA_DIRECTION_PROPOSAL']
     assert len(warns) == 4
-    assert entry(report, 'ia-directions')['targets'] == {'directions': 1, 'proposals': 4, 'external_urls': 0}
+    assert entry(report, 'ia-directions')['targets'] == {'directions': 1, 'proposals': 4, 'external_urls': 0, 'brand_unverified': 0}
 
 
 def test_zero_outlines_is_not_an_error_and_says_zero_were_checked(tmp_path):
@@ -305,6 +316,16 @@ def mutate(case, root):
         msg['proofs'] = ['prf-0001', URL]
     elif case == 'external-url-only':
         msg['proofs'] = [URL, 'https://example.org/scale']
+    elif case == 'brand-mismatch':
+        d['brand'] = 'other-brand'
+    elif case == 'no-brand-core':
+        out['brand_core'] = False
+    elif case == 'brand-core-not-yaml':
+        out['brand_core_text'] = ': : [unclosed'
+    elif case == 'brand-core-without-id':
+        out['brand_core_record'] = {'schema_version': 1}
+    elif case == 'brand-core-bad-id':
+        out['brand_core_record'] = {'schema_version': 1, 'brand': 'Acme Corp'}
     elif case == 'proposal-target':
         d['target'] = PROPOSAL + '自治体の担当者'
     elif case == 'proposal-value':
@@ -320,7 +341,13 @@ def mutate(case, root):
 
 def build(case, root):
     spec = mutate(case, root)
-    base = write_directions(root, *spec['directions'], ssot=spec.get('ssot'), name=spec['name'])
+    base = write_directions(root, *spec['directions'], ssot=spec.get('ssot'), name=spec['name'],
+                            brand_core=spec.get('brand_core', True) and 'brand_core_record' not in spec and 'brand_core_text' not in spec)
+    if 'brand_core_record' in spec:
+        write_brand_core(root, spec['brand_core_record'])
+    if 'brand_core_text' in spec:
+        layer_paths.path(root, 'brand_core').parent.mkdir(parents=True, exist_ok=True)
+        layer_paths.path(root, 'brand_core').write_text(spec['brand_core_text'], encoding='utf-8')
     if spec['after']:
         spec['after'](base)
 
@@ -381,6 +408,78 @@ def test_findings_name_the_file_and_the_field(tmp_path):
     assert f['path'].endswith(f'{DIR}/lp-municipal.yaml') and 'message.value' in f['message'] and 'val-0099' in f['message']
 
 
+# ---- the outline's brand is the repository's brand core -----------------------------------------------------
+
+def brand_findings(report, code):
+    return [f for f in report['findings'] if f['code'] == code]
+
+
+@pytest.mark.parametrize('brand', ['default', BRAND_ID])
+def test_the_outline_brand_is_default_or_the_brand_core_id(tmp_path, brand):
+    write_directions(tmp_path, {**copy.deepcopy(DIRECTION), 'brand': brand})
+    rc, report = run_check(tmp_path)
+    assert rc == 0, report['findings']
+    assert not [f for f in report['findings'] if f['code'].startswith('IA_DIRECTION_BRAND')]
+    assert entry(report, 'ia-directions')['targets']['brand_unverified'] == 0
+
+
+def test_a_brand_that_is_not_the_brand_core_id_fails_and_names_both(tmp_path):
+    write_directions(tmp_path, {**copy.deepcopy(DIRECTION), 'brand': 'other-brand'})
+    rc, report = run_check(tmp_path)
+    [f] = brand_findings(report, 'IA_DIRECTION_BRAND_MISMATCH')
+    assert rc == 2 and f['level'] == 'fail'
+    assert 'other-brand' in f['message'] and BRAND_ID in f['message'] and 'default' in f['message']
+    assert f['path'].endswith(f'{DIR}/lp-municipal.yaml')
+
+
+def test_without_a_brand_core_each_outline_warns_and_is_counted_never_failed(tmp_path):
+    write_directions(tmp_path, DIRECTION, VARIANT, brand_core=False)
+    rc, report = run_check(tmp_path)
+    warns = brand_findings(report, 'IA_DIRECTION_BRAND_UNRESOLVED')
+    assert rc == 1 and not codes(report), report['findings']
+    assert [w['level'] for w in warns] == ['warn', 'warn'] and 'lp-municipal' in warns[0]['message']
+    assert entry(report, 'ia-directions')['targets'] == {'directions': 2, 'proposals': 0, 'external_urls': 0, 'brand_unverified': 2}
+
+
+def test_the_brand_is_not_checked_when_there_is_no_outline(tmp_path):
+    write_repo(tmp_path)
+    rc, report = run_check(tmp_path)
+    assert rc == 0 and not [f for f in report['findings'] if f['code'].startswith('IA_DIRECTION_BRAND')]
+
+
+def test_a_brand_core_that_cannot_give_its_id_fails_once_and_names_the_file(tmp_path):
+    write_directions(tmp_path, DIRECTION, VARIANT, brand_core=False)
+    write_brand_core(tmp_path, {'schema_version': 1})
+    rc, report = run_check(tmp_path)
+    found = brand_findings(report, 'IA_DIRECTION_BRAND_CORE_UNREADABLE')
+    assert rc == 2 and len(found) == 1 and found[0]['path'].endswith('brand-core.yaml'), report['findings']
+    assert not brand_findings(report, 'IA_DIRECTION_BRAND_MISMATCH')  # the unreadable record is not read as "another brand"
+
+
+def test_the_outline_brand_rule_reads_the_one_place_the_layer_rule_gives(tmp_path):
+    """The record is found through layer_paths (not a spelled path): moving its entry moves the check with it."""
+    write_directions(tmp_path, DIRECTION, brand_core=False)
+    elsewhere = layer_paths.path(tmp_path, 'design_dir', 'elsewhere.yaml')
+    dump(elsewhere, {'schema_version': 1, 'brand': BRAND_ID})
+    rc, report = run_check(tmp_path)
+    assert brand_findings(report, 'IA_DIRECTION_BRAND_UNRESOLVED') and rc == 1  # a file at another path is not the record
+
+
+def test_a_missing_brand_core_warning_does_not_stop_a_shipped_deliverable(repo):
+    put(repo, deck_outline())
+    layer_paths.path(repo, 'brand_core').unlink()
+    commit(repo, 'no brand core')
+    code, out, _ = ship(repo)
+    assert 'IA_DIRECTION_BRAND_UNRESOLVED' in gate_codes(out)  # the warning is carried to the gate's report ...
+    assert code == 1 and out['errors'] == [], out  # ... as a warning: the shipment is not stopped
+
+
+def test_a_brand_mismatch_stops_the_ship_gate_at_the_check_stage(repo):
+    put(repo, deck_outline(brand='other-brand'))
+    code, out, _ = ship(repo)
+    assert code == 2 and 'IA_DIRECTION_BRAND_MISMATCH' in gate_codes(out), out
+
+
 # ---- an https URL as a proof: accepted, counted, never fetched ------------------------------------------------
 
 def with_proofs(*proofs):
@@ -402,7 +501,7 @@ def test_an_https_url_proof_is_accepted_warned_per_entry_and_counted(tmp_path):
     assert [w['level'] for w in warns] == ['warn', 'warn']
     assert {w['detail']['text'] for w in warns} == {URL, 'https://example.org/scale'}
     assert all('message.proofs[' in w['message'] and '取得しない' in w['message'] for w in warns)
-    assert entry(report, 'ia-directions')['targets'] == {'directions': 1, 'proposals': 0, 'external_urls': 2}
+    assert entry(report, 'ia-directions')['targets'] == {'directions': 1, 'proposals': 0, 'external_urls': 2, 'brand_unverified': 0}
 
 
 def test_an_outline_whose_proofs_are_only_urls_is_allowed_and_the_note_still_appears(tmp_path):
@@ -417,7 +516,7 @@ def test_urls_and_proposals_are_counted_apart(tmp_path):
     write_directions(tmp_path, with_proofs(URL, PROPOSAL + '導入事例'))
     rc, report = run_check(tmp_path)
     assert not codes(report)
-    assert entry(report, 'ia-directions')['targets'] == {'directions': 1, 'proposals': 1, 'external_urls': 1}
+    assert entry(report, 'ia-directions')['targets'] == {'directions': 1, 'proposals': 1, 'external_urls': 1, 'brand_unverified': 0}
 
 
 def test_a_refused_url_is_not_counted_as_an_accepted_external_source(tmp_path):
@@ -709,6 +808,8 @@ def deck_outline(**over):
 
 
 def put(repo, d):
+    if not layer_paths.path(repo, 'brand_core').exists():
+        write_brand_core(repo)
     dump(base_dir(repo) / DIR / f'{d["id"]}.yaml', d)
     commit(repo, 'an outline')
 

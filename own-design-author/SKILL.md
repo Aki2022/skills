@@ -26,6 +26,8 @@ design-author check --repo <repo>
 
 カタログ全体を LLM のコンテキストに入れない。機械可読カタログをスクリプトで絞り、作業対象の差分・未定義mustと必要な原文だけを読む。`catalog/2026-10-14.json` の must 判定を編集者の勘で置き換えない。
 
+design が持つのは、ブランドの核・値（トークン）・媒体ごとの大きさの 3 つ。**ブランドの核**は `ux/design/brand-core.yaml` の 1 枚で、どのブランドか・性格を表す語（3〜5）・色とその役（広い面に敷いてよい色を含む）・書体・絵の調子・ロゴを、色と書体は token の id で指して書く。LP など広い面を持つ成果物の見た目はここから決める。`design-author check` が形・数・token の解決・コントラストを検査し、無い repo は失格にせず警告 1 件と `counts.brand_core` で見せる。承認はオーナーが核ごとに行い（`ds:web:brand-core:<id>`）、未承認は警告、`--ship` は止まる。builder がカンプから起こす案は同じ形で `ux/design/proposals/brand-core.yaml` に置き、採るときはファイルを移すだけ。ページが役どおりに使っているか・絵の調子は検査しない（人が見る）。書き方・検査の一覧・採用の手順は `references/brand-core.md`、雛形は `templates/brand-core.yaml`。
+
 ブランドの値は、オーナーの指定またはAI提案でトークンへ入れ、出所を `owner` / `proposal` / `reference:<id>` として記録する。値の状態は承認台帳から導く。AIが `approved` フラグを立てない。
 
 参照元を指定された場合だけ参照する。許可された参照元・ライセンスの確認は `own-brand-resolve` の現行方針に従う。その方針を本 skill から拡張しない。ロゴ・商標・固有ビジュアルは写さない。本家の英語UIからは和文 typography を写さず、未決定を報告する。参照値には `NOTICE` の出典行を付ける。

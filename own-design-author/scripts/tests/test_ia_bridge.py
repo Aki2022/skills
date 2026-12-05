@@ -61,6 +61,26 @@ def test_schema2_actual_check_has_counts_and_preserves_ds_approvals(project):
     validate_module_state(result['manifest']['web']['modules'])
 
 
+def test_an_outline_whose_brand_cannot_be_checked_does_not_change_the_design_exit_code(project):
+    """The information-architecture check warns on each outline when the repository has no brand core; the design check
+    says "brand core not defined" itself and keeps its exit code, so that same advisory is not forwarded to it a second time."""
+    approve(project)
+    root = attach(project)
+    outline = runpy.run_path(str(IA / 'scripts/tests/test_direction.py'))
+    outline['write_evidence'](root)
+    FIXTURE['dump'](lp.path(root, 'infoarch') / 'directions' / 'lp-municipal.yaml', outline['DIRECTION'])
+    result = check(project, ship=True)
+    assert result['exit_code'] == 0, (result['errors'], result['warnings'])
+    assert not any('IA_DIRECTION_BRAND' in w for w in result['warnings'])
+    assert [w for w in result['warnings'] if w.startswith('brand core not defined')]
+    # the IA check itself is not silenced: it still carries the warning, and counts the outline
+    run = subprocess.run([sys.executable, str(IA / 'scripts/infoarch_author.py'), 'check', '--root', str(root), '--date', '2026-12-05'],
+                         capture_output=True, text=True)
+    report = json.loads(run.stdout)
+    assert [f['code'] for f in report['findings'] if f['level'] == 'warn'] == ['IA_DIRECTION_BRAND_UNRESOLVED']
+    assert [e for e in report['executed'] if e['id'] == 'ia-directions'][0]['targets']['brand_unverified'] == 1
+
+
 @pytest.mark.parametrize('broken', ['ref', 'expiry', 'zero', 'corrupt', 'symlink'])
 def test_actual_ia_bad_inputs_make_l0_red(project, broken):
     root = attach(project)

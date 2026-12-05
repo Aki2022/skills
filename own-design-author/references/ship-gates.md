@@ -28,6 +28,8 @@ design-ship --repo . --doctor
 design-ship --repo . --channel web
 ```
 
+ブランドの核（`brand-core.yaml`）が repo にあって未承認なら、L0 の `--ship` が `ship gate: unapproved brand core` で止める（他の未承認の design 値と同じ）。核が無い repo は止めない（警告 `brand core not defined` だけ）。
+
 引数なしは全出荷チャネルの検査だけ。`--channel`を明示した場合だけ、合格後にその`ship_command`を実行する。
 deploy/export自体の認可を別途守る。実装テストから本番コマンドは実行しない。
 `--doctor`はチャネル宣言・有効化marker・scannerを保持するhookと現在の拡張を検査する。

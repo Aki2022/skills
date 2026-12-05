@@ -3,7 +3,7 @@
 # 印を付ける所は 3 つだけ：主のメッセージ・節（順と有無）・行動の文言。A/B と計測はこの id を指す。
 id: <成果物の id。例：lp-university>
 type: <lp | flyer | poster（references/types/ の型の名前）>
-brand: <default（repo の ux/design/）。ブランドが複数ある repo は、そのブランドの directory の id>
+brand: <default（この repo の唯一のブランド）か、ブランドの核（ux/design/brand-core.yaml）の brand の id>
 target: <セグメントの id。positioning に無ければ「提案：…」と書く>
 action:
   id: act-1

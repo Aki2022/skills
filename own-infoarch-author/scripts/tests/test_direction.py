@@ -27,6 +27,39 @@ ROUTE = SKILL.parent / 'own-deliverable-route'
 TABLE = json.loads((SKILL / 'fixtures/direction-red-cases.json').read_text(encoding='utf-8'))
 DIR = 'directions'
 PROPOSAL = '提案：'
+URL = 'https://example.org/survey/2026?lang=ja#results'
+# one red fixture per way a proofs URL is refused: the scheme, then the form of an https URL
+URL_SCHEME_CASES = {
+    'url-http': 'http://example.org/survey',
+    'url-http-uppercase': 'HTTP://example.org/survey',
+    'url-ftp': 'ftp://example.org/survey.csv',
+    'url-file': 'file:///etc/passwd',
+    'url-file-uppercase': 'FILE:///etc/passwd',
+    'url-javascript': 'javascript:alert(1)',
+    'url-data': 'data:text/html,hello',
+    'url-scheme-relative': '//example.org/survey',
+    'url-scheme-with-repo-uppercase': 'REPO:docs/evidence/measure.md',  # only a lower-case `repo:` marks a path
+}
+URL_FORM_CASES = {
+    'url-credentials': 'https://user:pass@localhost/survey',
+    'url-user-only': 'https://user@localhost/survey',
+    'url-no-host': 'https:///survey',
+    'url-port-only': 'https://:443/survey',
+    'url-no-slashes': 'https:example.org/survey',
+    'url-space': 'https://example.org/sur vey',
+    'url-trailing-space': 'https://example.org/survey ',
+    'url-newline': 'https://example.org/survey\nx',
+    'url-tab': 'https://example.org/sur\tvey',
+    'url-bell': 'https://example.org/sur\x07vey',
+    'url-zero-width': 'https://example.org/sur\u200bvey',
+    'url-no-break-space': 'https://example.org/sur\u00a0vey',
+    'url-backslash': 'https://example.org\\@evil.example/survey',
+    'url-backslash-in-path': 'https://example.org/a\\b',  # only the backslash is wrong here
+    'url-port-not-a-number': 'https://example.org:port/survey',
+    'url-port-out-of-range': 'https://example.org:99999/survey',
+    'url-host-underscore': 'https://exa_mple.org/survey',
+    'url-host-fullwidth': 'https://ｅｘａｍｐｌｅ.org/survey',
+}
 
 DIRECTION = {
     'id': 'lp-municipal', 'type': 'lp', 'brand': 'default', 'target': 'seg-0001',
@@ -77,7 +110,7 @@ def test_plain_outline_and_a_variant_pass_and_are_counted(tmp_path):
     write_directions(tmp_path, DIRECTION, VARIANT)
     rc, report = run_check(tmp_path)
     assert rc == 0, report['findings']
-    assert entry(report, 'ia-directions')['targets'] == {'directions': 2, 'proposals': 0}
+    assert entry(report, 'ia-directions')['targets'] == {'directions': 2, 'proposals': 0, 'external_urls': 0}
     assert entry(report, 'ia-directions', 'skipped') is None
 
 
@@ -93,7 +126,7 @@ def test_proposals_are_allowed_warned_and_counted(tmp_path):
     assert not codes(report), codes(report)  # nothing fails
     warns = [f for f in report['findings'] if f['level'] == 'warn' and f['code'] == 'IA_DIRECTION_PROPOSAL']
     assert len(warns) == 4
-    assert entry(report, 'ia-directions')['targets'] == {'directions': 1, 'proposals': 4}
+    assert entry(report, 'ia-directions')['targets'] == {'directions': 1, 'proposals': 4, 'external_urls': 0}
 
 
 def test_zero_outlines_is_not_an_error_and_says_zero_were_checked(tmp_path):
@@ -264,6 +297,14 @@ def mutate(case, root):
         out['directions'], out['after'] = [], lambda base: dump(base / 'outlines/lp-municipal.yaml', d)
     elif case == 'old-format-beside-new-dir':
         out['after'] = lambda base: dump(base / 'outlines/lp-old.yaml', {'schema_version': 3, 'id': 'lp-old'})
+    elif case in URL_SCHEME_CASES:
+        msg['proofs'] = ['prf-0001', URL_SCHEME_CASES[case]]
+    elif case in URL_FORM_CASES:
+        msg['proofs'] = ['prf-0001', URL_FORM_CASES[case]]
+    elif case == 'external-url-proof':
+        msg['proofs'] = ['prf-0001', URL]
+    elif case == 'external-url-only':
+        msg['proofs'] = [URL, 'https://example.org/scale']
     elif case == 'proposal-target':
         d['target'] = PROPOSAL + '自治体の担当者'
     elif case == 'proposal-value':
@@ -338,6 +379,173 @@ def test_findings_name_the_file_and_the_field(tmp_path):
     _, report = run_check(tmp_path)
     f = next(f for f in report['findings'] if f['code'] == 'IA_DIRECTION_REF_BROKEN')
     assert f['path'].endswith(f'{DIR}/lp-municipal.yaml') and 'message.value' in f['message'] and 'val-0099' in f['message']
+
+
+# ---- an https URL as a proof: accepted, counted, never fetched ------------------------------------------------
+
+def with_proofs(*proofs):
+    d = copy.deepcopy(DIRECTION)
+    d['message']['proofs'] = list(proofs)
+    return d
+
+
+def external_warns(report):
+    return [f for f in report['findings'] if f['code'] == 'IA_DIRECTION_EXTERNAL_PROOF']
+
+
+def test_an_https_url_proof_is_accepted_warned_per_entry_and_counted(tmp_path):
+    write_directions(tmp_path, with_proofs('prf-0001', URL, 'https://example.org/scale'))
+    rc, report = run_check(tmp_path)
+    assert rc == 1, report['findings']  # a warning, never a failure
+    assert not codes(report), codes(report)
+    warns = external_warns(report)
+    assert [w['level'] for w in warns] == ['warn', 'warn']
+    assert {w['detail']['text'] for w in warns} == {URL, 'https://example.org/scale'}
+    assert all('message.proofs[' in w['message'] and '取得しない' in w['message'] for w in warns)
+    assert entry(report, 'ia-directions')['targets'] == {'directions': 1, 'proposals': 0, 'external_urls': 2}
+
+
+def test_an_outline_whose_proofs_are_only_urls_is_allowed_and_the_note_still_appears(tmp_path):
+    write_directions(tmp_path, with_proofs(URL))
+    rc, report = run_check(tmp_path)
+    assert rc == 1 and not codes(report), report['findings']
+    assert len(external_warns(report)) == 1
+    assert entry(report, 'ia-directions')['targets']['external_urls'] == 1
+
+
+def test_urls_and_proposals_are_counted_apart(tmp_path):
+    write_directions(tmp_path, with_proofs(URL, PROPOSAL + '導入事例'))
+    rc, report = run_check(tmp_path)
+    assert not codes(report)
+    assert entry(report, 'ia-directions')['targets'] == {'directions': 1, 'proposals': 1, 'external_urls': 1}
+
+
+def test_a_refused_url_is_not_counted_as_an_accepted_external_source(tmp_path):
+    write_directions(tmp_path, with_proofs(URL, 'http://example.org/survey'))
+    rc, report = run_check(tmp_path)
+    assert rc == 2 and 'IA_DIRECTION_URL_SCHEME' in codes(report)
+    assert entry(report, 'ia-directions')['targets']['external_urls'] == 1  # only the https one
+    assert len(external_warns(report)) == 1
+
+
+@pytest.mark.parametrize('url', [
+    'https://example.org/',
+    'HTTPS://Example.ORG/Survey',                       # the scheme and the host are case-insensitive
+    'https://example.org',
+    'https://example.org:8443/a/b?x=1&y=2#frag',
+    'https://sub.example.co.jp/%E8%AA%BF%E6%9F%BB.pdf',  # percent-encoded path
+    'https://xn--eckwd4c7c.example/a',                   # a punycode host
+    'https://[2001:db8::1]/a',
+    'https://example.org/a,b;c=d',                       # commas and semicolons stay part of the URL
+    'https://example.org/path:with:colons',
+])
+def test_these_https_urls_are_accepted(tmp_path, url):
+    write_directions(tmp_path, with_proofs(url))
+    rc, report = run_check(tmp_path)
+    assert rc == 1 and not codes(report), (url, report['findings'])
+    assert entry(report, 'ia-directions')['targets']['external_urls'] == 1
+
+
+def test_the_check_reads_no_network_for_a_url_proof(tmp_path, monkeypatch):
+    """No fetch: opening a socket (or resolving a name) while the check runs is a failure of this test."""
+    import socket
+    import direction
+    m, report = _model_with_one_outline(tmp_path)
+    m.directions['lp-municipal'][1]['message']['proofs'] = [URL]
+    calls = []
+    monkeypatch.setattr(socket, 'getaddrinfo', lambda *a, **k: calls.append(('getaddrinfo', a)) or (_ for _ in ()).throw(OSError('no network')))
+    monkeypatch.setattr(socket.socket, 'connect', lambda *a, **k: calls.append(('connect', a)) or (_ for _ in ()).throw(OSError('no network')))
+    direction.check(m, report)
+    assert not calls and 'IA_DIRECTION_EXTERNAL_PROOF' in report.codes('warn'), (calls, report.codes())
+    source = (SKILL / 'scripts/direction.py').read_text(encoding='utf-8')
+    assert not re.search(r'^\s*(import|from)\s+(urllib\.request|http\.client|socket|requests|httpx|ssl)\b', source, re.M)
+
+
+def test_a_url_proof_does_not_stop_a_shipped_deliverable_or_its_release(repo):
+    """Unlike 「提案：…」, an external source is not held at the gate: the note is a warning and nothing more."""
+    d = deck_outline()
+    d['message']['proofs'] = ['prf-0002', URL]
+    put(repo, d)
+    code, out, _ = ship(repo)
+    assert code != 2 and 'IA_DIRECTION_PROPOSAL_AT_SHIP' not in gate_codes(out), out
+    code, out, _ = ship_cli(repo, 'release', '--root', str(repo), '--date', TODAY)
+    row = next(r for r in out['releases'] if r['script'] == 'deck-smb')
+    assert row['state'] != 'blocked' and row['hash'], row
+
+
+# ---- which kind a proofs entry is: one place, one order ---------------------------------------------------------
+
+@pytest.mark.parametrize('text,kind', [
+    ('prf-0001', 'id'),
+    ('seg-0001', 'id'),                                  # an id of another kind is still an id (the kind rule says it is wrong here)
+    (PROPOSAL + '導入事例', 'proposal'),
+    (PROPOSAL + 'https://example.org/x', 'proposal'),    # the mark wins
+    ('docs/evidence/measure.md', 'path'),
+    ('repo:docs/evidence/measure.md', 'path'),
+    ('repo:https://example.org/x', 'path'),              # an explicit `repo:` is always a path, whatever follows
+    ('repo:docs/a:b.md', 'path'),
+    ('docs/http-notes.md', 'path'),                      # `http` inside a path is not a scheme
+    ('http/readme.md', 'path'),
+    ('httpd.md', 'path'),
+    ('https.md', 'path'),
+    ('docs/https://x', 'path'),                          # a colon after a slash is inside a path
+    ('docs/evidence/study-1', 'path'),
+    ('C:\\data\\x.csv', 'path'),                         # a drive letter is not a scheme (it fails as a path outside the repository)
+    ('/etc/passwd', 'path'),
+    ('../outside.md', 'path'),
+    ('https://example.org/x', 'url'),
+    ('HTTPS://example.org/x', 'url'),
+    ('Https://example.org/x', 'url'),
+    ('http://example.org/x', 'url'),
+    ('HTTP://example.org/x', 'url'),
+    ('ftp://example.org/x', 'url'),
+    ('file:///etc/passwd', 'url'),
+    ('javascript:alert(1)', 'url'),
+    ('data:text/html,x', 'url'),
+    ('mailto:someone', 'url'),
+    ('REPO:docs/evidence/measure.md', 'url'),            # not the `repo:` prefix: refused as a scheme, with a hint
+    ('docs:2026/x.md', 'url'),                           # a first segment with a colon reads as a scheme: write `repo:docs:2026/x.md`
+    ('//example.org/x', 'url'),                          # scheme-relative
+    ('  https://example.org/x  ', 'url'),                # kind is read after trimming; the spaces then fail the URL's form
+])
+def test_proof_kind_is_decided_in_one_place_and_in_one_order(text, kind):
+    import direction
+    assert direction.proof_kind(text) == kind
+
+
+def test_a_path_that_holds_http_in_its_name_is_still_a_repo_path(tmp_path):
+    base = write_directions(tmp_path, with_proofs('docs/evidence/http-notes.md', 'repo:docs/https/readme.md', 'prf-0001'))
+    (tmp_path / 'docs/https').mkdir(parents=True)
+    (tmp_path / 'docs/evidence/http-notes.md').write_text('x', encoding='utf-8')
+    (tmp_path / 'docs/https/readme.md').write_text('x', encoding='utf-8')
+    rc, report = run_check(tmp_path)
+    assert rc == 0 and not external_warns(report), report['findings']
+    assert entry(report, 'ia-directions')['targets']['external_urls'] == 0
+    assert base.is_dir()
+
+
+def test_repo_prefix_keeps_a_url_looking_path_a_path_and_it_fails_as_a_path(tmp_path):
+    write_directions(tmp_path, with_proofs('repo:https://example.org/x'))
+    rc, report = run_check(tmp_path)
+    assert rc == 2 and 'IA_DIRECTION_PATH_MISSING' in codes(report)
+    assert not {'IA_DIRECTION_URL_SCHEME', 'IA_DIRECTION_URL_FORM', 'IA_DIRECTION_EXTERNAL_PROOF'} & {f['code'] for f in report['findings']}
+
+
+def test_a_url_is_only_a_proof_not_a_target_value_or_compare(tmp_path):
+    for field in ('target', 'value', 'compare'):
+        d = copy.deepcopy(DIRECTION)
+        if field == 'target':
+            d['target'] = URL
+        elif field == 'value':
+            d['message']['value'] = URL
+        else:
+            d['message']['compares'] = [URL]
+        root = tmp_path / field
+        root.mkdir()
+        write_directions(root, d)
+        rc, report = run_check(root)
+        assert rc == 2 and 'IA_DIRECTION_REF_INVALID' in codes(report), (field, report['findings'])
+        assert not external_warns(report)
 
 
 # ---- the borrowed lists: units ---------------------------------------------------------------------------------

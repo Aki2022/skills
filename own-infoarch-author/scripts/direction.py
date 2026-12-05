@@ -9,8 +9,15 @@ checks the file itself and what it points at, so that an outline placed in a rep
   type's section ids (omit, move, add), `variant.base` is an outline of this repository, `variant.changes` names only
   the axes that route compares;
 - `target`, `message.value`, `message.proofs`, `message.compares` that are ids exist in the positioning and are of the
-  right kind; a proof may be a path inside the repository, which must exist; an entry written 「提案：…」 is allowed
-  (the positioning does not have it yet, by design), counted and warned, and stops shipping (`proposal_entries`).
+  right kind; a proof may be a path inside the repository, which must exist, or an `https://` URL (see below); an
+  entry written 「提案：…」 is allowed (the positioning does not have it yet, by design), counted and warned, and stops
+  shipping (`proposal_entries`).
+
+A proof is one of three forms, and `proof_kind` is the one place that tells them apart: a positioning id (`prf-…`), a
+path inside the repository, or an external `https://` URL. A URL is checked for its form only and is NEVER fetched (no
+network in the check): that the page exists and says what the outline relies on is not verified here, which is why each
+URL is warned and counted (`url_entries`, `external_urls`). The judge or the owner reads the page. A URL does not stop
+shipping, unlike 「提案：…」.
 
 The name `outline` in the rest of this skill is the script's (v6 name kept: `m.outlines`, IA_OUTLINE_*); this one is
 `direction` in code (`m.directions`, IA_DIRECTION_*) and `directions/` on disk. The retired v6 `outlines/` is never read
@@ -19,7 +26,9 @@ and a file left there still fails (check.py, IA_OUTLINE_RETIRED), whatever forma
 from __future__ import annotations
 
 import re
+import unicodedata
 from pathlib import Path, PurePosixPath
+from urllib.parse import urlsplit
 
 import common  # noqa: F401  (puts the sibling skills' scripts on sys.path)
 import layer_paths
@@ -35,6 +44,12 @@ PROPOSAL_MARKS = ('提案：', '提案:')
 CHANGE_AXES = ('message', 'message.value', 'message.id', 'sections', 'sections.order', 'sections.presence', 'action',
                'action.label')
 SECTION_OPS = ('omit', 'move', 'add')  # the operations outline_lib.mjs `expectedSections` applies, in the order written
+PATH_MARK = 'repo:'
+# A scheme is two or more characters then `:`. One letter then `:` is a drive (`C:\\x`), which stays a path and fails as
+# one (outside the repository), exactly as before URLs were allowed.
+SCHEME = re.compile(r'[A-Za-z][A-Za-z0-9+.-]+:')
+HOSTNAME = re.compile(r'[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*')
+IPV6 = re.compile(r'[0-9a-f:.]*:[0-9a-f:.]*')
 KIND = {'target': 'seg', 'value': 'val', 'proofs': 'prf', 'compares': 'alt'}
 KIND_NAME = {'seg': 'セグメント', 'val': '提供価値', 'prf': '証拠', 'alt': '代替'}
 
@@ -52,6 +67,65 @@ def fields(d):
     return out
 
 
+def proof_kind(text):
+    """-> 'proposal' | 'id' | 'path' | 'url': what a proofs entry is. The ONE place that decides, in this order:
+
+    1. the 「提案：…」 mark;
+    2. a positioning id (`prf-0001`, and any other block's id: the field's kind rule then refuses it);
+    3. an explicit `repo:` prefix, which is always a path whatever follows (`repo:https://x` is a path that is not there);
+    4. a URL: scheme-relative `//host`, or a scheme of two or more characters then `:`, in any case (`HTTP://`, `FILE:`,
+       `javascript:`, and `REPO:`, which is not the prefix, are URLs and are refused by `url_problem`);
+    5. otherwise a path (`docs/http-notes.md`, `docs/https://x`: a colon after a slash is inside a path).
+
+    A repo path is never read as a URL and a URL never as a path. A path whose first segment holds a `:` (`docs:2026/x.md`)
+    reads as a scheme and fails loudly: write it `repo:docs:2026/x.md`."""
+    t = text.strip() if isinstance(text, str) else ''
+    if is_proposal(t):
+        return 'proposal'
+    if pm.ID_RE.fullmatch(t):
+        return 'id'
+    if t.startswith(PATH_MARK):
+        return 'path'
+    if t.startswith('//') or SCHEME.match(t):
+        return 'url'
+    return 'path'
+
+
+def url_problem(text):
+    """-> None when `text` is an acceptable external proof (an https URL of a readable form), else ('scheme' | 'form', why).
+    Reads the string only: no resolving, no request."""
+    if any(c.isspace() or unicodedata.category(c).startswith('C') for c in text):
+        return 'form', '空白か制御文字が入っている'
+    if '\\' in text:
+        return 'form', 'バックスラッシュが入っている（ブラウザは / と読むので、読み手によって指す先が変わる）'
+    scheme = SCHEME.match(text)
+    if scheme is None:
+        return 'scheme', 'スキームが https でない（// で始まるスキーム相対も受けない）'
+    if scheme.group()[:-1].lower() != 'https':
+        return 'scheme', f'スキームが {scheme.group()[:-1].lower()} で、https でない'
+    if not text[len('https:'):].startswith('//'):
+        return 'form', 'https:// で始まっていない'
+    try:
+        parts = urlsplit(text)
+        host, _ = parts.hostname, parts.port
+    except ValueError as exc:
+        return 'form', f'URL として読めない（{exc}）'
+    if '@' in parts.netloc:
+        return 'form', '資格情報（user:pass@ など）が入っている'
+    if not host:
+        return 'form', 'ホストが無い'
+    if not (HOSTNAME.fullmatch(host) or IPV6.fullmatch(host)):
+        return 'form', f'ホスト {host!r} が読めない（英数字・-・. だけ。日本語などのドメインは punycode で書く）'
+    return None
+
+
+def url_entries(d):
+    """[(where, text)] of the proofs written as an accepted https URL: counted and warned, never fetched."""
+    msg = d.get('message') or {}
+    return [(f'message.proofs[{i}]', p) for i, p in enumerate(msg.get('proofs') or [])
+            if proof_kind(p) == 'url' and url_problem(p) is None]
+
+
 def proposal_entries(d):
     """[(where, text)] of the entries that are still written 「提案：…」. They are counted and warned while producing,
     and a deliverable whose outline has any does not ship (ia_ship, release)."""
@@ -59,8 +133,11 @@ def proposal_entries(d):
 
 
 def summary(m):
-    """{'directions': files read, 'proposals': proposal entries in the outlines that read}: what `check` reports as done."""
-    return {'directions': len(m.direction_files), 'proposals': sum(len(proposal_entries(d)) for _, d in m.directions.values())}
+    """{'directions': files read, 'proposals': proposal entries, 'external_urls': accepted https URL proofs} in the outlines
+    that read: what `check` reports as done. The URLs are counted because the check does not fetch them."""
+    outlines = [d for _, d in m.directions.values()]
+    return {'directions': len(m.direction_files), 'proposals': sum(len(proposal_entries(d)) for d in outlines),
+            'external_urls': sum(len(url_entries(d)) for d in outlines)}
 
 
 # ---- loading ---------------------------------------------------------------------------------------------
@@ -106,7 +183,7 @@ def load(root, base, report):
 
 def _repo_path(root, text):
     """-> None when `text` (a repo path, with an optional `repo:`) names something inside the repository, else why not."""
-    raw = text.strip().removeprefix('repo:').strip()
+    raw = text.strip().removeprefix(PATH_MARK).strip()
     if not raw:
         return 'パスが空'
     if raw.startswith(('/', '~')) or PurePosixPath(raw).is_absolute() or re.match(r'[A-Za-z]:[\\/]', raw) or '\\' in raw:
@@ -121,15 +198,31 @@ def _repo_path(root, text):
     return None
 
 
+def _check_url(report, did, rel, where, text):
+    problem = url_problem(text)
+    if problem is None:
+        report.add('warn', 'IA_DIRECTION_EXTERNAL_PROOF',
+                   f'{did}.{where} は外部の URL。この検査は取得しない（ページがあるか・書いてある内容が証拠になるかは確かめていない。審査員かオーナーが読む）',
+                   rel, text=text)
+        return
+    which, why = problem
+    if which == 'scheme':
+        report.add('fail', 'IA_DIRECTION_URL_SCHEME',
+                   f'{did}.{where}: {why}。証拠に書ける URL は https:// だけ（repo のパスは repo: を付けて書く）: {text.strip()}', rel)
+    else:
+        report.add('fail', 'IA_DIRECTION_URL_FORM', f'{did}.{where}: URL の形が悪い。{why}: {text.strip()!r}', rel)
+
+
 def _check_reference(m, report, did, rel, where, kind, text):
-    if is_proposal(text):
+    how = proof_kind(text)
+    if how == 'proposal':
         report.add('warn', 'IA_DIRECTION_PROPOSAL',
                    f'{did}.{where} が提案の印のまま（positioning に無い。オーナーに positioning への追加を提案するか、決めて印を外す。印が残る間は出荷しない）',
                    rel, text=text.strip())
         return
     prefix = KIND[kind]
-    matched = pm.ID_RE.fullmatch(text.strip())
-    if matched:
+    if how == 'id':
+        matched = pm.ID_RE.fullmatch(text.strip())
         if matched.group(1) != prefix:
             report.add('fail', 'IA_DIRECTION_REF_INVALID',
                        f'{did}.{where} は {text.strip()} だが、ここに書けるのは{KIND_NAME[prefix]}の id（{prefix}-）', rel)
@@ -138,9 +231,13 @@ def _check_reference(m, report, did, rel, where, kind, text):
                            broken_code='IA_DIRECTION_REF_BROKEN', empty_code='IA_DIRECTION_REF_EMPTY')
         return
     if kind == 'proofs':
+        if how == 'url':
+            _check_url(report, did, rel, where, text)
+            return
         why = _repo_path(m.root, text)
         if why:
-            report.add('fail', 'IA_DIRECTION_PATH_MISSING', f'{did}.{where}: {why}（証拠の id（prf-）か repo のパスで書く）', rel)
+            report.add('fail', 'IA_DIRECTION_PATH_MISSING',
+                       f'{did}.{where}: {why}（証拠の id（prf-）、repo のパス、https の URL のどれかで書く）', rel)
         return
     report.add('fail', 'IA_DIRECTION_REF_INVALID',
                f'{did}.{where} は {text.strip()!r}。{KIND_NAME[prefix]}の id（{prefix}-）か、「提案：…」で書く', rel)

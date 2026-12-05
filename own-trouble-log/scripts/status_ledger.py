@@ -20,7 +20,10 @@ from pathlib import Path
 
 ENTRY_NAME_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}-[A-Za-z0-9-]+\.md$")
 DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
-TARGET_RE = re.compile(r"^- ([0-9]{4}-[0-9]{2}-[0-9]{2}-[A-Za-z0-9-]+\.md)$")
+TRIAGE_REPORT_RE = re.compile(
+    r"^(?P<date>[0-9]{4}-[0-9]{2}-[0-9]{2})(?:-(?P<sequence>[2-9]|[1-9][0-9]+))?\.md$"
+)
+TARGET_RE = re.compile(r"^- `?([0-9]{4}-[0-9]{2}-[0-9]{2}-[A-Za-z0-9-]+\.md)`?$")
 
 LEDGER_FIELDS = (
     "entry",
@@ -123,17 +126,19 @@ def target_names(report: Path) -> set[str]:
 
 
 def report_targets(root: Path) -> tuple[set[str], dict[str, str]]:
-    """Return the union and the latest report date for each target entry."""
+    """Return targets from daily reports and numbered same-day follow-ups."""
 
     union: set[str] = set()
     latest: dict[str, str] = {}
     reports = sorted(
-        (root / "triage").glob("[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].md")
+        report
+        for report in (root / "triage").glob(
+            "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*.md"
+        )
+        if TRIAGE_REPORT_RE.fullmatch(report.name)
     )
     for report in reports:
-        report_date = report.stem
-        if not DATE_RE.fullmatch(report_date):
-            continue
+        report_date = TRIAGE_REPORT_RE.fullmatch(report.name).group("date")
         for name in target_names(report):
             union.add(name)
             if report_date > latest.get(name, ""):

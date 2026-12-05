@@ -64,6 +64,25 @@ class StatusLedgerTests(unittest.TestCase):
 """,
             encoding="utf-8",
         )
+        (self.root / "triage/2026-08-26-2.md").write_text(
+            """# same-day follow-up
+## 対象 entry 一覧（1件）
+- `2026-08-28-gamma.md`
+## 対策
+""",
+            encoding="utf-8",
+        )
+        (self.root / "triage/2026-08-26-status-backfill.md").write_text(
+            """# non-triage dated report
+## 対象 entry 一覧
+- 2026-08-28-not-a-target.md
+""",
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            status_ledger.report_targets(self.root)[0],
+            {self.entry_a, self.entry_b, self.entry_c},
+        )
         result = self.run_cli("sync")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         rows = status_ledger.read_ledger(self.root / "triage/status.tsv")
@@ -71,7 +90,8 @@ class StatusLedgerTests(unittest.TestCase):
         self.assertEqual(rows[self.entry_a]["last_triaged"], "2026-08-16")
         self.assertEqual(rows[self.entry_b]["triage_status"], "triaged")
         self.assertEqual(rows[self.entry_b]["last_triaged"], "2026-08-26")
-        self.assertEqual(rows[self.entry_c]["triage_status"], "untriaged")
+        self.assertEqual(rows[self.entry_c]["triage_status"], "triaged")
+        self.assertEqual(rows[self.entry_c]["last_triaged"], "2026-08-26")
         self.assertEqual(set(rows), {self.entry_a, self.entry_b, self.entry_c})
 
     def test_sync_preserves_manually_updated_status(self):

@@ -4,8 +4,10 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 
+import item_checks
 import layer_paths
 import measurement_profiles
+import thin_layer
 
 
 def _relative(value):
@@ -117,6 +119,53 @@ def read_json(path):
     return json.loads(Path(path).read_text())
 
 
+def l0_target_count(counts):
+    """What L0 counted as ship targets: the items, or (a thin-layer repository has none) the checks of its floor. Zero is
+    never a pass, in either form."""
+    thin=counts.get('thin_layer')
+    return thin.get('floor',0) if isinstance(thin,dict) else counts.get('items',0)
+
+
+def validate_thin_layer(root,items,expected,l0_counts):
+    """The last line for a thin-layer repository: with no items there is nothing for the usual evidence to say, so the floor is
+    what proves anything was measured. -> False for a repository in the item format (nothing is read for it beyond the switch).
+
+    Fails closed: a thin-layer repository whose manifest has no floor, a shrunk floor, a page without every floor check
+    measured at zero, or no record of what its deviations did, is not ship evidence. L0 guards the same list; this is the
+    guard that still stands if L0's output was not what produced the evidence."""
+    from design_author import read_data  # deferred: design_author does not import this module
+    config_path=layer_paths.path(root,'design_config')
+    if not config_path.exists():return False
+    config=read_data(config_path)
+    if not isinstance(config,dict) or config.get('thin_layer') is not True:return False
+    manifest_path=layer_paths.path(root,'resolved','web.json')
+    if not manifest_path.is_file():raise ValueError('thin-layer repository without a resolved manifest; rerun L0')
+    manifest=read_json(manifest_path)
+    block=manifest.get('thin_layer')
+    if not isinstance(block,dict):raise ValueError('thin-layer repository whose manifest records no floor; rerun L0')
+    collect=(manifest.get('item_checks') or {}).get('collect')
+    problems=item_checks.verify_thin_floor({'floor':block.get('floor'),'collect':collect})
+    if problems:raise ValueError('; '.join(problems))
+    if (l0_counts.get('thin_layer') or {}).get('floor')!=len(block['floor']):
+        raise ValueError('L0 stage does not report the floor the manifest records')
+    record=items.get('thin_layer')
+    if not isinstance(record,dict):raise ValueError('thin-layer floor evidence missing from the item verification record')
+    checks=thin_layer.measured_checks(manifest)
+    if record.get('floor')!=sorted(c for c in checks if not c.startswith('rule:')) or record.get('rules')!=sorted(c for c in checks if c.startswith('rule:')):
+        raise ValueError('thin-layer floor evidence does not cover the checks the manifest asks for')
+    measured=record.get('measured')
+    if not isinstance(measured,dict) or sorted(measured)!=sorted(expected):
+        raise ValueError('thin-layer floor evidence does not cover every rendered target')
+    for label in expected:
+        row=measured[label]
+        if not isinstance(row,dict) or sorted(row)!=sorted(checks) or any(row[c]!=0 for c in checks):
+            raise ValueError('thin-layer floor evidence is partial, unmeasured or failing on '+label)
+    declared=sorted(d['id'] for d in manifest['item_checks'].get('deviations',[]))
+    if sorted(record.get('deviations') or {})!=declared:
+        raise ValueError('thin-layer record does not say what each declared deviation did')
+    return True
+
+
 def validate_web_result(root,result,urls):
     """Reject a zero/partial result even when an orchestrator exits successfully."""
     root=Path(root)
@@ -146,7 +195,9 @@ def validate_web_result(root,result,urls):
         if (afm.get('exit_code') not in (0,1) or record.get('pairs')!=pairs or record.get('uncovered')
                 or afm.get('judged')!=len(pairs) or len(record.get('verdicts',[]))!=len(pairs)):
             raise ValueError('partial or failed AFM stage')
-    if stages[0].get('exit_code') not in (0,1) or stages[0].get('counts',{}).get('items',0)<=0:
+    thin=validate_thin_layer(root,items,expected,stages[0].get('counts',{}))
+    # items are what L0 counts; a thin-layer repository has none, and its floor (checked just above) is the count that matters
+    if stages[0].get('exit_code') not in (0,1) or (not thin and stages[0].get('counts',{}).get('items',0)<=0):
         raise ValueError('zero or failed L0 stage')
     if stages[1].get('exit_code')!=0 or stages[1].get('targets')!=len(config['html']) or not config['html']:
         raise ValueError('zero, partial or failed L1 stage')

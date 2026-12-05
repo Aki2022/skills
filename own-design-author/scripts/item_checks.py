@@ -124,3 +124,49 @@ def route(item, evidence, tokens, rules, mapping, active):
     if missing:
         return 'uncovered', sorted(row['checkers']), 'design system has no ' + '/'.join(missing) + ' tokens to compare against'
     return 'machine', sorted(row['checkers']), ''
+
+
+# ---- the thin-layer floor -------------------------------------------------------------------------------------------
+# A repository that sets `thin_layer: true` has no items, so no item says which checks apply. The floor is the answer the
+# skill gives instead: every check it knows, for every deliverable. It is pinned in references/thin-floor.json so that a
+# floor that shrinks (or grows without a decision) is a loud error in L0 and in the ship contract, never a green run
+# that measured less.
+THIN_FLOOR_FILE = Path(__file__).resolve().parents[1] / 'references/thin-floor.json'
+
+
+def thin_floor(mapping=None):
+    """The floor the code defines: every COLLECTED check plus the checkers of every machine route in the map."""
+    mapping = mapping if mapping is not None else load_map()
+    routed = {c for row in mapping['routes'] if row['route'] == 'machine' for c in row['checkers']}
+    return {'checks': sorted(COLLECTED | routed), 'collected': sorted(COLLECTED)}
+
+
+def pinned_thin_floor():
+    data = json.loads(THIN_FLOOR_FILE.read_text())
+    if (not isinstance(data, dict) or data.get('schema_version') != 1 or not isinstance(data.get('checks'), list)
+            or not isinstance(data.get('collected'), list) or not data['checks'] or not data['collected']
+            or not set(data['collected']) <= set(data['checks'])):
+        raise ValueError('THIN_LAYER_FLOOR: the pinned floor (references/thin-floor.json) is empty or malformed')
+    return data
+
+
+def verify_thin_floor(block):
+    """Problems (a list of messages; empty = fine) with a manifest's floor. `block` is {'floor': [...], 'collect': [...]}:
+    the floor the manifest records and the checks it asks L2 to collect. Used by L0 and by the ship contract."""
+    try:
+        pinned = pinned_thin_floor()
+    except (OSError, ValueError) as exc:
+        return [str(exc)]
+    problems = []
+    floor = block.get('floor') if isinstance(block, dict) else None
+    if not isinstance(floor, list) or not floor:
+        problems.append('THIN_LAYER_FLOOR: the manifest has an empty floor; a thin-layer repository must be measured by the skill\'s floor')
+    elif sorted(floor) != sorted(pinned['checks']):
+        missing = sorted(set(pinned['checks']) - set(floor))
+        extra = sorted(set(floor) - set(pinned['checks']))
+        problems.append(f'THIN_LAYER_FLOOR: the manifest floor differs from the pinned floor (missing {missing[:5]}, unexpected {extra[:5]})')
+    collect = block.get('collect') if isinstance(block, dict) else None
+    if not isinstance(collect, list) or not set(pinned['collected']) <= set(collect):
+        lost = sorted(set(pinned['collected']) - set(collect if isinstance(collect, list) else []))
+        problems.append(f'THIN_LAYER_FLOOR: the manifest does not collect every floor check on every page (missing {lost[:5]}, {len(lost)} in all)')
+    return problems

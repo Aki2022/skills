@@ -19,7 +19,7 @@ from urllib.request import urlopen
 
 import layer_paths
 from design_author import git_root, read_data, CATALOG
-from ship_contract import validate_channels, validate_integration_gate, artifact_hashes, validate_web_result, safe_path
+from ship_contract import validate_channels, validate_integration_gate, artifact_hashes, validate_web_result, safe_path, l0_target_count
 from web_check import validation_endpoint
 # Git, refs, bases, predicted merges and the dispatcher check are shared with the IA ship gate.
 from ship_base import hook_free_env, git, read_push_refs, merge_bases, predicted_commit, dispatcher_propagates
@@ -132,7 +132,7 @@ def gate(root,name,channel,catalogs,*,deploy=False,source_commit=None,predicted=
     if local:
         if 'prepare_command' in channel:command(channel['prepare_command'],root,env,purpose='prepare')
         if clean_commit(root)!=(commit,tree):raise ValueError('preparation changed the committed source')
-    if l0.get('counts',{}).get('items',0)<=0:raise ValueError('zero L0 ship targets')
+    if l0_target_count(l0.get('counts',{}))<=0:raise ValueError('zero L0 ship targets')
     inputs=l0['manifest']['web']['input_hashes']
     tracked=set(git(root,'ls-files').splitlines())
     if any(layer_paths.rel('layers',name) not in tracked for name in inputs):

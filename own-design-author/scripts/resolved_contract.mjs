@@ -229,6 +229,22 @@ export function collectItemChecks(manifest) {
   const want = new Set(spec.collect || []);
   const results = {};
   for (const id of want) if (!id.startsWith('axe:')) results[id] = {checked:true, count:0, sample:[]};
+  // Deviations of a thin-layer repository (design.yaml `deviations`): one collected check, silenced inside a scope. A scope
+  // is the rendered targets it names ('*' = all; none named = all) and/or CSS selectors (the element or anything inside it).
+  // What each deviation matched and suppressed is reported, so one that never matches is visible rather than silent.
+  const deviations = spec.deviations || [];
+  const deviationStats = Object.fromEntries(deviations.map(d => [d.id, {matched:0, suppressed:0, invalid:[]}]));
+  const inTarget = d => !d.targets || d.targets.includes('*') || (spec.target !== undefined && d.targets.includes(spec.target));
+  const active = deviations.filter(inTarget);
+  for (const d of active) {
+    if (!d.selectors) { deviationStats[d.id].matched = 1; continue; }
+    for (const selector of d.selectors) {
+      try { deviationStats[d.id].matched += document.querySelectorAll(selector).length; }
+      catch { deviationStats[d.id].invalid.push(selector); }
+    }
+  }
+  const suppressedBy = (id, el) => active.find(d => d.check === id && !deviationStats[d.id].invalid.length
+    && (!d.selectors || d.selectors.some(selector => { try { return !!el.closest(selector); } catch { return false; } })));
   const describe = el => {
     const cls = String(el.getAttribute('class') || '').trim().split(/\s+/).filter(Boolean).slice(0, 2);
     return (el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + (cls.length ? '.' + cls.join('.') : '')).slice(0, 80);
@@ -236,6 +252,8 @@ export function collectItemChecks(manifest) {
   const add = (id, el, detail) => {
     if (!want.has(id)) return;
     const row = results[id];
+    const deviation = suppressedBy(id, el);
+    if (deviation) { deviationStats[deviation.id].suppressed++; return; }
     row.count++;
     if (row.sample.length < 4) row.sample.push(detail ? describe(el) + ' ' + detail : describe(el));
   };
@@ -547,6 +565,6 @@ export function collectItemChecks(manifest) {
       row.sample = [String(error.message || error).slice(0, 120)];
     }
   }
-  return {presence, results, uncovered:['margin (auto centering is indistinguishable after layout)', 'pseudo-elements', 'shadow-dom',
+  return {presence, results, ...(deviations.length ? {deviations:deviationStats} : {}), uncovered:['margin (auto centering is indistinguishable after layout)', 'pseudo-elements', 'shadow-dom',
     'keyboard behaviour and state changes (no interaction is simulated)']};
 }

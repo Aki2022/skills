@@ -15,7 +15,8 @@
  * 反映されず「実際にどう見えているか」を測れない（v1 でこの誤りを踏んだ）。
  *
  * 使い方:
- *   node measure_render.mjs <url> --profile <id> --manifest ux/design/.resolved/web.json [--viewports 375,1280] [--schemes dark,light] [--json out.json] [--state '{"name":"open","steps":[{"click":"#open"}]}']
+ *   node measure_render.mjs <url> --profile <id> --manifest ux/design/.resolved/web.json [--viewports 375,1280] [--schemes dark,light] [--json out.json] [--state '{"name":"open","steps":[{"click":"#open"}]}'] [--target-label <env or env#state>]
+ *   --target-label: the gate's name for this render. Only a thin-layer repository's deviations scoped to targets read it.
  *
  * 閾値とプロファイル（当てる検査・当てない検査と理由・幅と配色）は own-design-author/references/measurement-profiles.json。
  * プロファイルを省く・知らない id を渡すと実行しない（合格にしない）。
@@ -57,6 +58,9 @@ catch { console.error('invalid --state; expected {"name":..., "steps":[...]} wit
 const viewportsFlag = flag("viewports", null);
 const schemesFlag = flag("schemes", null);
 const jsonOut = flag("json", null);
+// The rendered target this run measures (the gate's label: the URL's environment variable, or `<env>#<state>`). A thin-layer
+// repository's deviations may be scoped to targets; a run without a label matches only the deviations scoped to '*' or to selectors.
+const targetLabel = flag('target-label', undefined);
 // A report left by an earlier run must not outlive a run that stops, whatever the reason.
 let staleReportError = null;
 try { if (jsonOut && flag('environment', null) && existsSync(jsonOut)) unlinkSync(jsonOut); } catch (error) { staleReportError = error; }
@@ -798,7 +802,8 @@ for (const scheme of schemes) {
     await page.evaluate(kitSource);
     const data = await page.evaluate(collect, T);
     data.design = await page.evaluate(collectDesign, manifest);
-    data.item_checks = await page.evaluate(collectItemChecks, manifest);
+    data.item_checks = await page.evaluate(collectItemChecks, targetLabel === undefined ? manifest
+      : {...manifest, item_checks: {...manifest.item_checks, target: targetLabel}});
     stage='axe';
     data.axe = {violations:[], incomplete:[], unavailable:false};
     if (axePath && existsSync(axePath)) {
@@ -831,14 +836,24 @@ for (const scheme of schemes) {
       const wanted = Object.keys(axeItems).filter(id => (manifest.item_checks?.collect || []).includes(id));
       if (wanted.length) {
         const rules = wanted.flatMap(id => axeItems[id]);
-        const found = await page.evaluate(async rules => {
+        // A deviation (thin layer) silences one axe check inside its scope: its target and/or the nodes inside its selectors.
+        const devs = (manifest.item_checks?.deviations || []).filter(d => wanted.includes(d.check)
+          && (!d.targets || d.targets.includes('*') || (targetLabel !== undefined && d.targets.includes(targetLabel))));
+        const owner = Object.fromEntries(Object.entries(axeItems).flatMap(([id, ids]) => ids.map(rule => [rule, id])));
+        const found = await page.evaluate(async ({rules, devs, owner}) => {
           const result = await window.axe.run(document, {runOnly:{type:'rule', values:rules}});
-          return result.violations.map(v => ({id:v.id, targets:v.nodes.slice(0, 4).map(n => String(n.target).slice(0, 80)), count:v.nodes.length}));
-        }, rules);
+          return result.violations.map(v => ({id:v.id, nodes:v.nodes.map(n => {
+            const el = n.target.length === 1 && typeof n.target[0] === 'string' ? document.querySelector(n.target[0]) : null;
+            const by = devs.find(d => d.check === owner[v.id] && (!d.selectors
+              || (el && d.selectors.some(selector => { try { return !!el.closest(selector); } catch { return false; } }))));
+            return {target:String(n.target).slice(0, 80), by:by ? by.id : null};
+          })}));
+        }, {rules, devs, owner});
         for (const id of wanted) {
-          const hits = found.filter(v => axeItems[id].includes(v.id));
-          data.item_checks.results[id] = {checked:true, count:hits.reduce((n, v) => n + v.count, 0),
-            sample:hits.flatMap(v => v.targets).slice(0, 4)};
+          const nodes = found.filter(v => axeItems[id].includes(v.id)).flatMap(v => v.nodes);
+          const kept = nodes.filter(n => !n.by);
+          for (const n of nodes) if (n.by && data.item_checks.deviations?.[n.by]) data.item_checks.deviations[n.by].suppressed++;
+          data.item_checks.results[id] = {checked:true, count:kept.length, sample:kept.slice(0, 4).map(n => n.target)};
         }
       }
     } else data.axe.unavailable = true;

@@ -14,6 +14,10 @@ L0はkey・value_hash・approver・ISO dateを持つ行と媒体別JCS hashを�
 言葉の無い記録は道具が断る（`--owner-words` と `--approved-on` が必須）。言葉は記録の正しさを機械で証明しない。引用と日付を commit と PR に残し、後から人が辿れるようにする。
 承認方式の簡素化への同意は、個別のデザイン値への承認ではない。
 
+## 薄い層のトークン・逸脱・台帳の整理
+
+薄い層（`thin_layer: true`）では項目が無いので、トークンを直接承認する（`approve --prepare --must` が全トークン、`--token-group <グループ>` が 1 グループ。繰り返せる。グループはトークンのパスの最初の区切り）。逸脱は `--target ds:web:deviation:<id>`。オーナーの言葉と日付が要る点は同じ。項目の承認行を台帳から外すのは `design-author retire-approvals`（既定は dry run、`--apply` は言葉・日付・見せた計画の hash が要る）。詳細は `thin-layer.md`。
+
 ## 確認と記録
 
 ```sh

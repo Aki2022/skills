@@ -1,4 +1,5 @@
 # outline：成果物を作る前に書く。15 行くらいに収める。文案は書かない（文の正はページ）。
+# repo では ux/infoarch/directions/<id>.yaml に置く（own-infoarch-author の check が確かめる）。
 # 印を付ける所は 3 つだけ：主のメッセージ・節（順と有無）・行動の文言。A/B と計測はこの id を指す。
 id: <成果物の id。例：lp-university>
 type: <lp | flyer | poster（references/types/ の型の名前）>

@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
+import direction as dr
 import layer_paths  # on sys.path through common
 import outline as ol
 import positioning as pos
@@ -38,13 +39,17 @@ def _plans(root, oid):
     return [layer_paths.path(root, 'build', deliverable, 'plan.yaml') for deliverable in sorted(plan_check.find_plans(root, oid))]
 
 
-def digest(root, oid, script_rel, o):
-    """-> (hash or None, problems). None when the script cannot be bound (see the module doc)."""
+def digest(root, oid, script_rel, o, direction=None):
+    """-> (hash or None, problems). None when the script cannot be bound (see the module doc). `direction` is the outline
+    (directions/) of the same deliverable, when the repository has one: an entry in it still written 「提案：…」 blocks too."""
     root = Path(root)
     problems = []
     left = ol.proposals(o)
     if left:
         problems.append(f'提案の印が残る文案 {left} がある（承認依頼を作らない。証拠を足すか文を消す）')
+    held = dr.proposal_entries(direction) if direction else []
+    if held:
+        problems.append(f'outline に提案の印が残る項目 {[where for where, _ in held]} がある（承認依頼を作らない。positioning に足して承認を受けるか、決めて印を外す）')
     script_path = root / script_rel
     files = {'script': {}, 'plan': {}, 'outputs': {}}
     if script_path.is_file() and not script_path.is_symlink():
@@ -71,12 +76,12 @@ def digest(root, oid, script_rel, o):
     return (None if problems else pos.sha256(files)), problems
 
 
-def state(root, oid, script_rel, o, rows, shipped):
+def state(root, oid, script_rel, o, rows, shipped, direction=None):
     """-> {'script', 'key', 'shipped', 'hash', 'state', 'problems'} for one script against the ledger's `rows`."""
     out = {'script': oid, 'key': key(oid), 'shipped': shipped, 'hash': None, 'state': 'not-shipped', 'problems': []}
     if not shipped:
         return out
-    out['hash'], out['problems'] = digest(root, oid, script_rel, o)
+    out['hash'], out['problems'] = digest(root, oid, script_rel, o, direction)
     if out['hash'] is None:
         out['state'] = 'blocked'
     elif rows.get(out['key']) == out['hash']:
@@ -91,7 +96,7 @@ def states(m, rows):
     result = {}
     for oid, (rel, o) in sorted(m.outlines.items()):
         ch = m.channels.get(o['channel'])
-        result[oid] = state(m.root, oid, rel, o, rows, bool(ch and ch[1]['ship']))
+        result[oid] = state(m.root, oid, rel, o, rows, bool(ch and ch[1]['ship']), (m.directions.get(oid) or (None, None))[1])
     return result
 
 

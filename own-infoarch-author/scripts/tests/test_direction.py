@@ -1,0 +1,562 @@
+"""outline (the thin record written before a deliverable: ux/infoarch/directions/<id>.yaml): green fixtures, one red
+fixture per rule, the ship gate, and the guards that keep the two lists this check borrows from own-deliverable-route
+(the type names and sections, the variant axes) from drifting.
+
+Synthetic, generic fixtures only. Every red case runs the real CLI against a tmp repository and must fail with the
+condition's code; the green base is run first, so a red is the mutation's doing and not the fixture's."""
+import copy
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_check import DATE, SSOT, cli, codes, dump, write_repo  # noqa: E402
+from test_ship import TODAY, commit, repo, run_git, ship  # noqa: E402,F401  (repo is a fixture)
+from test_ship import cli as ship_cli, codes as gate_codes  # noqa: E402
+import layer_paths  # noqa: E402
+
+SKILL = Path(__file__).resolve().parents[2]
+ROUTE = SKILL.parent / 'own-deliverable-route'
+TABLE = json.loads((SKILL / 'fixtures/direction-red-cases.json').read_text(encoding='utf-8'))
+DIR = 'directions'
+PROPOSAL = '提案：'
+
+DIRECTION = {
+    'id': 'lp-municipal', 'type': 'lp', 'brand': 'default', 'target': 'seg-0001',
+    'action': {'id': 'act-1', 'label': '資料を請求する'},
+    'message': {'id': 'msg-1', 'value': 'val-0001',
+                'proofs': ['prf-0001', 'docs/evidence/measure.md', 'repo:docs/evidence/study-1'],
+                'compares': ['alt-0001']},
+    'tone': '丁寧で落ち着いた調子',
+    'sections': [{'omit': 'trust-strip'}, {'move': {'id': 'showcase', 'after': 'hero'}},
+                 {'add': {'id': 'x-scene', 'after': 'how', 'role': '使う場面が浮かぶ'}}],
+    'variant': {'base': None, 'changes': []},
+}
+VARIANT = {**copy.deepcopy(DIRECTION), 'id': 'lp-municipal-b',
+           'message': {**copy.deepcopy(DIRECTION['message']), 'value': 'val-0003'},
+           'variant': {'base': 'lp-municipal', 'changes': ['message.value', 'sections.order', 'action.label']}}
+
+
+def base_dir(root):
+    return layer_paths.path(root, 'infoarch')
+
+
+def write_evidence(root):
+    (root / 'docs/evidence/study-1').mkdir(parents=True, exist_ok=True)
+    (root / 'docs/evidence/measure.md').write_text('measured', encoding='utf-8')
+    (root / 'docs/evidence/study-1/data.csv').write_text('a,b\n', encoding='utf-8')
+
+
+def write_directions(root, *directions, ssot=None, name=None):
+    kwargs = {'ssot': ssot} if ssot is not None else {}
+    write_repo(root, **kwargs)
+    write_evidence(root)
+    for d in directions:
+        dump(base_dir(root) / DIR / f'{name or d["id"]}.yaml', d)
+    return base_dir(root)
+
+
+def run_check(root):
+    return cli('check', '--root', str(root), '--date', DATE)
+
+
+def entry(report, key, bucket='executed'):
+    return next((e for e in report[bucket] if e['id'] == key), None)
+
+
+# ---- green ---------------------------------------------------------------------------------------------------
+
+def test_plain_outline_and_a_variant_pass_and_are_counted(tmp_path):
+    write_directions(tmp_path, DIRECTION, VARIANT)
+    rc, report = run_check(tmp_path)
+    assert rc == 0, report['findings']
+    assert entry(report, 'ia-directions')['targets'] == {'directions': 2, 'proposals': 0}
+    assert entry(report, 'ia-directions', 'skipped') is None
+
+
+def test_proposals_are_allowed_warned_and_counted(tmp_path):
+    d = copy.deepcopy(DIRECTION)
+    d['target'] = PROPOSAL + '自治体の担当者（positioning に無い）'
+    d['message']['value'] = PROPOSAL + '運用の手間が減る（val-0001 を言い換えた）'
+    d['message']['proofs'] = ['prf-0001', PROPOSAL + '導入事例（まだ無い）']
+    d['message']['compares'] = [PROPOSAL + 'ほかの手段']
+    write_directions(tmp_path, d)
+    rc, report = run_check(tmp_path)
+    assert rc == 1, report['findings']
+    assert not codes(report), codes(report)  # nothing fails
+    warns = [f for f in report['findings'] if f['level'] == 'warn' and f['code'] == 'IA_DIRECTION_PROPOSAL']
+    assert len(warns) == 4
+    assert entry(report, 'ia-directions')['targets'] == {'directions': 1, 'proposals': 4}
+
+
+def test_zero_outlines_is_not_an_error_and_says_zero_were_checked(tmp_path):
+    write_repo(tmp_path)
+    rc, report = run_check(tmp_path)
+    assert rc == 0, report['findings']
+    skipped = entry(report, 'ia-directions', 'skipped')
+    assert skipped and '0 件' in skipped['reason'] and skipped['targets'] == {'directions': 0}
+    assert entry(report, 'ia-directions') is None
+
+
+def test_an_empty_directions_directory_is_zero_not_a_failure(tmp_path):
+    base = write_directions(tmp_path)
+    (base / DIR).mkdir(exist_ok=True)
+    (base / DIR / '.gitkeep').write_text('', encoding='utf-8')
+    rc, report = run_check(tmp_path)
+    assert rc == 0, report['findings']
+    assert entry(report, 'ia-directions', 'skipped')['targets'] == {'directions': 0}
+
+
+def test_blueprint_command_leaves_outlines_to_check_and_says_so(tmp_path):
+    broken = copy.deepcopy(DIRECTION)
+    broken['type'] = 'zine'
+    write_directions(tmp_path, broken)
+    rc, report = cli('blueprint', '--root', str(tmp_path), '--date', DATE)
+    assert 'IA_DIRECTION_TYPE_UNKNOWN' not in codes(report)  # the blueprint command reports the blueprint's side only
+    assert entry(report, 'ia-directions', 'skipped')['reason']
+
+
+def test_a_section_added_earlier_can_be_the_anchor_of_a_later_one(tmp_path):
+    d = copy.deepcopy(DIRECTION)
+    d['sections'] = [{'add': {'id': 'x-one', 'after': 'hero', 'role': 'a'}},
+                     {'add': {'id': 'x-two', 'after': 'x-one', 'role': 'b'}},
+                     {'omit': 'x-one'}]
+    write_directions(tmp_path, d)
+    rc, report = run_check(tmp_path)
+    assert rc == 0, report['findings']
+
+
+def test_the_same_outline_may_have_no_sections_and_no_variant(tmp_path):
+    d = {k: v for k, v in copy.deepcopy(DIRECTION).items() if k not in ('sections', 'variant', 'tone')}
+    write_directions(tmp_path, d)
+    rc, report = run_check(tmp_path)
+    assert rc == 0, report['findings']
+
+
+def test_a_poster_type_defined_only_by_a_heading_is_known(tmp_path):
+    d = {**copy.deepcopy(DIRECTION), 'type': 'poster', 'sections': [{'omit': 'offer'}]}
+    write_directions(tmp_path, d)
+    rc, report = run_check(tmp_path)
+    assert rc == 0, report['findings']
+
+
+# ---- red: one fixture per rule ------------------------------------------------------------------------------
+
+UNIT_CASES = {'types-dir-absent', 'types-table-broken'}
+SHIP_CONDITIONS = {'ship-proposal'}
+FIELD = {'missing-id': 'id', 'missing-type': 'type', 'missing-brand': 'brand', 'missing-target': 'target',
+         'missing-action-id': 'action.id', 'missing-action-label': 'action.label',
+         'missing-message-id': 'message.id', 'missing-message-value': 'message.value'}
+
+
+def drop(d, dotted):
+    node = d
+    *parents, last = dotted.split('.')
+    for key in parents:
+        node = node[key]
+    del node[last]
+
+
+def mutate(case, root):
+    """Write the repository for a red case: the green base with one thing broken."""
+    d, v = copy.deepcopy(DIRECTION), copy.deepcopy(VARIANT)
+    out = {'directions': [d], 'name': None, 'after': None}
+    msg = d['message']
+    if case in FIELD:
+        drop(d, FIELD[case])
+        out['name'] = 'lp-municipal'
+    elif case == 'template-placeholder':
+        d['action']['label'] = '<取ってほしい行動を 1 つ。ボタンに書く文言>'
+    elif case == 'key-misspelt':
+        d['varient'] = d.pop('variant')
+    elif case == 'name-differs-from-id':
+        out['name'] = 'lp-other'
+    elif case == 'two-files-one-id':
+        out['after'] = lambda base: dump(base / DIR / 'lp-copy.yaml', d)
+    elif case == 'type-zine':
+        d['type'] = 'zine'
+    elif case == 'unknown-target':
+        d['target'] = 'seg-0099'
+    elif case == 'unknown-value':
+        msg['value'] = 'val-0099'
+    elif case == 'unknown-proof':
+        msg['proofs'] = ['prf-0099']
+    elif case == 'unknown-compare':
+        msg['compares'] = ['alt-0099']
+    elif case == 'empty-value':
+        ssot = copy.deepcopy(SSOT)
+        ssot['values']['val-0003'] = {'state': 'empty', 'provenance': 'proposal'}
+        ssot['edges'] = [e for e in ssot['edges'] if 'val-0003' not in (e['from'], e['to'])]
+        out['ssot'] = ssot
+        msg['value'] = 'val-0003'
+    elif case == 'value-is-a-segment':
+        msg['value'] = 'seg-0001'
+    elif case == 'target-is-a-value':
+        d['target'] = 'val-0001'
+    elif case == 'compare-is-a-proof':
+        msg['compares'] = ['prf-0001']
+    elif case == 'target-free-text':
+        d['target'] = '自治体の担当者'
+    elif case == 'value-free-text':
+        msg['value'] = '運用の手間が減る'
+    elif case == 'proof-path-missing':
+        msg['proofs'] = ['docs/evidence/none.md']
+    elif case == 'proof-path-escapes':
+        (root.parent / 'outside.md').write_text('outside the repository', encoding='utf-8')
+        msg['proofs'] = ['../outside.md']
+    elif case == 'proof-path-absolute':
+        outside = root.parent / 'outside-abs.md'
+        outside.write_text('outside the repository', encoding='utf-8')
+        msg['proofs'] = [str(outside)]
+    elif case == 'proof-path-symlink-out':
+        outside = root.parent / 'outside-link.md'
+        outside.write_text('outside the repository', encoding='utf-8')
+        out['after'] = lambda base: (root / 'docs/evidence/link.md').symlink_to(outside)
+        msg['proofs'] = ['docs/evidence/link.md']
+    elif case == 'base-not-found':
+        v['variant']['base'] = 'lp-nowhere'
+        out['directions'] = [d, v]
+    elif case == 'base-is-self':
+        v['variant']['base'] = v['id']
+        out['directions'] = [d, v]
+    elif case == 'base-cycle':
+        d['variant'] = {'base': v['id'], 'changes': ['action.label']}
+        out['directions'] = [d, v]
+    elif case == 'change-unknown-axis':
+        v['variant']['changes'] = ['message.value', 'proofs']
+        out['directions'] = [d, v]
+    elif case == 'change-tone':
+        v['variant']['changes'] = ['tone']
+        out['directions'] = [d, v]
+    elif case == 'section-omit-unknown':
+        d['sections'] = [{'omit': 'nope'}]
+    elif case == 'section-move-unknown':
+        d['sections'] = [{'move': {'id': 'nope', 'after': 'hero'}}]
+    elif case == 'section-move-anchor-unknown':
+        d['sections'] = [{'move': {'id': 'showcase', 'after': 'nope'}}]
+    elif case == 'section-add-existing':
+        d['sections'] = [{'add': {'id': 'hero', 'after': 'how', 'role': 'dup'}}]
+    elif case == 'section-add-no-anchor':
+        d['sections'] = [{'add': {'id': 'x-new', 'role': 'no place'}}]
+    elif case == 'section-op-unknown':
+        d['sections'] = [{'swap': {'id': 'hero', 'with': 'how'}}]
+    elif case == 'section-op-two-keys':
+        d['sections'] = [{'omit': 'faq', 'move': {'id': 'how', 'after': 'hero'}}]
+    elif case == 'section-anchor-both':
+        d['sections'] = [{'move': {'id': 'how', 'after': 'hero', 'before': 'faq'}}]
+    elif case == 'section-omit-after-omit':
+        d['sections'] = [{'omit': 'faq'}, {'omit': 'faq'}]
+    elif case == 'stray-text-file':
+        out['after'] = lambda base: (base / DIR / 'notes.txt').write_text('x', encoding='utf-8')
+    elif case == 'stray-directory':
+        out['after'] = lambda base: (base / DIR / 'archive').mkdir()
+    elif case == 'old-format-in-outlines':
+        out['after'] = lambda base: dump(base / 'outlines/lp-municipal.yaml',
+                                         {'schema_version': 3, 'id': 'lp-municipal', 'channel': 'web', 'messages': {}})
+    elif case == 'new-format-in-outlines':
+        out['directions'], out['after'] = [], lambda base: dump(base / 'outlines/lp-municipal.yaml', d)
+    elif case == 'old-format-beside-new-dir':
+        out['after'] = lambda base: dump(base / 'outlines/lp-old.yaml', {'schema_version': 3, 'id': 'lp-old'})
+    elif case == 'proposal-target':
+        d['target'] = PROPOSAL + '自治体の担当者'
+    elif case == 'proposal-value':
+        msg['value'] = PROPOSAL + '運用の手間が減る'
+    elif case == 'proposal-proof':
+        msg['proofs'] = [PROPOSAL + '導入事例']
+    elif case == 'proposal-compare':
+        msg['compares'] = [PROPOSAL + 'ほかの手段']
+    else:
+        raise KeyError(case)
+    return out
+
+
+def build(case, root):
+    spec = mutate(case, root)
+    base = write_directions(root, *spec['directions'], ssot=spec.get('ssot'), name=spec['name'])
+    if spec['after']:
+        spec['after'](base)
+
+
+CONDITIONS = {c['id']: c for c in TABLE['conditions']}
+CASES = [c for c in TABLE['cases'] if c['id'] not in UNIT_CASES]
+
+
+def test_every_condition_has_a_red_case_and_every_case_names_a_condition():
+    named = {c['condition'] for c in TABLE['cases']}
+    assert set(CONDITIONS) - named == SHIP_CONDITIONS, 'a condition with no red case (the ship one is run by the ship tests)'
+    assert named <= set(CONDITIONS), named - set(CONDITIONS)
+    assert len({c['id'] for c in TABLE['cases']}) == len(TABLE['cases'])
+    assert {c['id'] for c in TABLE['cases']} >= UNIT_CASES
+
+
+def test_the_green_base_is_green(tmp_path):
+    write_directions(tmp_path, DIRECTION, VARIANT)
+    rc, report = run_check(tmp_path)
+    assert rc == 0, report['findings']
+
+
+@pytest.mark.parametrize('case', CASES, ids=[c['id'] for c in CASES])
+def test_red_case_fails_with_its_code(tmp_path, case):
+    root = tmp_path / 'repo'
+    root.mkdir()
+    build(case['id'], root)
+    condition = CONDITIONS[case['condition']]
+    rc, report = run_check(root)
+    found = [f for f in report['findings'] if f['code'] == condition['code']]
+    assert found, (case['id'], [(f['level'], f['code']) for f in report['findings']])
+    assert all(f['level'] == condition['level'] for f in found), found
+    assert rc == (2 if condition['level'] == 'fail' else 1), (rc, report['findings'])
+
+
+def test_a_new_format_file_in_outlines_is_never_accepted_and_names_the_new_place(tmp_path):
+    build('new-format-in-outlines', tmp_path)
+    rc, report = run_check(tmp_path)
+    retired = [f for f in report['findings'] if f['code'] == 'IA_OUTLINE_RETIRED']
+    assert rc == 2 and retired and DIR + '/' in retired[0]['message']
+    assert entry(report, 'ia-directions', 'skipped')['targets'] == {'directions': 0}  # it was not read as an outline
+
+
+def test_a_red_outline_does_not_hide_the_valid_ones_beside_it(tmp_path):
+    bad = {**copy.deepcopy(DIRECTION), 'id': 'lp-broken', 'type': 'zine'}
+    write_directions(tmp_path, DIRECTION, bad)
+    rc, report = run_check(tmp_path)
+    assert rc == 2 and 'IA_DIRECTION_TYPE_UNKNOWN' in codes(report)
+    assert entry(report, 'ia-directions')['targets']['directions'] == 2  # both were looked at; one failed
+
+
+def test_findings_name_the_file_and_the_field(tmp_path):
+    d = copy.deepcopy(DIRECTION)
+    d['message']['value'] = 'val-0099'
+    write_directions(tmp_path, d)
+    _, report = run_check(tmp_path)
+    f = next(f for f in report['findings'] if f['code'] == 'IA_DIRECTION_REF_BROKEN')
+    assert f['path'].endswith(f'{DIR}/lp-municipal.yaml') and 'message.value' in f['message'] and 'val-0099' in f['message']
+
+
+# ---- the borrowed lists: units ---------------------------------------------------------------------------------
+
+def make_types(path, files):
+    path.mkdir(parents=True, exist_ok=True)
+    for name, text in files.items():
+        (path / name).write_text(text, encoding='utf-8')
+    return path
+
+
+MINI = ('# mini\n\n<!-- outline_check: min_actions=3 -->\n\n## 節\n\n| id | 節 | 役 | 省けるか |\n| --- | --- | --- | --- |\n'
+        '| `a-top` | 最初 | 仮 | 省けない |\n| `b-mid` | 中ほど | 仮 | 省ける |\n')
+
+
+def _types_module():
+    import direction_types
+    return direction_types
+
+
+def test_types_reader_reads_names_and_sections_from_the_type_files(tmp_path):
+    types = _types_module()
+    d = make_types(tmp_path / 'types', {'mini.md': MINI, 'two.md': (
+        '## 一つ目（`first`）\n\n| id | 節 |\n| --- | --- |\n| `f-1` | x |\n\n## 二つ目（`second`）\n\n| id | 節 |\n| --- | --- |\n| `s-1` | y |\n'
+        '\n## 参考（`not-a-type`）\n\n- 表の無い見出し\n')})
+    loaded = types.load(d)
+    # a file is a type of its own name (its first table), as the route's JS reader takes it; a heading with a table is one too
+    assert sorted(loaded) == ['first', 'mini', 'second', 'two']
+    assert loaded['mini'] == ['a-top', 'b-mid'] and loaded['first'] == ['f-1'] and loaded['second'] == ['s-1']
+    assert 'not-a-type' not in loaded
+
+
+def test_types_reader_refuses_a_broken_table_and_a_missing_directory(tmp_path):
+    types = _types_module()
+    with pytest.raises(types.TypesError):
+        types.load(tmp_path / 'absent')
+    with pytest.raises(types.TypesError):
+        types.load(make_types(tmp_path / 'a', {'x.md': '# x\n\n本文だけで表が無い\n'}))
+    with pytest.raises(types.TypesError):
+        types.load(make_types(tmp_path / 'b', {'x.md': '## s\n\n| id | 節 |\n| --- | --- |\n| `a` | 1 |\n| `a` | 2 |\n'}))
+    with pytest.raises(types.TypesError):
+        types.load(make_types(tmp_path / 'c', {'x.md': '## s\n\n| 名前 | 節 |\n| --- | --- |\n| `a` | 1 |\n'}))
+    with pytest.raises(types.TypesError):
+        types.load(make_types(tmp_path / 'd', {}))  # no type file at all is not "no types"
+
+
+def _model_with_one_outline(root):
+    import check as ia_check
+    write_directions(root, DIRECTION)
+    report = ia_check.Report('check', DATE)
+    return ia_check.load(root, report), report
+
+
+@pytest.mark.parametrize('case', sorted(UNIT_CASES))
+def test_an_unreadable_types_source_fails_loudly_and_never_passes_the_type(tmp_path, case):
+    import direction
+    m, report = _model_with_one_outline(tmp_path)
+    assert m.directions
+    if case == 'types-dir-absent':
+        types_dir = tmp_path / 'no-such-types'
+    else:
+        types_dir = make_types(tmp_path / 'types', {'lp.md': '# lp\n\n表が無い\n'})
+    direction.check(m, report, types_dir=types_dir)
+    fails = [f.code for f in report.findings if f.level == 'fail']
+    assert fails.count('IA_DIRECTION_TYPES') == 1 and 'IA_DIRECTION_TYPE_UNKNOWN' not in fails, fails
+
+
+def test_no_types_are_needed_when_there_is_no_outline(tmp_path):
+    import check as ia_check
+    import direction
+    write_repo(tmp_path)
+    report = ia_check.Report('check', DATE)
+    m = ia_check.load(tmp_path, report)
+    direction.check(m, report, types_dir=tmp_path / 'no-such-types')
+    assert report.exit_code == 0 and not [f for f in report.findings if f.code.startswith('IA_DIRECTION')]
+
+
+# ---- drift guards: what this check borrows from own-deliverable-route -----------------------------------------
+
+NODE = shutil.which('node')
+
+
+def _js_sections(types_dir, name):
+    """The route reader's section ids, or None when it refuses (InputError)."""
+    proc = subprocess.run([NODE, '--input-type=module', '-e',
+                           'import {loadTypeSections} from "./outline_lib.mjs";'
+                           f'const t = loadTypeSections({json.dumps(name)}, {json.dumps(str(types_dir))});'
+                           'console.log(JSON.stringify(t.sections.map(s => s.id)));'],
+                          capture_output=True, text=True, cwd=str(ROUTE / 'scripts'))
+    return json.loads(proc.stdout) if proc.returncode == 0 else None
+
+
+@pytest.mark.skipif(NODE is None, reason='node is not installed: the Python reader is not compared with the route\'s JS reader')
+def test_the_python_types_reader_agrees_with_the_route_js_reader_on_every_type():
+    types = _types_module()
+    real = types.load(ROUTE / 'references/types')
+    assert {'lp', 'flyer', 'poster'} <= set(real)
+    for name, ids in real.items():
+        assert _js_sections(ROUTE / 'references/types', name) == ids, name
+
+
+@pytest.mark.skipif(NODE is None, reason='node is not installed: the Python reader is not compared with the route\'s JS reader')
+def test_the_python_types_reader_and_the_route_js_reader_accept_and_refuse_the_same_files(tmp_path):
+    """The route's own odd fixtures (a table with no id column, a file with no table, ...): one file at a time, both
+    readers read it the same way or both refuse it."""
+    types = _types_module()
+    fixtures = sorted((ROUTE / 'scripts/tests/fixtures/types').glob('*.md'))
+    assert len(fixtures) >= 3
+    for fixture in fixtures:
+        one = make_types(tmp_path / fixture.stem, {fixture.name: fixture.read_text(encoding='utf-8')})
+        theirs = _js_sections(one, fixture.stem)
+        try:
+            mine = types.load(one).get(fixture.stem)
+        except types.TypesError:
+            mine = None
+        assert mine == theirs, (fixture.name, mine, theirs)
+
+
+def test_variant_axes_are_the_route_check_s_axes():
+    import direction
+    source = (ROUTE / 'scripts/outline_lib.mjs').read_text(encoding='utf-8')
+    block = re.search(r'const AXIS_KEYS = \{(.*?)\n\};', source, re.S).group(1)
+    words = set(re.findall(r"'([a-z.]+)'", ' '.join(re.findall(r'\[([^\]]*)\]', block))))
+    assert words and set(direction.CHANGE_AXES) == words, (sorted(words), sorted(direction.CHANGE_AXES))
+
+
+def test_section_operations_are_the_route_check_s_operations():
+    import direction
+    source = (ROUTE / 'scripts/outline_lib.mjs').read_text(encoding='utf-8')
+    assert set(re.findall(r"name === '([a-z]+)'", source)) == set(direction.SECTION_OPS)
+
+
+def test_the_route_template_is_covered_by_the_schema():
+    """A key the template teaches must be one the schema accepts, or a repo that follows the template fails."""
+    template = yaml.safe_load((ROUTE / 'assets/outline.template.yaml').read_text(encoding='utf-8'))
+    schema = json.loads((SKILL / 'references/schema/direction.v1.schema.json').read_text(encoding='utf-8'))
+    props = schema['properties']
+    assert set(template) <= set(props), set(template) - set(props)
+    for key in ('action', 'message', 'variant'):
+        assert set(template[key]) <= set(props[key]['properties']), (key, set(template[key]) - set(props[key]['properties']))
+    assert set(schema['required']) <= set(template)
+
+
+def test_the_template_left_unfilled_fails_the_check(tmp_path):
+    text = (ROUTE / 'assets/outline.template.yaml').read_text(encoding='utf-8').replace('id: <成果物の id。例：lp-university>', 'id: lp-template')
+    base = write_directions(tmp_path)
+    (base / DIR).mkdir(exist_ok=True)
+    (base / DIR / 'lp-template.yaml').write_text(text, encoding='utf-8')
+    rc, report = run_check(tmp_path)
+    assert rc == 2 and 'IA_SCHEMA' in codes(report)
+
+
+# ---- ship gate -------------------------------------------------------------------------------------------------
+
+def deck_outline(**over):
+    d = {**copy.deepcopy(DIRECTION), 'id': 'deck-smb', 'type': 'flyer', 'target': 'seg-0002',
+         'message': {'id': 'msg-1', 'value': 'val-0002', 'proofs': ['prf-0002'], 'compares': ['alt-0003']},
+         'sections': []}
+    d.update(over)
+    return d
+
+
+def put(repo, d):
+    dump(base_dir(repo) / DIR / f'{d["id"]}.yaml', d)
+    commit(repo, 'an outline')
+
+
+def test_an_outline_without_proposals_does_not_stop_a_shipped_deliverable(repo):
+    put(repo, deck_outline())
+    code, out, _ = ship(repo)
+    assert code == 0, out
+    assert 'IA_DIRECTION_PROPOSAL_AT_SHIP' not in gate_codes(out)
+
+
+@pytest.mark.parametrize('where', ['target', 'value', 'proof', 'compare'])
+def test_an_outline_with_a_proposal_stops_the_shipped_deliverable_with_the_same_id(repo, where):
+    d = deck_outline()
+    if where == 'target':
+        d['target'] = PROPOSAL + '中小企業の経営者'
+    elif where == 'value':
+        d['message']['value'] = PROPOSAL + '少人数で回る'
+    elif where == 'proof':
+        d['message']['proofs'] = ['prf-0002', PROPOSAL + '導入事例']
+    else:
+        d['message']['compares'] = [PROPOSAL + 'ほかの手段']
+    put(repo, d)
+    code, out, _ = ship_cli(repo, 'check', '--root', str(repo), '--date', TODAY)
+    assert code == 1 and 'IA_DIRECTION_PROPOSAL' in [f['code'] for f in out['findings'] if f['level'] == 'warn'], out
+    code, out, _ = ship(repo)
+    assert code == 2 and 'IA_DIRECTION_PROPOSAL_AT_SHIP' in gate_codes(out), out
+    assert any('deck-smb' in e and PROPOSAL in e for e in out['errors']), out['errors']
+
+
+def test_such_an_outline_also_leaves_the_release_with_nothing_to_approve(repo):
+    """Same as a script with a proposal: the release approval cannot be bound, so `release` reports it blocked (no hash
+    for the owner to approve). Nothing here writes an approval."""
+    before = layer_paths.path(repo, 'ledger').read_text(encoding='utf-8')
+    d = deck_outline()
+    d['message']['value'] = PROPOSAL + '少人数で回る'
+    put(repo, d)
+    code, out, _ = ship_cli(repo, 'release', '--root', str(repo), '--date', TODAY)
+    row = next(r for r in out['releases'] if r['script'] == 'deck-smb')
+    assert code == 1 and row['state'] == 'blocked' and row['hash'] is None
+    assert any(PROPOSAL in p or 'outline' in p for p in row['problems']), row['problems']
+    assert layer_paths.path(repo, 'ledger').read_text(encoding='utf-8') == before  # an approval was not written
+
+
+def test_an_outline_with_a_proposal_does_not_stop_a_deliverable_that_is_not_shipped(repo):
+    """The gate reaches the deliverable whose script has the outline's id on a shipping channel. A draft script
+    (lp-municipal is on the draft web channel) and an id with no script are not stopped by it."""
+    for oid in ('lp-municipal', 'lp-with-no-script'):
+        d = deck_outline(id=oid)
+        d['message']['value'] = PROPOSAL + '少人数で回る'
+        put(repo, d)
+    code, out, _ = ship(repo)
+    assert code == 1 and 'IA_DIRECTION_PROPOSAL_AT_SHIP' not in gate_codes(out), out  # 1: the check still warns on each proposal
+
+
+def test_a_failing_outline_stops_the_ship_gate_at_the_check_stage(repo):
+    put(repo, deck_outline(type='zine'))
+    code, out, _ = ship(repo)
+    assert code == 2 and 'IA_DIRECTION_TYPE_UNKNOWN' in gate_codes(out), out

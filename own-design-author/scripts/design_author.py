@@ -185,18 +185,39 @@ def migrate_design(root, version, *, catalog_dir=CATALOG):
     return report
 
 
+def _tracked(root, paths):
+    """The paths git tracks (in the index). A directory that is not a git work tree tracks nothing."""
+    if not paths:
+        return set()
+    try:
+        run = subprocess.run(['git', '-C', str(root), 'ls-files', '-z', '--', *[os.path.relpath(p, root) for p in paths]],
+                             capture_output=True, text=True)
+    except OSError:
+        return set()
+    if run.returncode != 0:
+        return set()
+    return {Path(root) / name for name in run.stdout.split('\0') if name}
+
+
 def _clear_manifests(root):
+    """Remove stale generated output. Only generated, untracked files go: a file git tracks is the repository's own
+    (some repositories commit their generated manifests), so a failed check never deletes it. Returns the tracked ones it kept."""
+    candidates = []
     assets_index = layer_paths.path(root, 'assets_index')
     if assets_index.is_file() or assets_index.is_symlink():
-        assets_index.unlink()
+        candidates.append(assets_index)
     resolved = layer_paths.path(root, 'resolved')
     if resolved.is_symlink():
         resolved.unlink()
         raise ValueError('.resolved symlink was unlinked; its target was not modified')
     if resolved.is_dir():
-        for path in resolved.iterdir():
-            if path.is_file() and path.suffix in ('.json', '.css', '.cjs') and path.name != 'maintenance-stamp.json':
-                path.unlink()
+        candidates += [path for path in resolved.iterdir()
+                       if path.is_file() and path.suffix in ('.json', '.css', '.cjs') and path.name != 'maintenance-stamp.json']
+    kept = _tracked(root, candidates)
+    for path in candidates:
+        if path not in kept:
+            path.unlink()
+    return sorted(kept)
 
 
 def _anchor_text(path, anchor):
@@ -513,7 +534,7 @@ def check_design(root, *, catalog_dir=CATALOG, ship=False):
         layer_paths.guard(root)
         if not design.is_dir() or design.is_symlink():
             raise ValueError(f"{design_rel()}/ missing or symlink; run own-design-author init at git toplevel")
-        _clear_manifests(root)
+        kept_stale = _clear_manifests(root)
         config = read_data(inside_layer(root, 'design_config'))
         if not isinstance(config, dict) or set(config) - {'schema_version','skill_version','catalog_version','preset','media','items','retired_items','checks','modules','spec','maintenance','channels','integration_gate','layout_patterns','prohibitions','thin_layer','deviations','adopted_rules'}:
             raise ValueError('unknown design configuration fields')
@@ -956,6 +977,8 @@ def check_design(root, *, catalog_dir=CATALOG, ship=False):
             result['approval_required'].extend(ia['must_approval_keys'])
         # A repository with no brand core is told so (a warning and a count) but keeps the exit code it had: the notice is
         # advisory, so no CI, hook or factory that read 0 as green starts failing. A brand core that exists is not advisory.
+        if errors:  # a tracked generated file was not removed, so say it is stale rather than leave it looking current
+            errors.extend(f'tracked generated file left in place and stale: {os.path.relpath(kept, root)}; do not consume it until L0 passes' for kept in kept_stale)
         result['exit_code'] = 2 if errors else (1 if [w for w in warnings if not w.startswith(ADVISORY_WARNINGS)] else 0)
         counts['fulfillment'] = None if thin else (counts['defined']+counts['na'])/counts['items']  # a thin layer has no items to fulfil
         l0_targets = len(thin_floor['checks']) if thin else counts['items']
@@ -979,7 +1002,8 @@ def check_design(root, *, catalog_dir=CATALOG, ship=False):
         errors.append(str(exc).replace(str(Path(root).resolve()), '<repo>'))
         if design.is_dir() and not design.is_symlink():
             try:
-                _clear_manifests(root)
+                for kept in _clear_manifests(root):
+                    errors.append(f'tracked generated file left in place and stale: {os.path.relpath(kept, root)}; do not consume it until L0 passes')
             except (OSError, ValueError):
                 errors.append('generated output cleanup failed; do not consume generated files')
         result['exit_code'] = 2

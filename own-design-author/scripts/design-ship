@@ -9,4 +9,4 @@ while [ -L "$script_file" ]; do
   esac
 done
 script_dir=$(CDPATH= cd -- "$(dirname -- "$script_file")" && pwd)
-exec "${DESIGN_AUTHOR_PYTHON:-python3}" "$script_dir/ship.py" "$@"
+exec "$script_dir/dependency-python" --run "$script_dir/ship.py" "$@"

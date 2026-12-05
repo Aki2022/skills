@@ -24,6 +24,7 @@ from pathlib import Path
 SKILLS = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(SKILLS / 'own-design-author/scripts'))
 import layer_paths  # noqa: E402  (the one rule for where a repository keeps its layers)
+import dependency_python  # noqa: E402  (where the dependency interpreter is looked for)
 
 INFOARCH = SKILLS / 'own-infoarch-author/scripts/infoarch_author.py'
 RULES = SKILLS / 'own-design-author/references/allocation-rules.json'
@@ -79,7 +80,7 @@ def build(repo, screen, rules_path=RULES):
     with tempfile.TemporaryDirectory() as tmp:
         css = Path(tmp) / 'screen.css'
         css.write_text(css_for(rules), encoding='utf-8')
-        proc = subprocess.run([os.environ.get('DESIGN_AUTHOR_PYTHON') or sys.executable, str(INFOARCH), 'skeleton', '--root', str(repo), '--screen', screen, '--css', str(css)],
+        proc = subprocess.run([os.environ.get('DESIGN_AUTHOR_PYTHON') or dependency_python.resolve() or sys.executable, str(INFOARCH), 'skeleton', '--root', str(repo), '--screen', screen, '--css', str(css)],
                               capture_output=True, text=True)
     if proc.returncode != 0:
         raise ValueError(f'skeleton refused (exit {proc.returncode}): {proc.stdout.strip()[:300] or proc.stderr.strip()[:300]}')

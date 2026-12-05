@@ -282,8 +282,23 @@ def test_audit_screen_starts_itself_again_under_the_dependency_interpreter(tmp_p
     assert 'PyYAML' not in proc.stdout + proc.stderr, proc.stdout + proc.stderr
 
 
+def test_audit_screen_finds_the_default_interpreter_when_the_variable_is_not_set(tmp_path):
+    # The dependency interpreter exists in the documented default place under the data dir; the script must find it itself.
+    venv_python = tmp_path / 'home/.local/share/own-design-author/venv/bin/python'
+    venv_python.parent.mkdir(parents=True)
+    venv_python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding='utf-8')
+    venv_python.chmod(0o755)
+    proc = _run_without_yaml(tmp_path, {'HOME': str(tmp_path / 'home')}, drop=('XDG_DATA_HOME',))
+    assert 'PyYAML' not in proc.stdout + proc.stderr, proc.stdout + proc.stderr
+
+
 def test_audit_screen_without_the_dependency_interpreter_stops_and_says_which_variable(tmp_path):
-    proc = _run_without_yaml(tmp_path)
+    # a machine with nothing to find: an empty home (no default place) and a python3 on PATH without the dependencies
+    fakebin = tmp_path / 'fakebin'
+    fakebin.mkdir()
+    (fakebin / 'python3').write_text('#!/bin/sh\nexit 1\n', encoding='utf-8')
+    (fakebin / 'python3').chmod(0o755)
+    proc = _run_without_yaml(tmp_path, {'HOME': str(tmp_path / 'empty-home'), 'PATH': f'{fakebin}:/usr/bin:/bin'}, drop=('XDG_DATA_HOME',))
     assert proc.returncode == 2 and 'PyYAML' in proc.stdout and 'DESIGN_AUTHOR_PYTHON' in proc.stdout, proc.stdout + proc.stderr
 
 

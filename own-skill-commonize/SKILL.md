@@ -40,7 +40,7 @@ skill の探索規則が一致しない。Claude Code v2.1.277 以降はリポ�
 | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
 | グローバル・skill          | `~/.agents/skills/`（**nix 管理外・書き込み可**。ここは従来どおり）                                                                                               | `~/.claude/skills`、`~/.codex/skills` ほか                              |
 | グローバル・静的設定 27 件 | **nix-darwin flake repo の `home/agent-config/<相対パス>`**（実ファイル・書き込み可・git 管理下）。`~/.agents/AGENTS.md` 等はその**描画先**であって編集元ではない | `~/.claude/CLAUDE.md`、`~/.codex/AGENTS.md`、`~/.gemini/GEMINI.md` ほか |
-| グローバル・ツール固有共有 | `~/.agents/<tool>/`配下。Claude例: `commands/`、非秘密の`mcp.json`。Codex例: `hooks.json`、`agents/`（`AGENTS.override.md` は**共有してはいけない** — 下記）      | primary/secondaryを含む各tool configuration directoryの対応path         |
+| グローバル・ツール固有共有 | `~/.agents/<tool>/`配下。Claude例: `commands/`、非秘密の`mcp.json`。Codex例: `hooks.json`、`agents/`、`rules/default.rules`（`AGENTS.override.md` は**共有してはいけない** — 下記）      | primary/secondaryを含む各tool configuration directoryの対応path         |
 | リポジトリ単位             | `<repo>/AGENTS.md`、`<repo>/.agents/skills/`、必要なら`<repo>/.agents/<tool>/`                                                                                    | `.claude/skills` 等。`CLAUDE.md` は互換性が必要な場合だけ               |
 
 `.agents/` を正典にする理由: `.agents` はツール非依存の中立な名前で、どの道具にも属さないため。
@@ -353,6 +353,18 @@ Claude の `settings.json` は permission や environment という account 固�
 へ手で書くことになり、それ自体が次の分岐の種になる。SessionStart の入口は
 `scripts/check_session_fast.sh` の 1 本だけにし、**検査を足すときはその中に足す**。
 現在の中身は配線検査と hook 一致検査の 2 つで、合わせて 0.09 秒。
+
+### Codex の許可の一覧（execpolicy rules）
+
+`~/.agents/codex/rules/default.rules` を正典にし、3 席の `rules/default.rules` から symlink する
+（biz_ops `ADR-20261205-share-codex-execpolicy-rules`）。hooks.json と違い **nix の読み取り専用の
+場所に置かない**。Codex は「常に許可」を押すとこの一覧に行を書き足すので、書けない場所に置くと
+その記録が消える。1 席で許可すると全席に効く — **許可の拡大も全席に同時に及ぶ**ので、
+`curl -s -X POST` や `bq query` のような広い prefix は入れない。
+
+書き換えたら、各席の path で `codex execpolicy check --rules <席>/rules/default.rules -- <command>` を
+流して確かめる。許したくない形（例: `crontab -r`）が `allow` にならないこと、わざと広くした一覧では
+`allow` になること（検査が空振りでないこと）を両方見る。
 
 ### Antigravity / Gemini CLI の hook
 
@@ -873,12 +885,13 @@ python3 scripts/sync_per_skill_aliases.py \
 正典:   .agents/AGENTS.md          .agents/skills/
         .agents/claude/commands/    .agents/claude/mcp.json（非秘密のみ）
         .agents/codex/hooks.json    .agents/codex/agents/
+        .agents/codex/rules/default.rules（承認なしで動かすコマンドの一覧。書き込み可・nix 管理外）
 repo:   AGENTS.md 単独が標準         CLAUDE.md → AGENTS.md は互換用のみ
 別名:   ~/.claude/CLAUDE.md → ~/.agents/AGENTS.md（globalでは引き続き必要）
         .claude/skills → .agents/skills
         .codex/AGENTS.md → ...      .codex/skills/<name> → .agents/skills/<name>
         各Claude accountのcommands/mcp.json → .agents/claude/...
-        各Codex accountのhooks.json/agents → .agents/codex/...
+        各Codex accountのhooks.json/agents/rules/default.rules → .agents/codex/...
 禁止:   AGENTS.override.md（置換仕様。あると正典 AGENTS.md が読まれない）
 account home: 無印=main、-seat2=二席目、-private=旧personal（Claude/Codex共通）
 分離:   auth / session / history / project state / log / cache

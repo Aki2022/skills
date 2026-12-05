@@ -28,6 +28,7 @@ SKILLS = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(SKILLS / 'own-design-author/scripts'))
 import layer_paths  # noqa: E402  (the one rule for where a repository keeps its layers)
 import layout_overrides  # noqa: E402  (what an override row stands on, and whether the owner approved it)
+import dependency_python  # noqa: E402  (where the dependency interpreter is looked for)
 
 MEASURE = Path(__file__).resolve().parent / 'measure_screen.mjs'
 RULES = SKILLS / 'own-design-author/references/allocation-rules.json'
@@ -38,14 +39,14 @@ REEXEC_GUARD = 'AUDIT_SCREEN_REEXEC'
 
 
 def start_again_under_the_dependency_interpreter():
-    """The python3 on PATH may lack PyYAML. The L0 dependency interpreter (DESIGN_AUTHOR_PYTHON, the one build_screen already
+    """The python3 on PATH may lack PyYAML. The L0 dependency interpreter (DESIGN_AUTHOR_PYTHON, else the default places under the data dir; the one build_screen already
     uses) has it, so start this script again under it, once. Without PyYAML and without that variable, load_yaml stops (exit 2)."""
     try:
         import yaml  # noqa: F401
         return
     except ImportError:
         pass
-    target = os.environ.get('DESIGN_AUTHOR_PYTHON')
+    target = os.environ.get('DESIGN_AUTHOR_PYTHON') or dependency_python.resolve()
     if not target or os.environ.get(REEXEC_GUARD):
         return
     os.environ[REEXEC_GUARD] = '1'

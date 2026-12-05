@@ -73,7 +73,8 @@ def start_again_under_the_dependency_interpreter():
         return
     except ImportError:
         pass
-    target = os.environ.get('DESIGN_AUTHOR_PYTHON')
+    import dependency_python  # own-design-author/scripts is on sys.path (layer_paths)
+    target = os.environ.get('DESIGN_AUTHOR_PYTHON') or dependency_python.resolve()
     if not target or os.environ.get(REEXEC_GUARD):
         return
     os.environ[REEXEC_GUARD] = '1'

@@ -6,7 +6,7 @@
 
 出すものは、作業フォルダ `ux/build/<成果物の id>/`（layer-paths の `build`。repo が別の置き場を決めていればそちら。repo の外には作らない）に置く。repo の成果物そのものへ書き込むのは、仕上がりの門を通ってから。
 
-道具（Playwright・PyYAML と jsonschema のある Python）は自動では入れない。決まった探し方は `references/outline-check.md`（`outline_check.mjs` の第 1 引数は `auto`、Python は `DESIGN_AUTHOR_PYTHON`）。無ければ自作の回避策で進めず、止まって人に入れてもらう。
+道具（Playwright・PyYAML と jsonschema のある Python）は自動では入れない。探し方は道具が持つ（`outline_check.mjs` の第 1 引数は `auto`。Python は `dependency-python` が `DESIGN_AUTHOR_PYTHON`→端末のデータ dir の既定の場所の順。`references/outline-check.md`）。自作の回避策で進めない。**必須の検査（8 の 3 つ）が走れなかったら、その成果物は「完成」でなく「未測定」**：台帳（`machine_gate.unmeasured`）に検査の名前を書き、引き渡しの 1 行目に「未測定：…」と書き、審査員を立てない（聞ける実行なら、止まって人に入れてもらう）。
 
 ## 段
 
@@ -14,7 +14,7 @@
 2. **layer を読む。** repo の positioning（セグメント・提供価値・証拠・代替）と design（ブランドの核・値・媒体ごとの大きさ）を読む。無い項目・足りない項目を控えに書く。足りなくても止まらない。
    - positioning に無い読み手・価値・代替は、「提案」と書いて先へ進む。証拠（数字・実績・条件）だけは、repo の中（実装・spec・検証の記録・既存の資料）から根拠を探し、無ければ使わない。
    - 根拠は原文を開いて確かめる。前に作られた棚卸しや控えは索引として使い、原文と違えば原文を採って、違いを控えに書く。実装は、部品があることではなく、画面から実際に呼ばれていることを確かめる。今ある成果物（古い LP など）の文言は証拠にしない。
-   - **ブランドの核は、カンプより先に、この順で決める**（形と検査は `own-design-author` の `references/brand-core.md`）：① 記録 `ux/design/brand-core.yaml`／② 無ければ repo の提案 `ux/design/proposals/brand-core.yaml`（使う。提案値の token の色も使ってよい。台帳に「未承認の核」の印が付き、承認まで出荷は止まる）／③ どちらも無いときだけ、5 でカンプから案を起こす。核があれば、カンプは核に合わせて描かせ（4）、新しい核も新しい色も起こさない。有無と承認は `design-author check` の警告と `counts.brand_core` で控えに書く。未承認の核で作ったページは、承認まで出荷できない。
+   - **ブランドの核は、カンプより先に、この順で決める**（形と検査は `own-design-author` の `references/brand-core.md`）：① 記録 `ux/design/brand-core.yaml`／② 無ければ repo の提案 `ux/design/proposals/brand-core.yaml`（使う。台帳に「未承認の核」の印が付き、承認まで出荷は止まる。その色の token は `proposals/brand-core.tokens.json` にあり、**書くのは提案を作る側**＝`own-design-author` の提案の形。ページ側で作らない。無ければ質問に積む）／③ どちらも無いときだけ、5 でカンプから案を起こす。核があれば、カンプは核に合わせて描かせ（4）、新しい核も新しい色も起こさない。有無と承認は `design-author check` の警告と `counts.brand_core` で控えに書く。未承認の核で作ったページは、承認まで出荷できない。
    - どのブランドで作るかを決め、3 で outline の `brand:` に書く。既定は `default`（この repo の唯一のブランド）。核があれば、その `brand` の id でもよい（それ以外の名前は `infoarch-author check` が失格にする。規則は `own-infoarch-author` の `references/contract.md`）。依頼が別のブランドを名指ししたとき、repo にブランドが複数あるとき（ブランドごとの directory があるなど）は、推測せず止まって聞く。`own-brand-resolve` は、ブランドが名指しされたときに値と出所を調べる参照で、どれを使うかは決めない。
 3. **outline を書く。** `assets/outline.template.yaml` を写し、器に合う型（`references/types/lp.md`・`flyer.md`）を引く。15 行くらい。文案は書かない。`brand:` に、2 で決めたブランドを書く。
    - 型が決める事実（`lp.md` の「決める事実」）を、outline の `facts:` に 1 行ずつ、根拠の場所／「提案：オーナーへの質問」／「対象外：理由」で書く。
@@ -24,7 +24,7 @@
 4. **カンプを描く。** `assets/comp-fields.template.json` を写して `Content` を埋め、`own-image-gen` の窓口に渡す（1 枚）。`Content` に書くのは、サービス・読み手・取ってほしい行動・運営者・文言の言語だけ（3〜4 文）。サービスの説明は、2〜3 の段で確かめた事実だけで書く。outline・事実・「写真を使わない」のような縛りは書かない。色・書体・組み方は指定しない（ただし核があるときは、`Color palette` に核の色の役を token の値で、`Style` に性格を表す語と絵の調子を書く）。画像の上限と見積もりは `own-image-gen` と作業の記録に従い、上限を超えるなら描かずに止まって聞く。省くときは理由を記録に書く。
 5. **カンプを読む。** 取るのは見た目の形と調子（最初の画面の組み方、強弱、絵の種類と置き場所、色の役、余白）。節の数と順は outline に従い、カンプに無い節はカンプの調子で足す。カンプの文言・数字・実績は使わない。
    - カンプにある写真・イラスト・図を一覧にし、ページでどの絵で埋めるかを決める。outline の節のうち、絵が要る節（`hero`・`problem`・`how`・`showcase` など）も一覧に足す。
-   - 2 の③（repo に核が無い）のときだけ、カンプの色調と design の今の値から**ブランドの核の案**を作業フォルダに書く。repo の核（記録・提案）が広い面に使える色を白しか持たなくても、別の核を起こさず、足りない点を「design への提案」に載せる。形は、核の記録そのもの（`own-design-author` の `templates/brand-core.yaml`。性格を表す語 3〜5 個・色とその役（4〜6 個を目安）・書体・絵の調子・ロゴ）で、`brand-core.yaml` という名前にする。色と書体は token の id で指す（色の値を書かない）。カンプから起こした新しい色は、同じ作業フォルダに提案値の token（`origin: proposal`）の DTCG ファイル `brand-core.tokens.json` として足す。採るときにファイルを移すだけで済むようにするため（書き直さない）。主の行動の色と書体は design の値を守る。色は、design の主の行動の色と並べて調和するものを選ぶ（カンプの色をそのまま写して、ボタンだけ浮かせない）。図を塗り分ける色が要るなら、`accent` の役として 2〜3 色足してよい。案で組み、「design への提案」に載せる。design が絵の追加を禁じていても、絵は置き、同じく提案に載せる。
+   - 2 の③（repo に核が無い）のときだけ、カンプの色調と design の今の値から**ブランドの核の案**を作業フォルダに書く（repo の核が広い面に使える色を白しか持たなくても、別の核を起こさず、足りない点を「design への提案」に載せる）。形は核の記録そのもの（`own-design-author` の `templates/brand-core.yaml`。性格を表す語 3〜5 個・色とその役（4〜6 個）・書体・絵の調子・ロゴ）で、名前は `brand-core.yaml`。色と書体は token の id で指す。カンプから起こした新しい色は、同じ作業フォルダに提案値の token（`origin: proposal`）の DTCG ファイル `brand-core.tokens.json` として足す（採るときはファイルを移すだけ）。主の行動の色と書体は design の値を守り、色は主の行動の色と並べて調和するものを選ぶ。図を塗り分ける色が要るなら `accent` の役として 2〜3 色足してよい。案で組み、「design への提案」に載せる。design が絵の追加を禁じていても、絵は置き、同じく提案に載せる。
 6. **ページを組む。** 1 つの HTML。組み方は自由。
    - 節は outline の順に置き、節ごとに印を付ける（`data-section="<節の id>"`）。主の行動のボタンには `data-action="<行動の id>"`。
    - 事実（数字・実績・条件・製品の動き）を述べる所には、`data-proof="<証拠の id か、repo の中の根拠の場所（ファイルの道）か、https の URL>"` を付ける。付ける単位は、文か、1 つのことを言うかたまり（箇条書きの 1 項目・図 1 つ）。**1 つの `data-proof` の引き先は 1 つ**（複数の根拠に頼る文は、根拠ごとに文を分けるか、いちばん直接の 1 つを選んで残りは outline の `message.proofs` に置く）。根拠の無い事実は書かない。オーナーに確かめたい所には `data-proposal="true"` を付け、控えに理由を書く（根拠はあるが、出してよいかを聞きたい事実は両方付ける）。見本には `data-sample="true"` を付ける。
@@ -32,35 +32,26 @@
    - 文は短く。節の本文は 1 かたまり 2〜3 行まで。長くなる説明は、図・表・箇条書き・絵に置き換える。文字だけの節を 2 つ続けない。
    - 絵を置く。5 の一覧の役を、`own-image-gen` で作るか、repo にある絵・HTML と CSS や SVG で描いた図で埋める。絵が 1 つも無いページにしない。絵に事実（数字・実績・画面の中身）を描かせない。画像の上限は 4 の段と同じ扱い。
    - 実物（製品の本物の画面や出力）は `showcase` に置く。無ければ、「架空の例」「見本データ」と明記した見本を実物の形で置き、控えに「出荷の前に止まる」と書く。見本は、項目と並びを実装に合わせ、実物と同じ密度で中身を入れる。何であるかと読み方を添え、製品がまだ出していない種類の結果は見せない（`lp.md` の `showcase`）。見本と明記した枠の中では、架空の数字や名前を入れてよい（空欄や伏せ字にすると、何が手に入るかが伝わらない）。実在の人や組織の名前は使わない。見本に、実物に無い要素（写真など）を混ぜるなら、見本の注記で断る。
-   - 作業フォルダで作っている間は、入力欄やボタンの送り先はつながない。押しても壊れない形にし、控えの「出荷の前に止まるもの」に書く。つなげない間は、送り先を約束する文（「押すと〜に進みます」）を書かない（約束が付いた行動の送り先が空か同じページの印だと、`dead_actions` に数えて出荷を止める）。
+   - 作業フォルダで作っている間は、入力欄やボタンの送り先はつながない。押しても壊れない形にし、控えの「出荷の前に止まるもの」に書く。つなげない間は、送り先や出来事を約束する文（「押すと〜に進みます」「オンラインで 30 分ご説明します」）を書かない。送り先が空・自分の節に戻る・何も無い節への印の行動は `dead_actions`、`action-destination` に根拠の無い約束は `ungrounded_promises` に数え、出荷を止める。
    - 色と書体は design の値と、核（案を含む）を使う。広い面（ページの地・帯）に敷くのは、核の `wide_surface: true` の色だけ。主の行動の色は行動の役の所だけ。写真と絵は、核の `imagery`（調子・使ってよい色の役・描かせないもの）に合わせる。`ux/design/` が無ければ `own-design-author` へ渡す。
-   - 色は、最初に名前をつけた custom property（`:root` の `--…`）として 1 回だけ書く。名前と値は token から取る（CSS 名は `--group-name`。解決済みのマニフェストの `css_variables`）。ブランドの核の役の色は、役が指す token の名前で書く（案なら、その案の `brand-core.tokens.json`。repo の提案なら `ux/design/proposals/` のもの）。**token にも核にも無い色を作らない**（`colour-source` が見る）。それ以外の所（規則・inline の `style`・SVG の `fill` `stroke`）は、`var(--…)`・`currentColor`・`none`・`transparent` で名前から参照し、`#fff` や `rgb()` や色の名前を書き直さない。詳しい決まりは `references/outline-check.md`。
-   - **描画の実測の限界を先に守って組む**（落ちてから直すと 1〜4 巡かかる）。数は書き写さず、組む前に `own-design-author/references/measurement-profiles.json` の `thresholds`（フォント寸法・行の高さ・角丸の種類数、本文と文字の下限、1 行の長さ）と `ux/design/.resolved/web.json` の `minimums`（タップ領域・コントラスト）を読み、その中で書く：寸法・行の高さ・角丸は種類を絞って使い回す／透明度のある色は使わない／タップ領域と本文の下限を守る／余白は基準の倍数／見出しの段を飛ばさない／見出しに `word-break: auto-phrase` と `text-wrap: balance`、細い列の文字に `white-space: nowrap`（`practice.md` の 7）。
+   - 色は、最初に名前をつけた custom property（`:root` の `--…`）として 1 回だけ書く。名前と値は token（解決済みマニフェストの `css_variables`）か、核の役が指す token（案・repo の提案は、それぞれの `brand-core.tokens.json`）から取り、**token にも核にも無い色を作らない**（`colour-source`）。ほかの所は `var(--…)`・`currentColor`・`none`・`transparent` で参照し、色を書き直さない（`outline-check.md`）。
+   - **書体**：デザインが指す web フォントは、build folder に自前で置く（repo の assets から写す。外のネットワークは使わない）。ファイルが repo に無いホスト指定の書体は、黙って替えず、`facts.fonts` を「提案：…」にしてオーナー・design への質問にし、台帳の `fonts.deviations` に残す（`fonts` が見る）。
+   - **描画の実測の限界を先に守って組む**（落ちてから直すと 1〜4 巡かかる）。数は書き写さず、組む前に `own-design-author/references/measurement-profiles.json` の `thresholds` と `ux/design/.resolved/web.json` の `minimums` を読み、その中で書く：寸法・行の高さ・角丸は種類を絞って使い回す／透明度のある色は使わない／タップ領域と本文の下限を守る／余白は基準の倍数／見出しの段を飛ばさない／見出しに `word-break: auto-phrase` と `text-wrap: balance`、細い列の文字に `white-space: nowrap`（`practice.md` の 7）。
    - 狭い画面（375px）と広い画面（1280px）の両方で読めること。狭い画面では、表をそのまま縮めず、主役の列だけを残すか、1 件 1 枚の札に組み替える（横に送らないと主役が見えない形にしない）。同じ形の札を縦に長く積まない。外のネットワークに依存しない。
 7. **自分で見る。** 画面の画像を撮り、カンプと並べて見る。見るのは 4 つ：LP に見えるか（社内の資料に見えないか）／節ごとに主役が 1 つあるか（とくに後半）／カンプの絵の役が埋まっているか／狭い画面で主役が見えているか。足りなければ 6 に戻る。次に、読み手になって上から読み、日本語として不自然な文、長すぎる文、意味の取りにくい語を直す。
 8. **審査に通す。** `references/judging.md` のとおり、次の順：
-   - **機械の門**：`node scripts/outline_check.mjs auto outline.yaml index.html --repo <repo> --ledger ledger.json`。落ちた検査を直してから進む。
-   - **描画の実測は必須**：`ux/design/` がある repo では `own-web-build` の `measure_render.mjs`（LP は profile `lp`。`validator.md`）を必ず流し、緑になるまで審査員に出さない（`.resolved/web.json` が無ければ L0 で作る）。`ux/design/` が無い repo だけ対象外で、「確かめていない」と報告する。落ちた `design-palette` の色がすべて核（提案）の token の色なら、核が採られるまでの既知の赤として控えに書く。
-   - **審査員 3 人と初見の読者 1 人**（別々の agent。`judging.md`）：`own-output-eval` の器で、合格の線に届くまで直す（上限 3 巡）。作った本人は採点しない。巡ごとの直しは、ページのミスと表記だけ。型や手順書に及ぶ指摘は保留の一覧に、オーナーにしか埋められないものは質問に積む。
+   - **機械の門**：必須の 3 つ（pre-build＝`preflight.py`・static-audit＝`audit_html.py`・render-measure＝`measure_render.mjs`、LP は profile `lp`。`.resolved/web.json` が無ければ L0 で作る）を `required_runs.mjs record` で包んで流し、`outline_check.mjs auto outline.yaml index.html --repo <repo> --receipts receipts.json --ledger ledger.json` を通す（コマンドは `outline-check.md`）。落ちた検査は直してから進む。**走っていない必須の検査は未測定（exit 3）**で、合格にしない。`ux/design/` が無い repo だけ必須の対象外で、「確かめていない」と報告する。落ちた `design-palette` の色がすべて核（提案）の token の色なら、核が採られるまでの既知の赤として控えに書く。
+   - **draft**：台帳の `verdict` が `draft`（決まっていない事実が `lp.md` の線を超えた）なら、審査は診断のためだけ。結果の行も報告の先頭も `draft` と書き、合格・不合格にしない。
+   - **審査員 3 人と初見の読者 1 人**（別々の agent。`judging.md`。調整役が `judging_kit.mjs` で 1 度だけ描いて、同じ画像を渡す。台帳の `judging` が `blocked` の間は立てない）：`own-output-eval` の器で、合格の線に届くまで直す（上限 3 巡）。作った本人は採点しない。巡ごとの直しは、ページのミスと表記だけ。型や手順書に及ぶ指摘は保留の一覧に、オーナーにしか埋められないものは質問に積む。
    - 問いごとの「このページで答えられるか」の判定（Jev）は、道具が無い間は飛ばし、飛ばしたと報告する。
    - 外の基準（広告審査・法務・SEO・計測・a11y）は `playbooks/check.md` の順で当てる。**1 で規制のある分野と決めた題材では必須**（`own-website-audit` の外部基準。指摘は直すか保留に積む）。
 9. **控えをそろえる。** 8 の `ledger.json` が、節の一覧（outline と合っているか）、事実の文と引き先の一覧、提案・見本の一覧、行動の一覧を書き出している。`direction.md` の控えは、これを写す。outline と違う節があれば、outline を直すか、ページを直す。
 10. **仕上がりの門。** 見た目はオーナーの目で決める（審査の合格は、オーナーの確定の代わりにならない）。オーナーに見せるもの：ページ、カンプ、outline、審査の結果（落ちたまま終えたならその項目）、保留の一覧、オーナーへの質問、design への提案、ブランドの核の案（`brand-core.yaml` と `brand-core.tokens.json`。オーナーが採るなら、2 つのファイルを repo の `ux/design/brand-core.yaml` と `tokens/` へ移す。承認はオーナーの言葉で `design-author approve` が記録する。AI は承認を書かない）、出荷の前に止まるもの（見本・提案の印）。見本か提案の印が 1 つでも残っていれば、出荷の承認依頼を作らない。
 11. **outline を repo に置く。** 仕上がりの門を通ったら、2 の③で起こしたブランドの核の案だけを repo の `ux/design/proposals/brand-core.yaml`（提案値の token は `proposals/brand-core.tokens.json`）に置く（読まれない置き場。採るのはオーナーで、ファイルを移すだけ。①②のときは何も置かない）。outline を `ux/infoarch/directions/<成果物の id>.yaml` に置く（`id` は台本の id と同じ）。**同じ id の outline が既にあるとき**：先に読み、同じ成果物の改訂なら**同じファイルを更新する**（版は git の履歴。id は変えない）。主のメッセージ・節・行動の文言を変えて比べたいときだけ、新しい id の**変種**にする（下。もとは消さない）。決められなければ止まって聞く。置き場所は repo の側が決め、検査は `own-infoarch-author` の `infoarch-author check`（ファイルと、指す id・パスを確かめる。ページとの突き合わせは 8 の `outline_check.mjs`）。「提案：…」が残る outline は、同じ id の台本が出荷チャネルにあれば出荷が止まる。`outlines/` は廃止した別の形の置き場なので使わない。
 
-## 変種を作るとき（A/B）
+## 変種（A/B）と計測の名前
 
-もとの outline を写し、`variant.base` にもとの id、`variant.changes` に変える所を書く（`message.value`・`sections.order`・`sections.presence`・`action.label`）。変えてよいのは、主のメッセージ・節（順と有無）・行動の文言。それぞれ 8 の検査を通し、控えを比べる：
-
-```
-node scripts/outline_check.mjs --diff ledgerA.json ledgerB.json
-```
-
-宣言していない違いがあれば「宣言していない違いあり」と出て、exit 1。比較の報告にもそう書く。見出しや本文だけの違いは控えに入らないので、ページどうしの差分で記録する。
-
-## 計測の名前
-
-イベントの名前は id だけから作る。節が見られた：`<outline の id>.<節の id>.view`。主の行動が押された：`<outline の id>.<行動の id>.click`（どの節のボタンかは、property の `section` に入れる）。この skill が決めるのは名前だけ。計測をページにつなぐこと（送り先・タグ・同意）は扱わない。
+`references/outline-check.md` の「変種の比較」「計測の名前」。もとの outline を写して `variant` を書き、それぞれ 8 を通して `--diff` で比べる。
 
 ## 出すもの
 

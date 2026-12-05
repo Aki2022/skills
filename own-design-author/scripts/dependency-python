@@ -1,0 +1,45 @@
+#!/usr/bin/env sh
+# dependency-python — find the Python interpreter that has the dependencies of the design checks (PyYAML, jsonschema, referencing).
+#
+#   dependency-python                          print the interpreter's path
+#   dependency-python --run <script.py> [...]  run the script under it (the entry scripts design-author, design-check, design-ship do this)
+#
+# Lookup order (the one rule; references/contract.md "Runtime" says the same):
+#   1. DESIGN_AUTHOR_PYTHON, used as given (a wrong value fails where it is used, so it is never silently replaced)
+#   2. <data dir>/own-design-author/venv/bin/python        the data dir is $XDG_DATA_HOME, else $HOME/.local/share
+#   3. <data dir>/own-design-author/design-author-python   a uv-run wrapper that gives the same dependencies
+#   4. python3 on PATH, only when it has the dependencies
+# A candidate that cannot import the dependencies is skipped. Nothing is installed here. When nothing is found it stops with exit 2
+# and says the one supported way to provide it. JSON on stdout for --run (the entry scripts report in JSON); plain text on stderr otherwise.
+set -eu
+mode=print
+if [ "${1:-}" = "--run" ]; then mode=run; shift; fi
+deps='import yaml, jsonschema, referencing'
+data_home=${XDG_DATA_HOME:-}
+if [ -z "$data_home" ] && [ -n "${HOME:-}" ]; then data_home=$HOME/.local/share; fi
+
+found=
+if [ -n "${DESIGN_AUTHOR_PYTHON:-}" ]; then
+  found=$DESIGN_AUTHOR_PYTHON
+else
+  if [ -n "$data_home" ]; then
+    for candidate in "$data_home/own-design-author/venv/bin/python" "$data_home/own-design-author/design-author-python"; do
+      if [ -x "$candidate" ] && "$candidate" -c "$deps" >/dev/null 2>&1; then found=$candidate; break; fi
+    done
+  fi
+  if [ -z "$found" ] && command -v python3 >/dev/null 2>&1 && python3 -c "$deps" >/dev/null 2>&1; then found=$(command -v python3); fi
+fi
+
+if [ -z "$found" ]; then
+  msg="no Python with PyYAML, jsonschema and referencing was found. Provide it one way: set DESIGN_AUTHOR_PYTHON to such an interpreter. Without the variable these are looked at, in order: ${data_home:-<data dir>}/own-design-author/venv/bin/python, ${data_home:-<data dir>}/own-design-author/design-author-python, python3 on PATH. The dependencies are never installed automatically, and a check that cannot run is reported as not run, never as passed."
+  if [ "$mode" = run ]; then
+    esc=$(printf '%s' "$msg" | sed 's/\\/\\\\/g; s/"/\\"/g')
+    printf '{"exit_code": 2, "errors": ["%s"]}\n' "$esc"
+  else
+    printf '%s\n' "$msg" >&2
+  fi
+  exit 2
+fi
+
+if [ "$mode" = run ]; then exec "$found" "$@"; fi
+printf '%s\n' "$found"

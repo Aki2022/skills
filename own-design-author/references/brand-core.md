@@ -6,7 +6,7 @@ design が持つのは 3 つ：**ブランドの核**・値（`tokens/`）・媒
 
 - 置き場所：`ux/design/brand-core.yaml`（`references/layer-paths.json` の `brand_core`）。1 repo に 1 枚。
 - 形：JSON 互換の YAML（`design.yaml` と同じ読み手。コメントが書け、機械が読める）。形の定義は `references/brand-core.schema.json`、雛形は `templates/brand-core.yaml`。
-- 未承認の案は `ux/design/proposals/brand-core.yaml`（`brand_core_proposal`）に**同じ形で**置く。採るときは**ファイルを移すだけ**（書き直さない）。新しい色は、案と一緒に提案値の token（`origin: proposal`）として `tokens/` に足す。
+- 未承認の案は `ux/design/proposals/brand-core.yaml`（`brand_core_proposal`）に**同じ形で**置く。採るときは**ファイルを移すだけ**（書き直さない）。新しい色は、案と一緒に提案値の token（`origin: proposal`）として足す。**案の token は `ux/design/proposals/brand-core.tokens.json`（案の隣。`proposals/` の `*.tokens.json` を成果物の検査が読む）に置き、書くのは案を作った側**（この提案の形を使う）。repo にある案を使って成果物を組む側（`own-deliverable-route` の手順 2 の②）は、token を作り足さない。案が新しい色を持つのに token のファイルが無ければ、成果物の `colour-source` はその色を落とし、そう言う。成果物の側で token を作って通さず、design への提案とオーナーの質問に積む。採るときは、案の token を `tokens/` へ移す。
 
 ## 書くもの（これだけ）
 

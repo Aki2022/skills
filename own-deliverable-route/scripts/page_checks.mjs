@@ -1,9 +1,11 @@
 // page_checks.mjs — ブラウザが集めた材料（節ごとの文・行動・折り返し）を判定する、ブラウザを使わない部品。
-//   repeatedFacts     同じ数＋単位が 3 節以上に出ていないか
+//   repeatedFacts     同じ数＋単位が 3 節以上に出ていないか（FAIL_AT_SECTIONS 節に達したら落とす）
 //   faqDuplication    faq の文が、ほかの節の文とほぼ同じになっていないか
 //   deadPromises      送り先を約束する文の隣の行動が、同じページ内の印か空の href になっていないか
+//   deadActions       上に加えて、自分の節に戻るだけの印・何も無い節への印・無い印への行動
+//   ungroundedPromises  行動の隣が約束する出来事（オンラインの説明・確認のメール）が、outline の action-destination に根拠が無い
 // 判定の値（何節まで・どれだけ似たら）はここの定数。変えるときは references/outline-check.md の表も直す。
-export const MAX_SECTIONS_PER_FACT = 2;       // 同じ数＋単位を、これを超える数の節に置かない
+export const FAIL_AT_SECTIONS = 3;            // 同じ数＋単位が、この数の節に達したら落とす（3 節以上＝落ちる。2 節までは通る）
 export const FAQ_MIN_SENTENCE_CHARS = 15;     // これより短い文は重複を見ない
 export const FAQ_SIMILAR = 0.7;               // 文の 3 文字組の、この割合以上が別の 1 節に入っていれば「ほぼ同じ」
 export const FAQ_DUP_MIN_COUNT = 2;           // faq の中で、ほぼ同じ文がこの数以上
@@ -30,7 +32,7 @@ export function numericFacts(text) {
   return out;
 }
 
-export function repeatedFacts(sections, max = MAX_SECTIONS_PER_FACT) {
+export function repeatedFacts(sections, failAt = FAIL_AT_SECTIONS) {
   const where = new Map();
   for (const s of sections) {
     for (const f of numericFacts(s.text)) {
@@ -40,7 +42,7 @@ export function repeatedFacts(sections, max = MAX_SECTIONS_PER_FACT) {
   }
   return [...where.entries()]
     .map(([fact, ids]) => ({ fact, sections: [...new Set(ids)] }))
-    .filter((r) => r.sections.length > max)
+    .filter((r) => r.sections.length >= failAt)
     .sort((a, b) => b.sections.length - a.sections.length || a.fact.localeCompare(b.fact));
 }
 
@@ -97,4 +99,57 @@ export function deadPromises(actions) {
   return actions
     .filter((a) => a.section !== null && isDeadAnchor(a) && PROMISE_RE.test(`${a.label} ${a.context}`))
     .map((a) => ({ section: a.section, label: squash(a.label).slice(0, 30), href: a.href ?? null, promise: (squash(`${a.label} ${a.context}`).match(PROMISE_RE) ?? [''])[0] }));
+}
+
+// 自分の節に戻るだけの印・何も無い節への印・無い印への行動。送り先を約束する文が無くても数える（出荷の前に止まる）。
+// 材料（ブラウザが集める）：targetExists・targetContainsAction（印の先が、その行動を含む節か祖先）・targetHasForm・targetHasOutbound
+// （印の先の中に、外へ出るリンク＝#でも javascript: でもない href がある）。button は JS の受け口を見られないので判定しない。
+export function loopReason(a) {
+  if (a.tag !== 'a' || a.section === null) return null;
+  const href = (a.href ?? '').trim();
+  if (!href.startsWith('#') || href.length < 2) return null;
+  if (a.targetExists === false) return 'missing-target';
+  if (a.targetContainsAction === true) return 'self-loop';
+  if (a.targetHasForm !== true && a.targetHasOutbound !== true) return 'empty-target';
+  return null;
+}
+
+export function deadActions(actions) {
+  const out = [];
+  for (const a of actions) {
+    if (a.section === null) continue;
+    const loop = loopReason(a);
+    const promised = isDeadAnchor(a) && PROMISE_RE.test(`${a.label} ${a.context}`);
+    if (!loop && !promised) continue;
+    out.push({ section: a.section, label: squash(a.label).slice(0, 30), href: a.href ?? null, reason: loop ?? 'promise-unwired',
+      promise: (squash(`${a.label} ${a.context}`).match(PROMISE_RE) ?? [''])[0] });
+  }
+  return out;
+}
+
+// 行動の隣の文が約束する出来事：「オンラインで 30 分ご説明します」「メールで確認します」「2 営業日以内にご連絡します」。
+// 押した後に何が起きるかは `action-destination` の事実（outline の facts）が決める。その根拠が無いのに約束していれば数える。
+export const EVENT_PROMISE_RE = new RegExp([
+  '(?:オンライン|ウェブ|Web|電話|対面|訪問)(?:で|にて)?[^。\\n]{0,12}?\\d+\\s*分',
+  '\\d+\\s*分(?:間|ほど|程度)?[^。\\n]{0,10}?(?:説明|相談|面談|デモ|案内|ヒアリング)',
+  '(?:メール|電話|折り返し)[^。\\n]{0,12}?(?:確認|連絡|返信|返事|お送り|送付|案内)(?:し|いた|させ)',
+  '\\d+\\s*(?:営業)?日以内[^。\\n]{0,8}?(?:連絡|返信|返事|お送り|案内|ご案内)',
+  '担当(?:者)?(?:が|より)[^。\\n]{0,14}?(?:連絡|電話|返信)',
+  "we(?:'ll| will) (?:email|call|confirm|explain|contact|reply|get back)",
+].join('|'), 'i');
+
+export function ungroundedPromises(actions, destinationGrounded) {
+  if (destinationGrounded) return [];
+  const seen = new Set(), out = [];
+  for (const a of actions) {
+    if (a.section === null) continue;
+    const text = squash(`${a.label} ${a.context}`);
+    const m = text.match(EVENT_PROMISE_RE);
+    if (!m) continue;
+    const key = `${a.section}|${m[0]}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ section: a.section, label: squash(a.label).slice(0, 30), promise: m[0] });
+  }
+  return out;
 }

@@ -25,6 +25,11 @@ facts:
   # cost-after-trial: docs/…
   # duration: 提案：…
   # stop: 対象外：…
+  # third-party-data: 対象外：…   # 買う人以外の人の情報を扱うなら「提案：…」（誰に何を知らせ、本人がどう同意するか）。先頭の質問になる
+  # fonts: 対象外：システム書体     # ホスト指定の書体でファイルが repo に無いなら「提案：…」（書体を黙って替えない）
+proof_scope:
+  # 型が proof_scope= を持つとき：証拠ごとに、元の母集団と条件。ページの文はこれより広く言わない。URL の ref は引用符で囲む。
+  # - {ref: <message.proofs の 1 つ>, who: <誰を対象にしたか>, n: <件数・人数>, when: <いつ>, how: <どう測ったか>}
 variant:
   base: <もとの outline の id。もとの版なら空>
   changes: []   # 例：[message.value, sections.order, action.label]

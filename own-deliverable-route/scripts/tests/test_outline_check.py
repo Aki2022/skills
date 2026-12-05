@@ -129,7 +129,7 @@ def test_green_fixture_passes_and_lists_the_page(pw_dir, work):
     assert all(a['id'] == 'act-1' and a['label'] == LABEL for a in d['actions'])
     assert d['proofs'][0] == {'section': 'a-top', 'text': '仮の文', 'source': 'src-1'}
     assert d['counts'] == {'sections': 4, 'actions': 4, 'proofs': 4, 'proposals': 0, 'samples': 0}
-    assert d['blockers'] == {'sample': 0, 'proposal': 0, 'core': 0, 'dead_action': 0, 'open_facts': 0}
+    assert d['blockers'] == {'sample': 0, 'proposal': 0, 'core': 0, 'dead_action': 0, 'ungrounded_promise': 0, 'open_facts': 0}
     assert d['ok'] is True
 
 
@@ -137,7 +137,7 @@ def test_samples_and_proposals_are_counted_as_shipping_blockers_not_failures(pw_
     html = page_html(section_extra={'b-mid': '<p data-sample="true">見本</p><p data-proposal="true">提案の文</p><p data-sample="true">見本 2</p>'})
     rc, d, out = run_check(pw_dir, work, html)
     assert rc == 0, out
-    assert d['blockers'] == {'sample': 2, 'proposal': 1, 'core': 0, 'dead_action': 0, 'open_facts': 0}
+    assert d['blockers'] == {'sample': 2, 'proposal': 1, 'core': 0, 'dead_action': 0, 'ungrounded_promise': 0, 'open_facts': 0}
     assert d['proposals'][0]['section'] == 'b-mid' and d['proposals'][0]['text'] == '提案の文'
     assert '出荷の前に止まる' in out
 
@@ -876,7 +876,11 @@ def test_colour_normalisation_makes_equal_colours_equal():
 
 
 def run_with_design(pw, work, html, repo, outline=None):
-    return run_check(pw, work, html, outline=outline, extra=('--repo', repo))
+    # a design repo requires the pre-build check, the static audit and the render measurement; these tests are about other checks,
+    # so they carry receipts for all three (the required-runs gate itself is tested in test_round2_gate.py)
+    receipts = work / 'receipts.json'
+    receipts.write_text(json.dumps({'schema': 1, 'runs': {n: {'exit_code': 0} for n in ('pre-build', 'static-audit', 'render-measure')}}), encoding='utf-8')
+    return run_check(pw, work, html, outline=outline, extra=('--repo', repo, '--receipts', receipts))
 
 
 def test_page_colour_that_is_in_neither_tokens_nor_core_goes_red_alone(pw_dir, work, tmp_path):

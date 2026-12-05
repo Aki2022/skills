@@ -772,7 +772,16 @@ def sync_updated_at(root: Path, fix: bool, result: dict) -> None:
 
 # ------------------------------------------------------------------- R1..R7
 
-FINISH_RE = re.compile(r"✅|完了|済み|解消済|対応済|\bdone\b|\bshipped\b|\bmerged\b", re.IGNORECASE)
+# 済み is finish language unless it marks a gate or a check: 承認済み (cleared to
+# proceed), 是正済み (one defect corrected), 確認済み / レビュー済み (checked). Those
+# say a step is done, not the issue, so an open issue carrying them is not claiming
+# to be complete. Measured 2026-12-05: two open issues were flagged for exactly these
+# words while their status was right.
+FINISH_RE = re.compile(
+    r"✅|完了|解消済|対応済|\bdone\b|\bshipped\b|\bmerged\b"
+    r"|(?<!承認)(?<!是正)(?<!確認)(?<!レビュー)済み",
+    re.IGNORECASE,
+)
 
 
 def section_text(body: str, heading: str) -> str:
@@ -809,7 +818,7 @@ def report_says_done(root: Path, report: dict) -> None:
     report["R7_says_done_but_active"] = {
         "count": len(items), "items": items,
         "rule": "not complete, but the first line of Current Status or the index row carries "
-                "finish language (✅/完了/済み/done/merged) — flip status to complete or fix the text",
+                "finish language (✅/完了/済み/done/merged; 承認・是正・確認・レビュー済みは除く) — flip status to complete or fix the text",
     }
 
 

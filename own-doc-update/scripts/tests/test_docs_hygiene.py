@@ -681,6 +681,30 @@ class HandoffFixTest(HygieneFixture):
         self.assertEqual(items["docs/issues/ISSUE-20260901-said-done.md"], "Current Status")
         self.assertEqual(items["docs/issues/ISSUE-20260901-live.md"], "index row")
 
+    def test_gate_and_check_words_are_not_finish_language(self):
+        # 承認済み（進めてよいと承認された）・是正済み（一つの欠陥を直した）・確認済み・レビュー済みは
+        # issue の一部の完了であって issue の完了ではない。済み の部分一致で誤検出していた。
+        root = self.make_repo()
+        lines = {
+            "ISSUE-20260901-approved": "spec を承認済み。実装は未着手。",
+            "ISSUE-20260901-corrected": "追跡側は mockup で是正済み。残りは final gate。",
+            "ISSUE-20260901-checked": "確認済み。残りは reviewer の判断。",
+            "ISSUE-20260901-reviewed": "レビュー済み。次の slice で実装する。",
+        }
+        for issue, line in lines.items():
+            p = self.add_issue(root, issue, "active", "2026-09-01")
+            p.write_text(p.read_text().replace("## Acceptance", f"## Current Status\n\nas of 2026-09-01 — {line}\n\n## Acceptance"))
+        report = MODULE.run(root, fix=False, report=False, today=date(2026, 9, 19))
+        self.assertEqual(report["report"]["R7_says_done_but_active"]["items"], [])
+
+    def test_completion_words_stay_finish_language(self):
+        root = self.make_repo()
+        p = self.add_issue(root, "ISSUE-20260901-merged", "active", "2026-09-01")
+        p.write_text(p.read_text().replace("## Acceptance", "## Current Status\n\nas of 2026-09-01 — マージ済み。残作業なし。\n\n## Acceptance"))
+        report = MODULE.run(root, fix=False, report=False, today=date(2026, 9, 19))
+        files = [i["file"] for i in report["report"]["R7_says_done_but_active"]["items"]]
+        self.assertEqual(files, ["docs/issues/ISSUE-20260901-merged.md"])
+
 
 class SweepTest(HygieneFixture):
     def test_sweep_writes_checklist_and_apply_archives_only_ticked(self):

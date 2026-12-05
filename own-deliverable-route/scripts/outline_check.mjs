@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // outline_check.mjs — outline と、組んだページを機械で突き合わせて、控え（ledger）を書き出す。
 //
-//   node outline_check.mjs <playwright の dir か auto> <outline.yaml> <page.html> [--ledger out.json] [--types <型の dir>] [--design <ux/design>]
+//   node outline_check.mjs <playwright の dir か auto> <outline.yaml> <page.html> [--ledger out.json] [--types <型の dir>] [--repo <repo の root>]
 //   node outline_check.mjs --diff <ledgerA.json> <ledgerB.json>
 //
 // <playwright の dir> は node_modules/playwright を持つ dir。`auto` なら own-design-author の playwright_runtime.mjs が探す
 // （OWN_PLAYWRIGHT_DIR → project → 端末の共通置き場。自動では入れない。決め方は references/outline-check.md）。
-// --design <repo の ux/design>：ブランドの核の出どころと、ページの色が token・核の色だけかを見る。
+// --repo <repo の root>：ブランドの核の出どころと、ページの色が token・核の色だけかを見る。
 // 終了コード：0 合格／1 検査に落ちた／2 入力エラー（ファイルが無い・型が無い・outline が読めない・節の印が 0 件 など。合格にしない）。
 // 控えは --ledger があればそのファイルへ、無ければ標準出力へ。人が読む報告は標準エラーへ。
 import { createRequire } from 'node:module';
@@ -15,6 +15,7 @@ import { dirname, join, resolve, basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { InputError, loadOutline, loadTypeSections, expectedSections, scanColours, diffLedgers, checkFacts, DEFAULT_TYPES_DIR } from './outline_lib.mjs';
 import { resolveBrandCore, colourLiterals, normaliseColour } from './brand_source.mjs';
+import { layerPath, layerRel } from '../../own-design-author/scripts/layer_paths.mjs';
 import { repeatedFacts, faqDuplication, faqIsDuplicative, deadPromises, MAX_SECTIONS_PER_FACT } from './page_checks.mjs';
 
 const say = (s = '') => process.stderr.write(s + '\n');
@@ -24,7 +25,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--diff') opt.diff = true;
-    else if (a === '--ledger' || a === '--types' || a === '--design') { if (i + 1 >= argv.length) throw new InputError(`${a} に値が要る`); opt[a.slice(2)] = argv[++i]; }
+    else if (a === '--ledger' || a === '--types' || a === '--repo') { if (i + 1 >= argv.length) throw new InputError(`${a} に値が要る`); opt[a.slice(2)] = argv[++i]; }
     else if (a.startsWith('--')) throw new InputError(`知らないオプション ${a}`);
     else pos.push(a);
   }
@@ -177,13 +178,13 @@ async function measure(browser, url, width, height) {
 const PW_HELP = '探す順は OWN_PLAYWRIGHT_DIR → project（INFOARCH_PLAYWRIGHT_DIR か実行 dir とその祖先）→ 端末の共通置き場（~/.cache/own-playwright/<版>）。'
   + '入れるのは人が 1 度だけ（own-design-author の playwright_runtime.mjs が、見つからないときに入れるコマンドを出す）。自動では入れない。第 1 引数に auto を渡すとこの順で探す';
 
-async function loadChromium(pwDir, designDir) {
+async function loadChromium(pwDir, repoDir) {
   if (pwDir === 'auto') {
     let rt;
     try { rt = await import('../../own-design-author/scripts/playwright_runtime.mjs'); }
     catch (e) { throw new InputError(`playwright_runtime.mjs を読めない（own-design-author が隣に無い）: ${String(e.message).split('\n')[0]}`); }
     const root = process.env.INFOARCH_PLAYWRIGHT_DIR || process.cwd();
-    const envFile = join(designDir ?? join(root, 'ux', 'design'), 'render-environment.json');
+    const envFile = layerPath(repoDir ?? root, 'render_environment');
     let found;
     try { found = rt.locatePlaywright({ cwd: root, version: rt.pinnedVersion(envFile) }); }
     catch (e) { throw new InputError(`playwright を見つけられない。${e.message}`); }
@@ -204,8 +205,8 @@ async function runCheck(pos, opt) {
   if (!existsSync(pagePath)) throw new InputError(`ページを読めない: ${basename(pagePath)}`);
   const html = readFileSync(pagePath, 'utf8');
 
-  const designDir = opt.design ? resolve(opt.design) : null;
-  const chromium = await loadChromium(pwDir, designDir);
+  const repoDir = opt.repo ? resolve(opt.repo) : null;
+  const chromium = await loadChromium(pwDir, repoDir);
   let browser;
   try { browser = await chromium.launch(); } catch (e) { throw new InputError(`ブラウザを起動できない: ${String(e.message).split('\n')[0]}。ブラウザ本体は playwright 自身の共有キャッシュにある（${PW_HELP}）`); }
   const url = pathToFileURL(resolve(pagePath)).href;
@@ -277,8 +278,8 @@ async function runCheck(pos, opt) {
   // 8. 色の出どころ：どの核を使ったか（記録 → 提案 → カンプから起こした案の順）と、ページの色が token・核の色だけか
   let brandCore = { source: 'unchecked' };
   let coreBlocker = 0;
-  if (designDir) {
-    const core = resolveBrandCore(designDir, dirname(resolve(outlinePath)));
+  if (repoDir) {
+    const core = resolveBrandCore(repoDir, dirname(resolve(outlinePath)));
     const defs = scanColours(html, dirname(resolve(pagePath)), basename(pagePath), { definitions: true });
     const bad = [];
     for (const d of defs) {
@@ -288,14 +289,14 @@ async function runCheck(pos, opt) {
     }
     brandCore = { source: core.source, core: core.core, tokens_read: core.read, colours_allowed: core.colours.size, page_definitions: defs.length };
     record('core-order', core.problems.length === 0,
-      core.problems.length ? core.problems.join('／') : `核の出どころ: ${{ record: 'ux/design の記録', proposal: 'repo の提案（ux/design/proposals）', derived: 'カンプから起こした案（repo に核が無い）', none: '核は無い' }[core.source]}`);
+      core.problems.length ? core.problems.join('／') : `核の出どころ: ${{ record: `repo の記録（${layerRel('brand_core')}）`, proposal: `repo の提案（${layerRel('brand_core_proposal')}）`, derived: 'カンプから起こした案（repo に核が無い）', none: '核は無い' }[core.source]}`);
     record('colour-source', bad.length === 0,
       bad.length ? `token にも核にも無い色が ${bad.length} か所: ${bad.slice(0, 5).map((o) => `${o.file}:${o.line} ${o.prop} ${o.literal}`).join(' / ')}${bad.length > 5 ? ' …' : ''}（色は既にある token から取る。無い色を足すなら核の案と提案値の token として）`
         : `ページの色の定義 ${defs.length} 件はすべて token か核の色（許す色 ${core.colours.size} 色）`);
     if (core.source === 'none') warnings.push('ブランドの核がどこにも無い（記録・提案・作業フォルダの案）。色は token だけで見た');
     if (core.source === 'proposal' || core.source === 'derived') coreBlocker = 1;
   } else {
-    warnings.push('--design が無い：ブランドの核の出どころと、ページの色が token・核の色だけかを検査していない（repo の ux/design を渡す）');
+    warnings.push('--repo が無い：ブランドの核の出どころと、ページの色が token・核の色だけかを検査していない（repo の root を渡す）');
   }
 
   // 9. 数字の事実が、同じ数＋単位で 3 節以上に出ていないか

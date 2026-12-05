@@ -827,11 +827,11 @@ def make_design(root, record=False, proposal=False, tokens=True, proposal_tokens
         (d / 'proposals' / 'brand-core.yaml').write_text(CORE, encoding='utf-8')
         if proposal_tokens:
             (d / 'proposals' / 'brand-core.tokens.json').write_text(json.dumps(proposal_tokens), encoding='utf-8')
-    return d
+    return root
 
 
-def resolve(design, work):
-    r = mod_eval('brand_source.mjs', f'(() => {{ const r = M.resolveBrandCore({json.dumps(str(design))}, {json.dumps(str(work))}); return {{...r, colours: [...r.colours].sort()}}; }})()')
+def resolve(repo, work):
+    r = mod_eval('brand_source.mjs', f'(() => {{ const r = M.resolveBrandCore({json.dumps(str(repo))}, {json.dumps(str(work))}); return {{...r, colours: [...r.colours].sort()}}; }})()')
     return r
 
 
@@ -875,8 +875,8 @@ def test_colour_normalisation_makes_equal_colours_equal():
     assert mod_eval('brand_source.mjs', f'{expr}("#123456") !== {expr}("#123457")') is True
 
 
-def run_with_design(pw, work, html, design, outline=None):
-    return run_check(pw, work, html, outline=outline, extra=('--design', design))
+def run_with_design(pw, work, html, repo, outline=None):
+    return run_check(pw, work, html, outline=outline, extra=('--repo', repo))
 
 
 def test_page_colour_that_is_in_neither_tokens_nor_core_goes_red_alone(pw_dir, work, tmp_path):
@@ -915,10 +915,10 @@ def test_deriving_a_new_core_while_the_repo_has_a_proposal_goes_red_alone(pw_dir
     assert rc == 0 and failed(d) == [], out
 
 
-def test_without_design_the_colour_source_is_not_checked_and_says_so(pw_dir, work):
+def test_without_repo_the_colour_source_is_not_checked_and_says_so(pw_dir, work):
     rc, d, out = run_check(pw_dir, work, page_html())
     assert rc == 0 and d['brand_core'] == {'source': 'unchecked'} and 'colour-source' not in d['checks']
-    assert '--design が無い' in ' '.join(d['warnings'])
+    assert '--repo が無い' in ' '.join(d['warnings'])
 
 
 # ---- Playwright location (G)

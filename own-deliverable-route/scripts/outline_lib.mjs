@@ -400,6 +400,8 @@ const COLOUR_PROP = /(?:color|^(?:background|border[a-z-]*|outline[a-z-]*|fill|s
 const COLOUR_ATTRS = ['fill', 'stroke', 'stop-color', 'flood-color', 'lighting-color', 'color', 'bgcolor'];
 
 const blank = (m) => m.replace(/[^\n]/g, ' ');
+// 引用符で囲んだ文字列の中身を空白にする（色の関数の括弧や var() を数えるとき、文字列の中を見ない）。
+export const blankQuoted = (v) => v.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, blank);
 const lineAt = (text, offset) => text.slice(0, offset).split('\n').length;
 
 function literalsIn(value, prop) {

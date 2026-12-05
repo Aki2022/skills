@@ -1,11 +1,12 @@
 // brand_source.mjs — どのブランドの核でページを作ったか、その色がページに使われている色と合うか。ブラウザを使わない。
-//   resolveBrandCore   ux/design の記録 → ux/design/proposals の提案 → 作業フォルダの案（カンプから起こしたもの）の順で、使う核を決める
+//   resolveBrandCore   repo の核の記録 → repo の提案 → 作業フォルダの案（カンプから起こしたもの）の順で、使う核を決める（置き場は own-design-author の layer-paths）
 //   allowedColours     token（解決済みマニフェストと DTCG の token）と、決めた核が指す token の色の集合
 //   colourLiterals / normaliseColour   custom property の値から色の書き方を取り出し、比べられる形にそろえる
 // 読めないものは黙って推測せず InputError（outline_check では exit 2）。
 import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { InputError } from './outline_lib.mjs';
+import { dirname, join, resolve } from 'node:path';
+import { InputError, blankQuoted } from './outline_lib.mjs';
+import { layerPath, layerRel } from '../../own-design-author/scripts/layer_paths.mjs';
 
 const fail = (msg) => { throw new InputError(msg); };
 
@@ -64,7 +65,7 @@ const NAMED_COLOURS = new Set('black white red green blue yellow orange purple p
 
 // custom property の値の中の、色の書き方（16 進・色の関数・色の名前そのもの）。var() と transparent・currentColor は色の書き直しではない。
 export function colourLiterals(value) {
-  const v = value.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, (m) => ' '.repeat(m.length));
+  const v = blankQuoted(value);
   const out = [];
   for (const m of v.matchAll(/#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![0-9a-zA-Z_-])/g)) out.push(m[0]);
   for (const m of v.matchAll(/(?<![A-Za-z0-9_-])(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|device-cmyk)\(/gi)) {
@@ -106,7 +107,7 @@ export function coloursOfTokenFile(path) {
   return found;
 }
 
-// 解決済みマニフェスト（ux/design/.resolved/web.json）の色：css_variables のうち色のもの、と palette.color。
+// 解決済みマニフェスト（layer-paths の `resolved` の web.json）の色：css_variables のうち色のもの、と palette.color。
 export function coloursOfManifest(path) {
   const m = readJson(path);
   const found = [];
@@ -122,24 +123,25 @@ const sameText = (a, b) => readFileSync(a, 'utf8').replace(/\s+$/gm, '').trim() 
 
 // 順は playbooks/persuade.md の 2：記録 → 提案 → 作業フォルダの案（カンプから起こしたもの）→ 無い。
 // 返すもの：source（record・proposal・derived・none）、使った核のファイル、色を読む token のファイル、problems（順を守っていない所）。
-export function resolveBrandCore(designDir, workDir) {
-  const design = resolve(designDir);
-  if (!existsSync(design) || !statSync(design).isDirectory()) fail(`--design の dir が無い: ${designDir}`);
+export function resolveBrandCore(repoDir, workDir) {
+  const repo = resolve(repoDir);
+  if (!existsSync(repo) || !statSync(repo).isDirectory()) fail(`--repo の dir が無い: ${repoDir}`);
+  const design = layerPath(repo, 'design_dir');
   const work = workDir ? resolve(workDir) : null;
-  const record = join(design, 'brand-core.yaml');
-  const proposal = join(design, 'proposals', 'brand-core.yaml');
+  const record = layerPath(repo, 'brand_core');
+  const proposal = layerPath(repo, 'brand_core_proposal');
   const workCore = work ? join(work, 'brand-core.yaml') : null;
-  const manifest = join(design, '.resolved', 'web.json');
+  const manifest = join(layerPath(repo, 'resolved'), 'web.json');
   const tokenFiles = tokenFilesIn(join(design, 'tokens'));
   const problems = [];
   let source, core, coreTokens = [];
   if (existsSync(record)) { source = 'record'; core = record; }
-  else if (existsSync(proposal)) { source = 'proposal'; core = proposal; coreTokens = tokenFilesIn(join(design, 'proposals')); }
+  else if (existsSync(proposal)) { source = 'proposal'; core = proposal; coreTokens = tokenFilesIn(dirname(proposal)); }
   else if (workCore && existsSync(workCore)) { source = 'derived'; core = workCore; coreTokens = tokenFilesIn(work).filter((f) => f.endsWith('brand-core.tokens.json')); }
   else { source = 'none'; core = null; }
   // repo に核があるのに、作業フォルダで別の核を起こしていないか（カンプから新しい核を起こすのは、repo に核が無いときだけ）
   if ((source === 'record' || source === 'proposal') && workCore && existsSync(workCore) && !sameText(workCore, core)) {
-    problems.push(`repo に核がある（${source === 'record' ? 'ux/design/brand-core.yaml' : 'ux/design/proposals/brand-core.yaml'}）のに、作業フォルダに内容の違う brand-core.yaml がある（別の核を起こしている）`);
+    problems.push(`repo に核がある（${layerRel(source === 'record' ? 'brand_core' : 'brand_core_proposal')}）のに、作業フォルダに内容の違う brand-core.yaml がある（別の核を起こしている）`);
   }
   if (source === 'record' && work) {
     const workTokens = tokenFilesIn(work).filter((f) => f.endsWith('brand-core.tokens.json'));
@@ -147,10 +149,10 @@ export function resolveBrandCore(designDir, workDir) {
   }
   const colours = new Set();
   const read = [];
-  if (existsSync(manifest)) { coloursOfManifest(manifest).forEach((c) => colours.add(normaliseColour(c))); read.push('.resolved/web.json'); }
+  if (existsSync(manifest)) { coloursOfManifest(manifest).forEach((c) => colours.add(normaliseColour(c))); read.push('解決済みマニフェスト'); }
   for (const f of [...tokenFiles, ...coreTokens]) {
     coloursOfTokenFile(f).forEach((c) => colours.add(normaliseColour(c)));
-    read.push(work && f.startsWith(work + '/') ? `（作業フォルダ）${f.slice(work.length + 1)}` : f.slice(design.length + 1));
+    read.push(work && f.startsWith(work + '/') ? `（作業フォルダ）${f.slice(work.length + 1)}` : f.slice(repo.length + 1));
   }
   const coreLabel = { record: 'brand-core.yaml', proposal: 'proposals/brand-core.yaml', derived: '（作業フォルダ）brand-core.yaml', none: null }[source];
   return { source, core: coreLabel, read, colours, problems };

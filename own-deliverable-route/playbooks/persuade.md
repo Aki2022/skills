@@ -39,7 +39,7 @@
    - 狭い画面（375px）と広い画面（1280px）の両方で読めること。狭い画面では、表をそのまま縮めず、主役の列だけを残すか、1 件 1 枚の札に組み替える（横に送らないと主役が見えない形にしない）。同じ形の札を縦に長く積まない。外のネットワークに依存しない。
 7. **自分で見る。** 画面の画像を撮り、カンプと並べて見る。見るのは 4 つ：LP に見えるか（社内の資料に見えないか）／節ごとに主役が 1 つあるか（とくに後半）／カンプの絵の役が埋まっているか／狭い画面で主役が見えているか。足りなければ 6 に戻る。次に、読み手になって上から読み、日本語として不自然な文、長すぎる文、意味の取りにくい語を直す。
 8. **審査に通す。** `references/judging.md` のとおり、次の順：
-   - **機械の門**：`node scripts/outline_check.mjs auto outline.yaml index.html --design <repo>/ux/design --ledger ledger.json`。落ちた検査を直してから進む。
+   - **機械の門**：`node scripts/outline_check.mjs auto outline.yaml index.html --repo <repo> --ledger ledger.json`。落ちた検査を直してから進む。
    - **描画の実測は必須**：`ux/design/` がある repo では `own-web-build` の `measure_render.mjs`（LP は profile `lp`。`validator.md`）を必ず流し、緑になるまで審査員に出さない（`.resolved/web.json` が無ければ L0 で作る）。`ux/design/` が無い repo だけ対象外で、「確かめていない」と報告する。落ちた `design-palette` の色がすべて核（提案）の token の色なら、核が採られるまでの既知の赤として控えに書く。
    - **審査員 3 人と初見の読者 1 人**（別々の agent。`judging.md`）：`own-output-eval` の器で、合格の線に届くまで直す（上限 3 巡）。作った本人は採点しない。巡ごとの直しは、ページのミスと表記だけ。型や手順書に及ぶ指摘は保留の一覧に、オーナーにしか埋められないものは質問に積む。
    - 問いごとの「このページで答えられるか」の判定（Jev）は、道具が無い間は飛ばし、飛ばしたと報告する。

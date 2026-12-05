@@ -224,7 +224,8 @@ python3 ~/.agents/skills/own-trouble-log/scripts/status_ledger.py --root "$ROOT"
 
 手順:
 
-1. `$ROOT/triage/` にある**全ての過去レポート**（`YYYY-MM-DD.md`）を読み、各レポートの
+1. `$ROOT/triage/` にある**全ての過去トリアージレポート**（`YYYY-MM-DD.md` と
+   同日追補の `YYYY-MM-DD-2.md`、`YYYY-MM-DD-3.md` …）を読み、各レポートの
    `## 対象 entry 一覧` 見出しから次の `##` 見出しまでだけを対象欄として抽出する。対象欄に
    列挙された entry ファイル名の**和集合**を既トリアージとみなす。レポート本文全体を grep
    して参照名を拾ってはならない。レポートが無ければ全件を対象にする。
@@ -240,8 +241,11 @@ python3 ~/.agents/skills/own-trouble-log/scripts/status_ledger.py --root "$ROOT"
      awk '/^## 対象 entry 一覧/{on=1; next} on && /^## /{exit} on' "$1" \
        | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}-[A-Za-z0-9-]+\.md'
    }
-   for report in "$ROOT"/triage/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].md; do
-     [ -f "$report" ] && TARGETS "$report"
+   for report in "$ROOT"/triage/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*.md; do
+     [ -f "$report" ] || continue
+     name=${report##*/}
+     [[ "$name" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}(-([2-9]|[1-9][0-9]+))?\.md$ ]] || continue
+     TARGETS "$report"
    done | sort -u
    ```
 
@@ -274,7 +278,9 @@ python3 ~/.agents/skills/own-trouble-log/scripts/status_ledger.py --root "$ROOT"
      強度は **warn-only を既定**とし、的中率を見てから block 昇格を個別に判断する。
    - 前方一致の許可・拒否で足りるものは hook ではなく **permission リスト**（allow/deny）へ。
    - リポジトリ固有の構成知識に依存するものは横断化せず、**当該リポジトリの issue / guide** へ。
-7. **トリアージ1回につき `$ROOT/triage/YYYY-MM-DD.md` を新規 Write する。**
+7. **トリアージ1回につきレポートを新規 Write する。** その日のレポートが無ければ
+   `$ROOT/triage/YYYY-MM-DD.md`、既にあれば未使用の最小連番で
+   `$ROOT/triage/YYYY-MM-DD-2.md`、`-3.md` … とする。既存レポートは追記・上書きしない。
    「今回読んだ記録」（**次回の除外基準になるため、手順2の snapshot をそのまま実名列挙する**）
    「見つけた形の一致」「フォーマット逸脱の entry」「過去対策の評価」「起票した issue」を書く。
    `過去対策の評価` には少なくとも `response_id`、前回 status、今回の一次証拠、再発数、
@@ -291,8 +297,10 @@ python3 ~/.agents/skills/own-trouble-log/scripts/status_ledger.py --root "$ROOT"
 
 ```bash
 triaged=$(mktemp)
-for report in "$ROOT"/triage/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].md; do
+for report in "$ROOT"/triage/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*.md; do
   [ -f "$report" ] || continue
+  name=${report##*/}
+  [[ "$name" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}(-([2-9]|[1-9][0-9]+))?\.md$ ]] || continue
   awk '/^## 対象 entry 一覧/{on=1; next} on && /^## /{exit} on' "$report" \
     | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}-[A-Za-z0-9-]+\.md' || true
 done | sort -u > "$triaged"

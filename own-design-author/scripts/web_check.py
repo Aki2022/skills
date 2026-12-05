@@ -11,6 +11,7 @@ import subprocess
 import sys
 import layer_paths
 import measurement_profiles
+import thin_layer
 from design_author import check_design, git_root, inside, read_data, CATALOG
 from reporting import empty_report,stage,skip
 from page_inventory import check_pages
@@ -96,7 +97,15 @@ def page_evidence(root,targets,spec):
             else:
                 results[checker]={'count':sum(row['count'] for row in rows),
                                   'sample':[x for row in rows for x in row.get('sample',[])][:4]}
-        pages.append({'env':env,'index':index,'runs':runs,'presence':presence,'results':results})
+        # What each declared deviation matched and suppressed on this page (a thin-layer repository only; the widest run counts).
+        deviations={}
+        for r in runs:
+            for ident,row in (r['item_checks'].get('deviations') or {}).items():
+                seen=deviations.setdefault(ident,{'matched':0,'suppressed':0,'invalid':[]})
+                seen['matched']=max(seen['matched'],int(row.get('matched',0)))
+                seen['suppressed']=max(seen['suppressed'],int(row.get('suppressed',0)))
+                seen['invalid']=sorted(set(seen['invalid'])|set(row.get('invalid',[])))
+        pages.append({'env':env,'index':index,'runs':runs,'presence':presence,'results':results,'deviations':deviations})
     return pages
 
 
@@ -145,6 +154,13 @@ def verify_items(root,l0,targets,report,final=True,mode=None,unrendered=()):
                 else:continue
                 status='fail';failures.append(f"{ident} on {cause}");causes.setdefault(cause,[]).append(ident)
             machine.setdefault(ident,{})[page['env']]=status
+    thin=manifest.get('thin_layer')
+    thin_record,thin_warnings=None,[]
+    if thin:
+        # No item says which checks apply: every floor check (and every rule the repository named) is judged on every page.
+        floor_failures,floor_causes,thin_record,thin_warnings=thin_layer.verify(manifest,pages)
+        failures.extend(floor_failures)
+        for cause,names in floor_causes.items():causes.setdefault(cause,[]).extend(names)
     if not final and not failures:
         return pages,afm_pairs,0
     machine={k:{e:v for e,v in pages_.items() if v} for k,pages_ in machine.items()}
@@ -156,16 +172,21 @@ def verify_items(root,l0,targets,report,final=True,mode=None,unrendered=()):
             report.setdefault('warnings',[]).append(f"rule {checker[5:]} never applied on any rendered page; check its selectors")
     record=inside(layer_paths.path(root,'resolved'),'items.json')
     row={'schema_version':1,'pages':[p['env'] for p in pages],'machine':machine,'afm_pairs':afm_pairs,'failures':failures}
+    if thin_record is not None:
+        row['thin_layer']=thin_record
+        if final:report.setdefault('warnings',[]).extend(thin_warnings)
     if mode:row.update(mode=mode,unrendered=list(unrendered))  # a diagnostic record, never ship evidence
     record.write_text(json.dumps(row,ensure_ascii=False,indent=1))
     code=2 if failures else 0
     report['stages'].append({'stage':'ITEMS','exit_code':code,'machine_items':sum(1 for r in routes.values() if r['route']=='machine'),
-        'afm_pairs':len(afm_pairs),'not_applicable':not_applicable,'failures':len(failures)})
+        'afm_pairs':len(afm_pairs),'not_applicable':not_applicable,'failures':len(failures),
+        **({'floor_checks':len(thin_record['floor'])+len(thin_record['rules'])} if thin_record is not None else {})})
     stage(report['report'],'ITEMS',code,len(pages))
     if failures:
         report['exit_code']=2
         # One line per cause, naming every adopted item it breaks; per-item rows stay in items.json.
-        report['errors'].extend(f"{cause} — breaks adopted items {', '.join(ids)}" for cause,ids in causes.items())
+        report['errors'].extend((f"{cause} — breaks floor checks {', '.join(ids)}" if thin else f"{cause} — breaks adopted items {', '.join(ids)}")
+                                for cause,ids in causes.items())
     return pages,afm_pairs,code
 
 
@@ -284,7 +305,7 @@ def main():
             try:
               return subprocess.Popen([os.environ.get('DESIGN_AUDIT_NODE','node'),
                 str(skills/'own-web-build/scripts/measure_render.mjs'),os.environ[target['env']],'--manifest',str(resolved),
-                '--environment',str(environment),'--profile',target['profile'],*state,
+                '--environment',str(environment),'--profile',target['profile'],'--target-label',target['label'],*state,
                 '--viewports',','.join(map(str,config['viewports'])),'--schemes',','.join(config['schemes']),
                 '--json',str(output)],cwd=root,stdout=subprocess.DEVNULL,stderr=handle,
                 env={**os.environ,'DESIGN_SCREENSHOT_DIR':str(screens)},start_new_session=True)

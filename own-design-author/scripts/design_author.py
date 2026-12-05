@@ -26,6 +26,7 @@ import item_checks
 import layer_paths
 import layout_overrides
 import layout_patterns
+import thin_layer
 
 VERSION = '1.0.0'
 ADVISORY_WARNINGS = ('brand core not defined',)  # shown in `warnings`, never the reason for exit code 1
@@ -514,10 +515,15 @@ def check_design(root, *, catalog_dir=CATALOG, ship=False):
             raise ValueError(f"{design_rel()}/ missing or symlink; run own-design-author init at git toplevel")
         _clear_manifests(root)
         config = read_data(inside_layer(root, 'design_config'))
-        if not isinstance(config, dict) or set(config) - {'schema_version','skill_version','catalog_version','preset','media','items','retired_items','checks','modules','spec','maintenance','channels','integration_gate','layout_patterns','prohibitions'}:
+        if not isinstance(config, dict) or set(config) - {'schema_version','skill_version','catalog_version','preset','media','items','retired_items','checks','modules','spec','maintenance','channels','integration_gate','layout_patterns','prohibitions','thin_layer','deviations','adopted_rules'}:
             raise ValueError('unknown design configuration fields')
         if config.get('schema_version') != 1:
             raise ValueError('unknown design schema version')
+        thin = thin_layer.enabled(config)  # opt-in: absent or false = the item format, exactly as before
+        if thin:
+            thin_layer.reject_items(config)
+            result['stale_approvals'] = []
+            thin_floor = item_checks.thin_floor()
         catalog = load_catalog(config.get('catalog_version'), catalog_dir)
         if 'channels' in config:
             from ship_contract import validate_channels
@@ -527,7 +533,7 @@ def check_design(root, *, catalog_dir=CATALOG, ship=False):
             validate_integration_gate(config)
         if 'maintenance' in config:
             from maintenance import validate_maintenance
-            validate_maintenance(config, {x['id'] for x in catalog['items']} | set(config.get('retired_items', {})))
+            validate_maintenance(config, set() if thin else {x['id'] for x in catalog['items']} | set(config.get('retired_items', {})))
         presets = _presets()
         preset = config.get('preset')
         if preset not in presets or preset == 'schema_version':
@@ -550,6 +556,8 @@ def check_design(root, *, catalog_dir=CATALOG, ship=False):
             items[ident] = previous_items[ident]
             overrides[ident] = {k:v for k,v in state.items() if k != 'catalog_version'}
         counts['items'] = len(items)
+        if thin:  # no per-item state is read: the floor, not the items, says what is checked
+            items, overrides, counts['items'] = {}, {}, 0
         if not isinstance(overrides, dict):
             raise ValueError('items must be an object')
         if set(overrides) - set(items):
@@ -603,6 +611,15 @@ def check_design(root, *, catalog_dir=CATALOG, ship=False):
             for key,digest in ia['approval_hashes'].items():
                 if key in approvals and approvals[key]!=digest:errors.append('approval hash mismatch: '+key)
         valid_targets = {f'ds:{m}:token:{path}' for m in media for path in tokens} | {f'ds:{m}:item:{ident}' for m in media for ident in items}
+        if thin:
+            # the ledger still holds item rows from before the switch: they name nothing now. Said once, specifically, and
+            # never retired implicitly (design-author retire-approvals does it, with the owner's words).
+            stale_item_rows = sorted(k for k in approvals if re.fullmatch(r'ds:[a-z][a-z0-9-]*:item:.+', k))
+            if stale_item_rows:
+                errors.append(f'THIN_LAYER_STALE_ITEM_APPROVALS: {len(stale_item_rows)} approval rows name items, and a thin-layer repository has none. '
+                              'Retire them with the owner\'s words: design-author retire-approvals --repo . (a dry run first)')
+            result['stale_approvals'].extend(stale_item_rows)
+            valid_targets.update(stale_item_rows)
         if ia:valid_targets.update(ia['approval_hashes'])
         page_keys = _page_inventory(root, design, config, approvals, counts, errors, warnings, ship)
         valid_targets.update(page_keys)
@@ -612,7 +629,16 @@ def check_design(root, *, catalog_dir=CATALOG, ship=False):
         errors.extend(vocabulary['errors'])
         warnings.extend(vocabulary['warnings'])
         valid_targets.update(vocabulary['targets'])
-        prohibition_rows, prohibition_hashes = _prohibitions(config, _rules(root))
+        declared = _rules(root)
+        prohibition_rows, prohibition_hashes = _prohibitions(config, declared)
+        if thin:
+            adopted = thin_layer.adopted_rules(config, declared)
+            deviation_rows, deviation_hashes, deviation_flat = thin_layer.deviations(config, declared, _render_labels(root))
+            deviation_keys = {thin_layer.DEVIATION_KEY + ident: digest for ident, digest in deviation_hashes.items()}
+            # a deviation that is gone from the file: its approval reads nothing, but it is not left unsaid
+            stale_deviations = {k for k in approvals if k.startswith(thin_layer.DEVIATION_KEY)} - set(deviation_keys)
+            valid_targets.update(deviation_keys, stale_deviations)
+            referenced = thin_layer.referenced_rules(adopted, prohibition_rows, deviation_rows)
         prohibition_keys = {f'ds:web:prohibition:{ident}': digest for ident, digest in prohibition_hashes.items()}
         # the row is gone from the file: its approval reads nothing, but it is not left unsaid
         stale_prohibitions = {k for k in approvals if k.startswith('ds:web:prohibition:')} - set(prohibition_keys)
@@ -625,6 +651,8 @@ def check_design(root, *, catalog_dir=CATALOG, ship=False):
         if brand['key']:
             valid_targets.add(brand['key'])
         _brand_core_state(brand, approvals, counts, warnings, errors, ship, stale_brand)
+        if thin and ship and not brand['present']:
+            errors.append('ship gate: thin layer has no brand core; it is one of the three things the design holds (references/brand-core.md)')
         if set(approvals) - valid_targets:
             raise ValueError('approval target absent from catalog/tokens')
         uncovered_prohibitions = sorted('prohibition:' + r['id'] for r in prohibition_rows if r['rule'] is None)
@@ -637,12 +665,28 @@ def check_design(root, *, catalog_dir=CATALOG, ship=False):
             warnings.append(f'design prohibitions awaiting owner approval: {len(unapproved_prohibitions)}')
         if uncovered_prohibitions and ship:
             errors.append(f'ship gate: prohibitions without a declared check {len(uncovered_prohibitions)}')
+        if thin:
+            unapproved_deviations = sorted(k for k, digest in deviation_keys.items() if approvals.get(k) != digest)
+            if stale_deviations:
+                warnings.append(f'approvals for deviations no longer in the file: {len(stale_deviations)}')
+            if unapproved_deviations and ship:
+                errors.append(f'ship gate: unapproved deviations {len(unapproved_deviations)}')
+            elif unapproved_deviations:
+                warnings.append(f'deviations awaiting owner approval: {len(unapproved_deviations)}')
+            result['stale_approvals'].extend(sorted(stale_deviations | stale_prohibitions | stale_brand))
         for path, token in tokens.items():
             origin = token['origin']
             if origin not in ('owner','proposal') and not (isinstance(origin,str) and origin.startswith('reference:') and origin[10:] in sources):
                 errors.append(f'missing origin/NOTICE for token: {path}')
             token['state'] = 'proposed'
         rules = _rules(root)
+        if thin:
+            # a repository rule is measured only when it is named (adopted, prohibited or in a deviation); the rest is said
+            unreferenced = sorted(set(rules) - referenced)
+            rules = {i: r for i, r in rules.items() if i in referenced}
+            if unreferenced:
+                warnings.append(f'repository rules not measured (thin layer: no deviation, prohibition or adopted_rules names them): {len(unreferenced)}'
+                                f' ({", ".join(unreferenced[:5])}{" ..." if len(unreferenced) > 5 else ""})')
         _resolve_style_tokens(rules,tokens,errors)
         measured_rules = _asset_rule_evidence(root,rules,errors)
         # Page rules are measured by L2 on every rendered page and enforced per item after rendering.
@@ -738,8 +782,10 @@ def check_design(root, *, catalog_dir=CATALOG, ship=False):
                 if way == 'afm':
                     statements = [rules[ref[5:]]['statement'] for ref in judged]
                     result['afm_candidates'].append(afm_candidate(ident,item_context,evidence_values,statements))
-        ledger=read_data(inside_layer(root,'judgments')) if layer_paths.path(root,'judgments').exists() else None
-        judged=evaluate_judgments(result['judgment_candidates'],ledger,policy=judgment_policy)
+        ledger=read_data(inside_layer(root,'judgments')) if layer_paths.path(root,'judgments').exists() and not thin else None
+        # a thin-layer repository has no n-a reasons or doc evidence to judge (and so no judgment record to read)
+        judged=({'errors':[],'warnings':[],'uncovered':[],'screened':[]} if thin
+                else evaluate_judgments(result['judgment_candidates'],ledger,policy=judgment_policy))
         errors.extend(judged['errors'])
         warnings.extend(f"semantic advisory: {row['id']} score {row['score']} >= {row['theta']}; source review remains; no semantic guarantee" for row in judged['warnings'])
         report['uncovered'].extend(judged['uncovered']);report['screened'].extend(judged['screened'])
@@ -790,6 +836,25 @@ def check_design(root, *, catalog_dir=CATALOG, ship=False):
             warnings.append(f'proposed must items: {len(set(must_proposed))}')
         if counts['proposed']:
             warnings.append(f'proposed values: {counts["proposed"]}')
+        if thin:
+            # the tokens are approved directly now (no item stands for them): shown by group, blocking ship while any is not
+            groups = thin_layer.token_groups(tokens, set(tokens) - proposed_paths)
+            counts['thin_layer'] = {'floor': len(thin_floor['checks']), 'collected': len(thin_floor['collected']),
+                'deviations': len(deviation_rows), 'adopted_rules': len(adopted), 'unreferenced_rules': len(unreferenced),
+                'tokens': {'total': len(tokens), 'approved': len(tokens) - len(proposed_paths), 'groups': groups}}
+            # A palette check compares a page with the tokens of its type. With none, it reports every use (never a quiet pass):
+            # said here, so the owner knows to define the scale or to approve a deviation.
+            types = {t['type'] for t in tokens.values()}
+            blind = sorted(c for c in item_checks.COLLECTED if item_checks.TOKEN_NEEDS.get(c) and item_checks.TOKEN_NEEDS[c] not in types)
+            counts['thin_layer']['blind_checks'] = blind
+            if blind:
+                warnings.append('thin layer: floor checks with no tokens to compare against will report every use: '
+                                + ', '.join(f'{c} ({item_checks.TOKEN_NEEDS[c]})' for c in blind))
+            if proposed_paths:
+                warnings.append('thin layer: unapproved tokens by group: ' + ', '.join(
+                    f'{g} {row["total"] - row["approved"]}' for g, row in groups.items() if row['total'] != row['approved']))
+                if ship:
+                    errors.append(f'ship gate: unapproved tokens {len(proposed_paths)}')
         # Not a warning: L0 cannot judge artifacts, and a permanent yellow would hide real warnings.
         counts['afm'] = len(result['afm_candidates'])
         counts['machine'] = sum(1 for r in item_routes.values() if r['route']=='machine')
@@ -852,6 +917,20 @@ def check_design(root, *, catalog_dir=CATALOG, ship=False):
                 'modules':({'ia':{'version':config['modules']['ia'],'implementation_sha256':ia['_implementation_sha256'],
                     'resolved':ia['media'][medium]}} if ia else {}),
                 'palette':_palette(tokens), 'variants':_variant_palettes(tokens), 'assets':assets, 'asset_exports':asset_exports}
+        if thin:
+            # What L2 collects on every page: the whole floor, then the rules this repository named. The manifest records the
+            # floor it was built from; L0 here and the ship contract later both compare it with the pinned list.
+            enforced = sorted(set(adopted) | {r['rule'] for r in deviation_rows if r.get('rule')})
+            page_rules = {'rule:' + i for i, r in rules.items() if r['kind'] in item_checks.PAGE_KINDS}
+            block = thin_layer.manifest_block(thin_floor, deviation_rows, deviation_hashes, adopted, enforced)
+            for manifest in result['manifest'].values():
+                manifest['item_checks'] = {'collect': sorted(set(thin_floor['collected']) | page_rules), 'applicability': {},
+                                           'deviations': deviation_flat}
+                manifest['thin_layer'] = copy.deepcopy(block)
+            for medium_manifest in result['manifest'].values():
+                errors.extend(item_checks.verify_thin_floor({'floor': medium_manifest['thin_layer']['floor'],
+                                                             'collect': medium_manifest['item_checks']['collect']}))
+                break
         for manifest in result['manifest'].values():
             if brand['manifest']:  # only a repository that has a brand core gets the key: every other manifest is as it was
                 manifest['brand_core'] = {**brand['manifest'], 'state': 'approved' if counts['brand_core']['approved'] else 'proposed'}
@@ -866,6 +945,10 @@ def check_design(root, *, catalog_dir=CATALOG, ship=False):
         result['approval_targets'].update(override_keys)
         result['approval_targets'].update(vocabulary['targets'])  # an added layout pattern is approved one at a time  # not in approval_required: an exception is approved one row at a time, never with the must items
         result['approval_targets'].update(prohibition_keys)  # each prohibition row is approved one at a time, never with the must items
+        if thin:
+            result['approval_targets'].update(deviation_keys)  # a deviation too: one row at a time, never with the tokens
+            # no item stands for the tokens any more: the tokens are what `approve --prepare --must` asks the owner about
+            result['approval_required'].extend(sorted(k for k in result['approval_targets'] if re.fullmatch(r'ds:[a-z][a-z0-9-]*:token:.+', k)))
         if brand['hash']:
             result['approval_targets'][brand['key']] = brand['hash']  # the brand core is approved on its own, never with the must items
         if ia:
@@ -874,8 +957,9 @@ def check_design(root, *, catalog_dir=CATALOG, ship=False):
         # A repository with no brand core is told so (a warning and a count) but keeps the exit code it had: the notice is
         # advisory, so no CI, hook or factory that read 0 as green starts failing. A brand core that exists is not advisory.
         result['exit_code'] = 2 if errors else (1 if [w for w in warnings if not w.startswith(ADVISORY_WARNINGS)] else 0)
-        counts['fulfillment'] = (counts['defined']+counts['na'])/counts['items']
-        stage(report,'L0',result['exit_code'],counts['items'])
+        counts['fulfillment'] = None if thin else (counts['defined']+counts['na'])/counts['items']  # a thin layer has no items to fulfil
+        l0_targets = len(thin_floor['checks']) if thin else counts['items']
+        stage(report,'L0',result['exit_code'],l0_targets)
         for manifest in result['manifest'].values():manifest['report']=copy.deepcopy(report)
         if not errors:
             write_data(layer_paths.path(root,'assets_index'), {'schema_version':1,'assets':assets, 'asset_exports':asset_exports})
@@ -899,9 +983,26 @@ def check_design(root, *, catalog_dir=CATALOG, ship=False):
             except (OSError, ValueError):
                 errors.append('generated output cleanup failed; do not consume generated files')
         result['exit_code'] = 2
-    stage(report,'L0',result['exit_code'],counts['items'])
+    stage(report,'L0',result['exit_code'],l0_targets_final(result,counts))
     for manifest in result['manifest'].values():manifest['report']=copy.deepcopy(report)
     return result
+
+
+def l0_targets_final(result, counts):
+    """The target count the L0 stage reports: the items, or the floor's checks in a thin-layer repository."""
+    return counts.get('thin_layer', {}).get('floor', counts['items'])
+
+
+def _render_labels(root):
+    """The rendered targets validation.json declares (each URL, and each of its states), or None when there is none yet."""
+    path = layer_paths.path(root, 'validation')
+    if not path.exists():
+        return None
+    try:
+        from web_check import render_targets  # deferred: web_check imports this module
+        return {target['label'] for target in render_targets(read_data(inside_layer(root, 'validation')))}
+    except (ValueError, KeyError, TypeError, OSError):
+        return None  # a broken validation.json is the L1/L2 stage's finding, not a reason to guess a scope here
 
 
 PALETTE_KINDS = ('color','fontFamily','dimension','fontWeight','shadow')
@@ -1039,7 +1140,7 @@ def _override_request(root, args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command',required=True)
-    for command in ('init','check','migrate','sync','approve','maintain','migrate-layout'):
+    for command in ('init','check','migrate','sync','approve','maintain','migrate-layout','migrate-thin','retire-approvals'):
         p = sub.add_parser(command)
         p.add_argument('--repo',default='.')
         p.add_argument('--catalog-dir',type=Path,default=CATALOG)
@@ -1055,6 +1156,14 @@ def main(argv=None):
             p.add_argument('--force',action='store_true')
         if command == 'migrate-layout':
             p.add_argument('--apply',action='store_true',help='move the files (without it: a dry run that only says what would move)')
+        if command in ('migrate-thin','retire-approvals'):
+            p.add_argument('--apply',action='store_true',help='write the change (without it: a dry run that only reports)')
+        if command == 'migrate-thin':
+            p.add_argument('--adopt-rules',action='store_true',help='write adopted_rules for the repository rules the items cited (kept measured)')
+        if command == 'retire-approvals':
+            p.add_argument('--plan-sha256',help='the plan_sha256 the dry run printed (binds --apply to what was reviewed)')
+            p.add_argument('--owner-words',help="the owner's words approving the retirement, quoted exactly")
+            p.add_argument('--approved-on',help='the ISO date of those words')
         if command == 'approve':
             p.add_argument('--prepare',action='store_true')
             p.add_argument('--must',action='store_true')
@@ -1064,6 +1173,7 @@ def main(argv=None):
             p.add_argument('--owner-words')
             p.add_argument('--approved-on')
             p.add_argument('--date')
+            p.add_argument('--token-group',action='append',default=[],help='approve the tokens of one group (first path segment, e.g. color); repeatable')
     rq = sub.add_parser('override-request', help='the approval request page for the layout overrides (○ / ×), or read the answers back')
     rq.add_argument('--repo', default='.')
     rq.add_argument('--out', default='override-approval-request', help='directory to write into (files are never overwritten)')
@@ -1085,6 +1195,17 @@ def main(argv=None):
                 return 2
             print(json.dumps(result,ensure_ascii=False,sort_keys=True))
             return 0
+        if args.command in ('migrate-thin','retire-approvals'):
+            import thin_migrate
+            if args.command == 'migrate-thin':
+                result = (thin_migrate.migrate_apply if args.apply else thin_migrate.migrate_plan)(root,args.catalog_dir,adopt_rules=args.adopt_rules)
+            elif args.apply:
+                result = thin_migrate.retire_apply(root,args.catalog_dir,plan_sha256=args.plan_sha256,
+                                                   owner_words=args.owner_words,approved_on=args.approved_on)
+            else:
+                result = thin_migrate.retire_plan(root,args.catalog_dir)
+            print(json.dumps(result,ensure_ascii=False,sort_keys=True))
+            return result['exit_code']
         if args.command == 'maintain':
             from maintenance import maintain_all
             result = maintain_all(root, catalog_dir=args.catalog_dir, force=args.force)
@@ -1095,7 +1216,7 @@ def main(argv=None):
             if args.prepare:
                 if args.request:raise ValueError('prepare does not use a request')
                 if args.owner_words or args.approved_on:raise ValueError('prepare does not take the owner approval')
-                result=prepare(root,args.catalog_dir,args.target,args.must,args.date)
+                result=prepare(root,args.catalog_dir,args.target,args.must,args.date,token_groups=args.token_group or None)
             else:
                 if not args.request or args.must or args.target or args.date:
                     raise ValueError('approval recording takes --request, --approver, --owner-words and --approved-on')

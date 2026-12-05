@@ -1,6 +1,7 @@
 """Prepare review requests; the AI records only what the owner approved in their own words (quoted, dated)."""
 from datetime import date
 import os
+import re
 from pathlib import Path
 import tempfile
 import fcntl
@@ -55,11 +56,23 @@ def _snapshot(root,catalog_dir):
     return result['approval_targets'],sorted(set(result['approval_required']))
 
 
-def prepare(root,catalog_dir,targets=None,all_must=False,when=None):
+def _token_group_keys(values,groups):
+    """The approval keys of the tokens in the named groups (a group is the first segment of the token path)."""
+    prefix=re.compile(r'ds:[a-z][a-z0-9-]*:token:([^.]+)\.')
+    keys=sorted(k for k in values if (m:=prefix.match(k)) and m.group(1) in groups)
+    unknown=sorted(g for g in groups if not any((m:=prefix.match(k)) and m.group(1)==g for k in values))
+    if unknown:raise ValueError('unknown token group: '+', '.join(unknown))
+    return keys
+
+
+def prepare(root,catalog_dir,targets=None,all_must=False,when=None,token_groups=None):
     when=when or date.today().isoformat()
     if date.fromisoformat(when).isoformat()!=when:raise ValueError('invalid approval date')
     values,must=_snapshot(root,catalog_dir)
     if all_must and targets:raise ValueError('select either must items or explicit targets')
+    if token_groups:
+        if all_must or targets:raise ValueError('select either token groups, must items or explicit targets')
+        targets=_token_group_keys(values,token_groups)
     targets=must if all_must else targets
     if not targets or len(set(targets))!=len(targets) or any(key not in values for key in targets):
         raise ValueError('zero, duplicate or unknown approval targets')

@@ -34,6 +34,10 @@ design が持つのは、ブランドの核・値（トークン）・媒体ご�
 
 `DESIGN.md` は方針と `token:group.name` 参照を持つ。値を二重記載しない。項目状態は `design.yaml` でプリセットとの差分だけを持つ。`defined` は実在する token / doc anchor / 宣言的 rule を指す。
 
+## 薄い層（選んで入れる）
+
+`design.yaml` に `thin_layer: true` と書いた repo は、`ux/design/` にブランドの核・トークン・媒体の大きさ・逸脱（`deviations`）だけを持つ。項目ごとの状態は持たず、どの項目にも当てはまる検査は skill の床（`references/thin-floor.json`）が全部走らせる。書かない repo は何も変わらない。床・逸脱・承認・移行（`migrate-thin`）・台帳の整理（`retire-approvals`）・使われなくなるもの・検査されないものは `references/thin-layer.md`。
+
 ## 承認と検査
 
 `ux/approvals.yaml` はオーナーが承認した対象のkey・hash・承認者・日付を記録する。承認の判断はオーナー、記録はAI（ADR-20261118-ai-records-owner-approvals、biz_ops）。AIが記録してよいのは、会話やPRにオーナー自身の承認の言葉がある時だけで、`approve --request` に `--owner-words`（言葉の引用）と `--approved-on`（その日付）が無ければ記録しない。言葉と日付は、結果の `commit_trailer` として commit メッセージと PR 本文に書く。署名は要求せず、承認者の真正性やAIによる偽造防止は保証しない。`approve --prepare` は対象hashの確認用リクエストだけを返す。positioning は outline より先に承認するので、outline 0 件でも prepare できる。`ux/design/design.yaml` の無い IA だけの repo でも prepare と記録ができる。値・理由・散文・alias先・媒体profileの変更は失効する。確認・記録の手順と運用上の限界は `references/approval-upgrade.md`。

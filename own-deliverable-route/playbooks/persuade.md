@@ -38,6 +38,7 @@
    - 外の基準（広告審査・法務・SEO・計測・a11y）は `playbooks/check.md` の順で当てる。
 9. **控えをそろえる。** 8 の `ledger.json` が、節の一覧（outline と合っているか）、事実の文と引き先の一覧、提案・見本の一覧、行動の一覧を書き出している。`direction.md` の控えは、これを写す。outline と違う節があれば、outline を直すか、ページを直す。
 10. **仕上がりの門。** 見た目はオーナーの目で決める（審査の合格は、オーナーの確定の代わりにならない）。オーナーに見せるもの：ページ、カンプ、outline、審査の結果（落ちたまま終えたならその項目）、保留の一覧、オーナーへの質問、design への提案（ブランドの核の案を含む）、出荷の前に止まるもの（見本・提案の印）。見本か提案の印が 1 つでも残っていれば、出荷の承認依頼を作らない。
+11. **outline を repo に置く。** 仕上がりの門を通ったら、outline を `ux/infoarch/directions/<成果物の id>.yaml` に置く（`id` は台本の id と同じ）。置き場所は repo の側が決め、検査は `own-infoarch-author` の `infoarch-author check`（ファイルと、指す id・パスを確かめる。ページとの突き合わせは 8 の `outline_check.mjs`）。「提案：…」が残る outline は、同じ id の台本が出荷チャネルにあれば出荷が止まる。`outlines/` は廃止した別の形の置き場なので使わない。
 
 ## 変種を作るとき（A/B）
 
@@ -55,7 +56,7 @@ node scripts/outline_check.mjs --diff ledgerA.json ledgerB.json
 
 ## 出すもの
 
-- `outline.yaml`
+- `outline.yaml`（repo では `ux/infoarch/directions/<成果物の id>.yaml`。手順 11）
 - `direction.md`：1〜3 の控え（layer に足りなかったもの、節と材料の表、読み手の問い）、オーナーへの質問、design への提案、保留の一覧
 - `comp.png` と、カンプに渡した入力
 - `index.html` と絵、画面の画像

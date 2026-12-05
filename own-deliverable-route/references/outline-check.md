@@ -15,6 +15,10 @@ node scripts/outline_check.mjs --diff <ledgerA.json> <ledgerB.json>
 - 控えは `--ledger` のファイルへ。無ければ標準出力へ。人が読む報告は標準エラーへ出る。
 - `--types <dir>` は型の dir を差し替える（検査用。ふだんは `references/types/`）。
 
+## outline の置き場所と、もう 1 つの検査
+
+repo では `ux/infoarch/directions/<成果物の id>.yaml` に置く（手順は `playbooks/persuade.md` の 11）。そこに置いた outline は、`own-infoarch-author` の `infoarch-author check` が、ファイルと指すもの（必須の項目・型の名前・節の id・positioning の id・証拠のパス・変種のもと）を確かめる。型の名前と節の id は、この skill の `references/types/` を読む。ここでの検査はページとの突き合わせだけで、置き場所の検査は持たない。
+
 ## 終了コード
 
 | 値 | 意味 |

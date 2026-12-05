@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "own-infoarch-author/direction.v1.schema.json",
+  "title": "ux/infoarch/directions/<deliverable id>.yaml (outline: the thin record written before a deliverable)",
+  "description": "成果物を作る前に書く薄い記録（own-deliverable-route の assets/outline.template.yaml の形）。1 成果物 = 1 ファイル。文案は書かない（文の正はページ）。型の名前・節の id・参照の解決・変種の軸は、この schema でなく direction.py が own-deliverable-route の型のファイルと positioning から確かめる。廃止した outlines/ の形（台本の前の v6 の outline）とは別物で、あれは今も読まない。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "type", "brand", "target", "action", "message"],
+  "$defs": {
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "not": {"pattern": "^\\s*<.*>\\s*$"},
+      "description": "空でない文字列。テンプレートの <…> のまま残っているものは値にならない"
+    }
+  },
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]*$",
+      "description": "成果物の id。ファイル名と一致し、同じ成果物の台本の id と同じ（出荷の止まり先はこの一致で決まる）"
+    },
+    "type": {"$ref": "#/$defs/text", "description": "型の名前（own-deliverable-route の references/types/ にあるもの）"},
+    "brand": {"$ref": "#/$defs/text", "description": "default（repo の ux/design/）か、ブランドごとの directory の id"},
+    "target": {"$ref": "#/$defs/text", "description": "セグメントの id（seg-）。positioning に無ければ「提案：…」"},
+    "tone": {"$ref": "#/$defs/text"},
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label"],
+      "properties": {
+        "id": {"$ref": "#/$defs/text"},
+        "label": {"$ref": "#/$defs/text", "description": "ボタンに書く文言"}
+      }
+    },
+    "message": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "value"],
+      "properties": {
+        "id": {"$ref": "#/$defs/text"},
+        "value": {"$ref": "#/$defs/text", "description": "主に押す提供価値の id（val-）。無ければ「提案：…」"},
+        "proofs": {"type": "array", "items": {"$ref": "#/$defs/text"}, "description": "証拠の id（prf-）、repo のパス（repo: を付けてもよい）、または「提案：…」"},
+        "compares": {"type": "array", "items": {"$ref": "#/$defs/text"}, "description": "比べる代替の id（alt-）、または「提案：…」"}
+      }
+    },
+    "sections": {
+      "type": ["array", "null"],
+      "items": {"type": "object"},
+      "description": "型と違う所だけ。omit・move・add の 1 つずつ。形と id は direction.py が型の節の表と照らす"
+    },
+    "variant": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "base": {"type": ["string", "null"]},
+        "changes": {"type": ["array", "null"], "items": {"type": "string"}}
+      }
+    }
+  }
+}

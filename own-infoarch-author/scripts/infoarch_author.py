@@ -25,7 +25,7 @@ GUARD_ITSELF = ('ship', 'maintain')
 
 # What only the script side of a repository reports (channels, scripts, their use of a path, expiry of what they ship,
 # the design page inventory). `blueprint` leaves these to `check`.
-OUTLINE_SIDE = ('IA_OUTLINE', 'IA_SCRIPT_', 'IA_CHANNEL', 'IA_NO_OUTLINES', 'IA_NO_CHANNELS', 'IA_LEAD_UNSUPPORTED', 'IA_PAGES_',
+OUTLINE_SIDE = ('IA_OUTLINE', 'IA_DIRECTION', 'IA_SCRIPT_', 'IA_CHANNEL', 'IA_NO_OUTLINES', 'IA_NO_CHANNELS', 'IA_LEAD_UNSUPPORTED', 'IA_PAGES_',
                 'IA_EXPIRED_', 'IA_POSITIONING_UNAPPROVED')
 
 

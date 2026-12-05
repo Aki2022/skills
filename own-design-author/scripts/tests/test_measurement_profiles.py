@@ -251,7 +251,7 @@ def crowd_ids(report):
 
 def test_the_crowding_fixtures_exist_and_carry_no_proper_name():
     names = sorted(p.name for p in CROWD.glob('*.html'))
-    assert names == ['one-column.html', 'three-flex-columns-crowded.html', 'two-columns-crowded.html'], names
+    assert names == ['one-column.html', 'stretched-table-header.html', 'three-flex-columns-crowded.html', 'two-columns-crowded.html'], names
 
 
 def test_the_crowding_check_is_a_failing_check_that_both_profiles_apply_and_its_floor_is_a_registry_number():
@@ -291,6 +291,26 @@ def test_short_labels_and_one_line_blocks_are_not_crowding(project):
                           + '</ul>' + BODY)
     ok, report = measure(root, html, 'lp')
     assert ok.returncode == 0 and 'text-crowding' not in crowd_ids(report), ok.stdout + ok.stderr
+
+
+@browser
+def test_a_one_line_cell_in_a_row_stretched_by_a_taller_neighbour_is_not_crowding(project):
+    """The box of a table cell is as tall as its row. A cell whose text sits on one line is not a crowded column,
+    even when the row is two lines tall because of a button next to it (the box height must not be read as lines)."""
+    root = prepare(project)
+    ok, report = measure(root, crowd_page('stretched-table-header.html'), 'product-ui')
+    assert 'text-crowding' not in crowd_ids(report), report['failures']
+
+
+@browser
+def test_a_cell_that_really_wraps_in_a_narrow_column_stays_crowding_next_to_the_stretched_row(project):
+    """The same table, but one header is long enough to break into several lines in its 64px column: still red."""
+    root = prepare(project)
+    html = crowd_page('stretched-table-header.html').replace('<th style="width:64px">部署</th>', '<th style="width:64px">部署名と担当の一覧</th>', 1)
+    red, report = measure(root, html, 'product-ui')
+    row = next((r for r in report['failures'] if r['id'] == 'text-crowding'), None)
+    assert row, report['failures']
+    assert any(s['lines'] >= 2 and s['text'].startswith('部署名') for s in row['sample']), row
 
 
 @browser

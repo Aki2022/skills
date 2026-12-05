@@ -107,6 +107,18 @@ def test_report_all_judges_a_page_whose_l2_found_problems_and_names_them(rendere
     assert items(root)['unrendered'] == []
 
 
+def test_the_gate_names_the_failed_l2_checks_when_it_stops_on_a_page_that_rendered(rendered, project):
+    # The stopping gate used to say only "L2 failed; inspect the generated report", and the report lives in a
+    # temporary checkout that is deleted: the reason of a plain measurement failure was lost to the person who pushed.
+    run, root = setup(rendered, project, TWO_PAGES)
+    code, result = run(TWO + '<p style="color:rgb(255,0,0)">off palette</p>')
+    assert code == 1, result
+    assert stages(result) == ['L0', 'L1', 'L2'], result['stages']
+    found = [e for e in result['errors'] if e.startswith('L2 DESIGN_FIXTURE_URL found: ')]
+    assert found and 'design-palette' in found[0], result['errors']
+    assert len(found) == 1, 'the failed checks are named once'
+
+
 def test_report_all_help_states_the_gate_exit_rule():
     # Report-all exits like the gate: an L2 finding alone is exit 1, not 2. The help must not promise exit 2.
     from test_core import SKILL

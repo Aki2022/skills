@@ -100,6 +100,14 @@ def page_evidence(root,targets,spec):
     return pages
 
 
+def found_checks(env,measured):
+    """The fixed check ids a rendered page failed with, and how many each: the reason a plain L2 failure must show."""
+    found={}
+    for failure in measured.get('failures',[]):
+        if isinstance(failure,dict) and isinstance(failure.get('id'),str):found[failure['id']]=found.get(failure['id'],0)+1
+    return 'L2 '+env+' found: '+', '.join(f'{k} {v}' for k,v in sorted(found.items()))
+
+
 def verify_items(root,l0,targets,report,final=True,mode=None,unrendered=()):
     """Machine items are checked by code on every page where they apply; AFM gets only applicable leftovers.
 
@@ -324,6 +332,7 @@ def main():
                     report['errors'].append('L2 '+row['env']+' failed at '+str(reason.get('stage'))+': '
                         +str(reason.get('error'))+' ('+str(reason.get('detail',''))[:200]+')')
                 if not args.report_all:
+                    if not reason and l2.returncode==1:report['errors'].append(found_checks(row['env'],measured))
                     report['errors'].append('L2 failed; inspect the generated report or rerun the measurement command')
                     print(json.dumps(report,ensure_ascii=False));return report['exit_code']
                 if reason or l2.returncode!=1:
@@ -331,10 +340,7 @@ def main():
                     report['errors'].append('L2 '+row['env']+' could not render; inspect l2-'+str(index)+'.json')
                     unrendered.append(row['env']);continue
                 # The page rendered and L2 found problems: name them (fixed check ids) and still judge its items.
-                found={}
-                for failure in measured.get('failures',[]):
-                    if isinstance(failure,dict) and isinstance(failure.get('id'),str):found[failure['id']]=found.get(failure['id'],0)+1
-                report['errors'].append('L2 '+row['env']+' found: '+', '.join(f'{k} {v}' for k,v in sorted(found.items())))
+                report['errors'].append(found_checks(row['env'],measured))
             if args.report_all:continue  # every page renders first; ITEMS judges them all at the end
             # Code checks for this page run now: a failure stops before the next page is rendered.
             pages,afm_pairs,items_code=verify_items(root,l0,targets[:index+1],report,final=index==len(targets)-1)

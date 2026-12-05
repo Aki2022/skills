@@ -1,0 +1,24 @@
+# outline：成果物を作る前に書く。15 行くらいに収める。文案は書かない（文の正はページ）。
+# repo では ux/infoarch/directions/<id>.yaml に置く（own-infoarch-author の check が確かめる）。
+# 印を付ける所は 3 つだけ：主のメッセージ・節（順と有無）・行動の文言。A/B と計測はこの id を指す。
+id: <成果物の id。例：lp-university>
+type: <lp | flyer | poster（references/types/ の型の名前）>
+brand: <default（repo の ux/design/）。ブランドが複数ある repo は、そのブランドの directory の id>
+target: <セグメントの id。positioning に無ければ「提案：…」と書く>
+action:
+  id: act-1
+  label: <取ってほしい行動を 1 つ。ボタンに書く文言>
+message:
+  id: msg-1
+  value: <主に押す提供価値の id。無ければ「提案：…」>
+  proofs: [<使う証拠。positioning の id・repo のパス・https の URL のどれか>]
+  compares: [<比べる代替の id>]
+tone: <1 行>
+sections:
+  # 型と違う所だけを書く。違いが無ければ空のまま（型の順で全部置く）。
+  # - omit: trust-strip        # 理由：置けるものが無い
+  # - move: {id: showcase, after: hero}   # 理由：…
+  # - add: {id: x-scene, after: how, role: 使う場面が浮かぶ}   # 理由：…
+variant:
+  base: <もとの outline の id。もとの版なら空>
+  changes: []   # 例：[message.value, sections.order, action.label]

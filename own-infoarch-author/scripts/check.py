@@ -23,6 +23,7 @@ import common  # noqa: F401  (puts the sibling skills' scripts on sys.path)
 import layer_paths
 import blueprint
 import dictionary
+import direction
 import outline as ol
 import positioning as pos
 import positioning_model as pm
@@ -46,6 +47,8 @@ class Model(pm.Model):
     channels: dict = field(default_factory=dict)  # media -> (rel path, data)
     blueprint: object = None  # the product UI's infoarch (blueprint.Blueprint), when ux/infoarch/blueprint/ exists
     outlines: dict = field(default_factory=dict)  # scripts (台本): id -> (rel path, data); v6 name kept
+    directions: dict = field(default_factory=dict)  # outlines (the thin record, directions/): id -> (rel path, data)
+    direction_files: list = field(default_factory=list)  # every outline file read (a file that failed is still one looked at)
     # The dictionary as the rest of the checks read it: facts (kind value) and entities (kind name), keyed by the
     # dictionary id. Built at load time, so dom, judge, skeleton and the answer key read one shape wherever the
     # values came from (docs/dictionary/, or a schema 4 SSOT that still carries them).
@@ -109,7 +112,8 @@ def load(root, report):
     if left:  # an empty directory holds nothing; anything in it (dotfiles too) is a leftover
         report.add('fail', 'IA_OUTLINE_RETIRED',
                    f'{RETIRED_DIR}/ は廃止した（台本は {SCRIPTS_DIR}/<成果物 id>.yaml）。残っている {left} を読まずに 0 件にはしない。'
-                   'outline は機械で写さず、positioning から台本を作り直してから消す', layer_paths.rel('infoarch', RETIRED_DIR))
+                   f'outline は機械で写さず、positioning から台本を作り直してから消す。新しい形の outline は {direction.DIRECTORY}/<成果物 id>.yaml に置く'
+                   f'（この {RETIRED_DIR}/ に置いても読まない）', layer_paths.rel('infoarch', RETIRED_DIR))
     for kind, sub, schema, store in (('channel', 'channels', 'channel.v2.schema.json', m.channels),
                                      ('outline', SCRIPTS_DIR, SCRIPT_SCHEMA, m.outlines)):
         d = base / sub
@@ -135,6 +139,7 @@ def load(root, report):
                 report.add('fail', code, f'{key!r} がファイル名 {f.stem!r} と違う', rel)
                 continue
             store[key] = (rel, data)
+    m.directions, m.direction_files = direction.load(root, base, report)
     m.blueprint = blueprint.load(root, report)
     return m
 
@@ -437,6 +442,7 @@ def check(root, date):
         check_positioning_use(m, report, oid, rel, o, shipped, approved)
         check_lead_support(m, report, oid, rel, o, all_paths)
         ol.check_variant(m, report, oid, rel, o)
+    direction.check(m, report)
     check_blueprint(m, report, approved, rows)
     check_expiry(m, report, date)
     check_pages(m, report)
@@ -476,6 +482,14 @@ def categorize(report, m, command):
             report.skipped.append({'id': 'ia-outlines', 'reason': '台本が無い（プロダクト UI は blueprint で検査する）'})
     else:
         report.skipped.append({'id': 'ia-outlines', 'reason': 'blueprint は台本を見ない（infoarch-author check）'})
+    if m.ssot is not None:  # an outline that fails is still counted: the number says how many files were looked at
+        if command != 'check':
+            report.skipped.append({'id': 'ia-directions', 'reason': 'blueprint は outline（directions/）を見ない（infoarch-author check）'})
+        elif m.direction_files:
+            report.executed.append({'id': 'ia-directions', 'targets': direction.summary(m)})
+        else:
+            report.skipped.append({'id': 'ia-directions', 'targets': {'directions': 0},
+                                   'reason': f'outline（{direction.DIRECTORY}/）が 0 件で、検査した outline は 0 件（置かなくてもよい。置けば検査する）'})
     if bp is not None:
         report.executed.append({'id': 'ia-blueprint', 'targets': {'screens': len(bp.screens), 'items': len(blueprint.items(bp))}})
     elif command == 'check':

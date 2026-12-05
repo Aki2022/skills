@@ -32,6 +32,7 @@ import tempfile
 
 import check
 import dictionary
+import direction
 import dom
 import judge
 import outline as ol
@@ -137,9 +138,18 @@ def _output_findings(root, commit, m, shipped):
 
 
 def _proposal_findings(m, shipped):
-    """IA_SCRIPT_PROPOSAL_AT_SHIP for every shipped script that still has a copy with the proposal mark."""
+    """IA_SCRIPT_PROPOSAL_AT_SHIP for every shipped script that still has a copy with the proposal mark, and
+    IA_DIRECTION_PROPOSAL_AT_SHIP for every shipped script whose outline (directions/<same id>.yaml) still has an entry
+    written 「提案：…」. An outline whose id no shipped script has stops nothing here: it ships nothing through this gate."""
     out = []
     for oid in shipped:
+        if oid in m.directions:
+            drel, d = m.directions[oid]
+            held = direction.proposal_entries(d)
+            if held:
+                out.append(('IA_DIRECTION_PROPOSAL_AT_SHIP',
+                            f'{oid}: 提案の印が残る outline（{drel}）の項目 {[f"{where}「{text[:30]}」" for where, text in held]} がある成果物は出荷しない'
+                            '（positioning に足してオーナーの承認を受けるか、決めて印を外す）', str(drel)))
         rel, o = m.outlines[oid]
         left = ol.proposals(o)
         if left:

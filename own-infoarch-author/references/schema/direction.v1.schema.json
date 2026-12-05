@@ -41,7 +41,7 @@
       "properties": {
         "id": {"$ref": "#/$defs/text"},
         "value": {"$ref": "#/$defs/text", "description": "主に押す提供価値の id（val-）。無ければ「提案：…」"},
-        "proofs": {"type": "array", "items": {"$ref": "#/$defs/text"}, "description": "証拠の id（prf-）、repo のパス（repo: を付けてもよい）、または「提案：…」"},
+        "proofs": {"type": "array", "items": {"$ref": "#/$defs/text"}, "description": "証拠の id（prf-）、repo のパス（repo: を付けてもよい）、外部の https:// の URL（形だけ見て取得しない）、または「提案：…」"},
         "compares": {"type": "array", "items": {"$ref": "#/$defs/text"}, "description": "比べる代替の id（alt-）、または「提案：…」"}
       }
     },

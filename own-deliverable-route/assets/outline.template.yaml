@@ -11,7 +11,7 @@ action:
 message:
   id: msg-1
   value: <主に押す提供価値の id。無ければ「提案：…」>
-  proofs: [<使う証拠の id>]
+  proofs: [<使う証拠。positioning の id・repo のパス・https の URL のどれか>]
   compares: [<比べる代替の id>]
 tone: <1 行>
 sections:

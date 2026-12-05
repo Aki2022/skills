@@ -46,6 +46,9 @@ outline は own-deliverable-route が作る前に書く記録（種類・target�
 | `type` が型の名前に無い。型の一覧が読めない | `IA_DIRECTION_TYPE_UNKNOWN`・`IA_DIRECTION_TYPES` | 失格 |
 | `target`・`message.value`・`message.proofs`・`message.compares` の id が positioning に無い・空欄・項目の種類が違う（`seg-`・`val-`・`prf-`・`alt-`）・id でも提案でもない | `IA_DIRECTION_REF_BROKEN`・`IA_DIRECTION_REF_EMPTY`・`IA_DIRECTION_REF_INVALID` | 失格 |
 | `proofs` の repo のパス（`repo:` は付けても付けなくてもよい）が無い・repo の外（絶対パス・`..`・symlink）を指す | `IA_DIRECTION_PATH_MISSING` | 失格 |
+| `proofs` の URL が `https://` でない（`http:`・`ftp:`・`file:`・`javascript:`・`data:`・`//host`。大文字のスキームも同じ） | `IA_DIRECTION_URL_SCHEME` | 失格 |
+| `proofs` の `https://` の URL の形が悪い（`user:pass@` の資格情報・ホストが無い／読めない・ポートが範囲外・空白と制御文字・バックスラッシュ・`https://` で始まらない） | `IA_DIRECTION_URL_FORM` | 失格 |
+| `proofs` に `https://` の URL（許す。**取得しない**ので、ページの有無と中身は未確認。1 項目ごとに警告して数える） | `IA_DIRECTION_EXTERNAL_PROOF` | 警告 |
 | `variant.base` が無い outline・自分自身・輪になる。`variant.changes` に比べる軸以外 | `IA_DIRECTION_VARIANT_BASE`・`IA_DIRECTION_VARIANT_CHANGE` | 失格 |
 | `sections` が omit・move・add の形でない、型の節の表にも先の操作にも無い id を指す（add は新しい id） | `IA_DIRECTION_SECTIONS` | 失格 |
 | 「提案：…」と書いた項目（positioning にまだ無い値。許すが数える） | `IA_DIRECTION_PROPOSAL` | 警告 |
@@ -54,8 +57,10 @@ outline は own-deliverable-route が作る前に書く記録（種類・target�
 - **型の名前と節の id は own-deliverable-route の型のファイルから読む**（`direction_types.py`。この skill に一覧を持たない）。`references/types/*.md` の「`id` 列のある節の表」を、own-deliverable-route の読み方（`references/outline-check.md`）どおりに読む：見出しに型の名前を `` ` `` で書いた表、または `<型>.md` の最初の表。型を足す・直すときは、型のファイルだけを直せばよい。読めなければ `IA_DIRECTION_TYPES`（0 件の合格にしない）。outline が 0 件のときは型のファイルを読まない。
 - **変種の軸の語は own-deliverable-route の比較（`outline_lib.mjs` の `AXIS_KEYS`）と同じ**：`message`・`message.value`・`message.id`・`sections`・`sections.order`・`sections.presence`・`action`・`action.label`（`direction.CHANGE_AXES`）。2 つの読み方が食い違わないよう、`test_direction.py` が JS 側のファイルを読んで一致を確かめる（node が無ければ型の読み方の比較は skip と出る）。
 - **「提案：…」は、positioning にまだ無い値を、無いまま書く印**（`target` と `message.value` は id で書けなければ「提案：…」。`proofs` と `compares` も同じ）。`check` は 1 項目ごとに警告し、報告の `ia-directions.targets.proposals` に数を出す。出荷では、同じ id の台本が出荷チャネルにあれば `IA_DIRECTION_PROPOSAL_AT_SHIP` で止め、`release` はその台本を承認の対象を作れない（`blocked`）にする。台本の提案の印と同じ仕組みで、承認の仕組みを足さず、承認は書かない。止まり先は **id が同じ台本**で決まる：台本の無い id の outline、下書きのチャネルの台本は止めない。
+- **`proofs` は 3 つの書き方のどれか**：positioning の証拠の id（`prf-…`）、repo の中のパス（`repo:` は付けても付けなくてもよい）、外部の `https://` の URL。公開調査や学術尺度のように、repo の外にある根拠を引くために URL を許す。どれかは `direction.proof_kind` の 1 か所が、次の順で決める（ページの `data-proof` も同じ 3 つの書き方）：①「提案：…」の印 → ② positioning の id → ③ `repo:` で始まれば、あとに何が続いてもパス（`repo:https://x` は、無いパス）→ ④ `//` で始まるか、2 文字以上のスキームと `:` で始まれば URL（大文字も。`FILE:`・`javascript:`・`REPO:` は URL として断る）→ ⑤ それ以外はパス。パスが URL に、URL がパスに読まれることは無い。1 つ目のセグメントに `:` を含むパス（`docs:2026/x.md`）はスキームに読まれて断るので、`repo:docs:2026/x.md` と書く。`http` を名前に含むだけのパス（`docs/http-notes.md`）はパスのまま。
+- **URL は形だけ見る。取得しない（検査にネットワークは無い）**：`https://` で、ホストがあり、資格情報・空白・制御文字・バックスラッシュが無いことだけを見る（`direction.url_problem`）。**ページが在るか、書いてある内容が outline の主張を支えるかは確かめない**（限界）。そのため URL は 1 項目ごとに `IA_DIRECTION_EXTERNAL_PROOF` で警告し、報告の `ia-directions.targets.external_urls` に数を出す（「外部の根拠 N 件、この検査では未確認」）。証拠が URL だけの outline も許し、警告は消えない。内容は審査員かオーナーが読む。「提案：…」と違い、URL は出荷を止めず、`release` の承認の対象も妨げない。`target`・`message.value`・`compares` に URL は書けない（`IA_DIRECTION_REF_INVALID`）。
 - **見ないこと**：ページが outline どおりか（own-deliverable-route の `outline_check.mjs`）、ブランド（`brand`）が repo にあるか、`target` と `message.value` の経路の承認（台本が指す経路は台本の検査で）、文の良し悪し、提供価値が target のセグメントのものか。outline の中身は仕上がりの承認のハッシュに入らない。
-- **報告**：`check` の `executed` に `ia-directions`（`directions`＝読んだファイルの数、`proposals`）。0 件のときは `skipped` に `ia-directions`（`targets.directions` が 0、理由に「検査した outline は 0 件」）。0 件は失格にしない。`blueprint` は見ない（`skipped`）。
+- **報告**：`check` の `executed` に `ia-directions`（`directions`＝読んだファイルの数、`proposals`、`external_urls`＝受け入れた `https://` の証拠の数）。0 件のときは `skipped` に `ia-directions`（`targets.directions` が 0、理由に「検査した outline は 0 件」）。0 件は失格にしない。`blueprint` は見ない（`skipped`）。
 - **台本の検査は変えない**：台本・チャネルが 0 件なら今までどおり失格（outline だけの repo も同じ）。
 
 ## 台本（script 版 1。SPEC 要件 6〜9・13、SPEC-deliverable-production-layers 要件 16〜20）
@@ -133,7 +138,7 @@ v5 の木（旧い名前 `info_arch.yaml` の版 3（今の置き場所は `ux/p
 
 | 区分 | 中身 | check・blueprint・positioning check では |
 | --- | --- | --- |
-| `executed` | 走らせた検査 `{id, targets}` | `ia-positioning`（提供価値の件数）・`ia-outlines`（channels・outlines（台本の数）・blocks）・`ia-directions`（directions（outline のファイル数）・proposals）・`ia-blueprint`（screens・items）。対象があるものだけ |
+| `executed` | 走らせた検査 `{id, targets}` | `ia-positioning`（提供価値の件数）・`ia-outlines`（channels・outlines（台本の数）・blocks）・`ia-directions`（directions（outline のファイル数）・proposals・external_urls）・`ia-blueprint`（screens・items）。対象があるものだけ |
 | `skipped` | このコマンドが走らせない検査 `{id, reason}`。別のコマンドが持つので走らせない | `ia-dom`（`dom`／`ship`）・`ia-semantic-judgments`（`judge`／`evaluate`）。台本の木で blueprint が無ければ `ia-blueprint`、プロダクト UI で台本が無ければ `ia-outlines`、outline（`directions/`）が 0 件なら `ia-directions`（検査した outline は 0 件と理由に書く）、blueprint と positioning check は台本側 |
 | `missing` | 要るのに無い入力 `{id, reason, code}`。失格の code から作る（`IA_MISSING`→`ia-positioning`、`IA_NO_VALUES`→`ia-values`、`IA_NO_CHANNELS`→`ia-channels`、`IA_NO_OUTLINES`→`ia-outlines`、`IA_BLUEPRINT_NO_SCREENS`→`ia-blueprint-screens`、`IA_BLUEPRINT_PRODUCT_MISSING`→`ia-blueprint-product`） | 対象 0 件を合格にしない。失格と同じ事実を、入力の名前で言い直す |
 | `uncovered` | あるのに見ていない対象（台帳に無い判定・HTML 以外の成果物など） | 決定論の検査は見ないものを持たないので常に `[]`（`ia_module` はこれを要求する） |
@@ -179,6 +184,8 @@ v5 の木（旧い名前 `info_arch.yaml` の版 3（今の置き場所は `ux/p
 | IA_DIRECTION_ID / IA_DIRECTION_ID_DUPLICATE / IA_DIRECTION_FILE | outline のファイル名と id の不一致・同じ id・読まれないファイル（この表の下の「outline」の節に全部の表） |
 | IA_DIRECTION_TYPE_UNKNOWN / IA_DIRECTION_TYPES | outline の `type` が型にない・型の一覧（own-deliverable-route の `references/types/`）が読めない |
 | IA_DIRECTION_REF_BROKEN / IA_DIRECTION_REF_EMPTY / IA_DIRECTION_REF_INVALID / IA_DIRECTION_PATH_MISSING | outline の参照切れ・空欄を参照・種類違いか id でも提案でもない値・repo に無い、または repo の外を指す証拠のパス |
+| IA_DIRECTION_URL_SCHEME / IA_DIRECTION_URL_FORM | outline の証拠の URL が https でない（スキーム相対・大文字のスキームも）／https の URL の形が悪い（資格情報・ホスト・ポート・空白と制御文字・バックスラッシュ） |
+| IA_DIRECTION_EXTERNAL_PROOF（warn） | outline の証拠に https の URL。許すが取得しない（ページの有無と中身は未確認）。1 項目ごとに警告し、`external_urls` に数える |
 | IA_DIRECTION_VARIANT_BASE / IA_DIRECTION_VARIANT_CHANGE / IA_DIRECTION_SECTIONS | outline の変種のもとが無い・自分・輪／比べる軸でない変更／sections の形か節の id が違う |
 | IA_DIRECTION_PROPOSAL（warn） | outline に「提案：…」の項目が残る（制作中は警告。出荷では `ship` が IA_DIRECTION_PROPOSAL_AT_SHIP で止める） |
 | IA_SCRIPT_VARIANT_BASE_MISSING / IA_SCRIPT_OVERRIDES_WITHOUT_BASE / IA_SCRIPT_OVERRIDE_UNKNOWN / IA_SCRIPT_VARIANT_OTHER_EXPERIMENT | 変種の基本が無いか自分自身・基本の無い上書き・どちらにも無い要素の上書き・定数か目的変数が基本と違う |

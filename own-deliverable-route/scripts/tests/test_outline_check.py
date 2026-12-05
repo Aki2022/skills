@@ -65,10 +65,10 @@ def page_html(order=None, buttons=BUTTONS, labels=None, css=ROOT_CSS, head='', b
             f'<title>t</title><style>{css}</style>{head}</head><body><header>{hb}</header><main>{"".join(parts)}</main>{body}</body></html>')
 
 
-def outline_yaml(type_='mini', brand='default', sections='', variant='', label=LABEL, message='val-1', extra=''):
+def outline_yaml(type_='mini', brand='default', sections='', variant='', label=LABEL, message='val-1', extra='', proofs='[prf-1]'):
     brand_line = f'brand: {brand}\n' if brand is not None else ''
     return (f'id: o-1\ntype: {type_}\n{brand_line}target: seg-1\naction:\n  id: act-1\n  label: {label}\n'
-            f'message:\n  id: msg-1\n  value: {message}\n  proofs: [prf-1]\n  compares: []\ntone: 仮\n'
+            f'message:\n  id: msg-1\n  value: {message}\n  proofs: {proofs}\n  compares: []\ntone: 仮\n'
             f'sections:\n{sections}variant:\n{variant or "  base:\n  changes: []"}\n{extra}')
 
 
@@ -411,6 +411,45 @@ variant:
     assert v['message']['proofs'] == ['prf-1', 'a/b: c', "it's"] and v['message']['compares'] == []
     assert v['sections'] == [{'omit': 'data'}, {'move': {'id': 'showcase', 'after': 'hero'}}, {'add': {'id': 'x-scene', 'after': 'how', 'role': '使う場面'}}]
     assert v['variant'] == {'base': None, 'changes': ['message.value']}
+
+
+# An https URL may be a proof (an id, a repo path or an https URL are the three forms). The reader must take it as
+# one plain value in every list form the template uses, and must not stop on its `:`, `#`, `?`, `,` or port.
+PROOF_URLS = ['https://example.org/survey/2026?lang=ja#results', 'https://example.org:8443/a/b', 'https://example.org/path:with:colons']
+
+
+def test_yaml_subset_reads_https_urls_in_a_block_list():
+    text = ('id: lp-x\naction:\n  id: act-1\n  label: ボタン\nmessage:\n  id: msg-1\n  proofs:\n'
+            + ''.join(f'    - {u}\n' for u in PROOF_URLS)
+            + '    - https://example.org/with-comment   # 理由：公開調査\n    - "https://example.org/quoted#x"\n    - prf-1\n    - docs/evidence/a.md\n')
+    v = lib_eval(f'L.parseYaml({json.dumps(text)})')
+    assert v['message']['proofs'] == PROOF_URLS + ['https://example.org/with-comment', 'https://example.org/quoted#x', 'prf-1', 'docs/evidence/a.md']
+
+
+def test_yaml_subset_reads_https_urls_in_a_flow_list():
+    text = ('id: lp-x\naction:\n  id: act-1\n  label: ボタン\nmessage:\n  id: msg-1\n'
+            '  proofs: [https://example.org/a#frag, "https://example.org/a,b", prf-1, https://example.org:8443/x?y=1]\n')
+    v = lib_eval(f'L.parseYaml({json.dumps(text)})')
+    assert v['message']['proofs'] == ['https://example.org/a#frag', 'https://example.org/a,b', 'prf-1', 'https://example.org:8443/x?y=1']
+
+
+def test_an_outline_with_url_proofs_loads_with_the_urls_as_proofs(tmp_path):
+    (tmp_path / 'outline.yaml').write_text(outline_yaml(proofs='[' + ', '.join(PROOF_URLS) + ']'), encoding='utf-8')
+    out = lib_eval(f'L.loadOutline({json.dumps(str(tmp_path / "outline.yaml"))})')
+    assert out['message']['proofs'] == PROOF_URLS
+    assert not [w for w in out['warnings'] if 'proof' in w]
+
+
+def test_the_page_check_does_not_exit_2_for_an_outline_whose_proofs_are_urls(pw_dir, work):
+    """End to end: an https URL in the outline's proofs and in the page's `data-proof` is read, listed, and never fetched."""
+    url = PROOF_URLS[0]
+    html = page_html(proof=f'data-proof="{url}"')
+    rc, d, out = run_check(pw_dir, work, html, outline=outline_yaml(proofs='[' + url + ']'))
+    assert rc == 0, out
+    assert failed(d) == []
+    assert d['message']['proofs'] == [url] and d['proof_sources'] == [url]
+    assert d['proofs'][0]['source'] == url
+    assert d['checks']['network']['ok'] is True
 
 
 def test_template_is_in_the_supported_subset():

@@ -45,6 +45,7 @@ outline は own-deliverable-route が作る前に書く記録（種類・target�
 | `directions/` に `.yaml` でないファイルやディレクトリ（`.` で始まるファイルは飛ばす） | `IA_DIRECTION_FILE` | 失格 |
 | `type` が型の名前に無い。型の一覧が読めない | `IA_DIRECTION_TYPE_UNKNOWN`・`IA_DIRECTION_TYPES` | 失格 |
 | `target`・`message.value`・`message.proofs`・`message.compares` の id が positioning に無い・空欄・項目の種類が違う（`seg-`・`val-`・`prf-`・`alt-`）・id でも提案でもない | `IA_DIRECTION_REF_BROKEN`・`IA_DIRECTION_REF_EMPTY`・`IA_DIRECTION_REF_INVALID` | 失格 |
+| `facts`（型が決める事実。任意の項目。1 事実 1 行）の値が、`proofs` と同じ書き方（証拠の id・repo のパス・`https://` の URL・「提案：質問」）か、「対象外：理由」であること。前の 4 行の規則を `proofs` と同じに当てる（「提案：」は件数に入る）。そろっているか（型が `facts=` で挙げた事実が全部あるか）は own-deliverable-route の `outline_check.mjs` が見る | 同上 | 同上 |
 | `proofs` の repo のパス（`repo:` は付けても付けなくてもよい）が無い・repo の外（絶対パス・`..`・symlink）を指す | `IA_DIRECTION_PATH_MISSING` | 失格 |
 | `proofs` の URL が `https://` でない（`http:`・`ftp:`・`file:`・`javascript:`・`data:`・`//host`。大文字のスキームも同じ） | `IA_DIRECTION_URL_SCHEME` | 失格 |
 | `proofs` の `https://` の URL の形が悪い（`user:pass@` の資格情報・ホストが無い／読めない・ポートが範囲外・空白と制御文字・バックスラッシュ・`https://` で始まらない） | `IA_DIRECTION_URL_FORM` | 失格 |

@@ -45,6 +45,14 @@ def lib_eval(expr):
     return json.loads(out)
 
 
+def mod_eval(module, expr):
+    """lib_eval for another module of the scripts dir (page_checks, brand_source)."""
+    code = f'import * as M from {json.dumps((SCRIPTS / module).as_uri())}; const out = await ({expr}); console.log(JSON.stringify(out ?? null));'
+    rc, out, err = node('--input-type=module', '-e', code)
+    assert rc == 0, err
+    return json.loads(out)
+
+
 def lib_error(expr):
     code = f'import * as L from {json.dumps(LIB.as_uri())}; try {{ await ({expr}); console.log("NO-ERROR"); }} catch (e) {{ console.log(e.constructor.name + ": " + e.message); }}'
     rc, out, err = node('--input-type=module', '-e', code)
@@ -121,7 +129,7 @@ def test_green_fixture_passes_and_lists_the_page(pw_dir, work):
     assert all(a['id'] == 'act-1' and a['label'] == LABEL for a in d['actions'])
     assert d['proofs'][0] == {'section': 'a-top', 'text': '仮の文', 'source': 'src-1'}
     assert d['counts'] == {'sections': 4, 'actions': 4, 'proofs': 4, 'proposals': 0, 'samples': 0}
-    assert d['blockers'] == {'sample': 0, 'proposal': 0}
+    assert d['blockers'] == {'sample': 0, 'proposal': 0, 'core': 0, 'dead_action': 0, 'open_facts': 0}
     assert d['ok'] is True
 
 
@@ -129,7 +137,7 @@ def test_samples_and_proposals_are_counted_as_shipping_blockers_not_failures(pw_
     html = page_html(section_extra={'b-mid': '<p data-sample="true">見本</p><p data-proposal="true">提案の文</p><p data-sample="true">見本 2</p>'})
     rc, d, out = run_check(pw_dir, work, html)
     assert rc == 0, out
-    assert d['blockers'] == {'sample': 2, 'proposal': 1}
+    assert d['blockers'] == {'sample': 2, 'proposal': 1, 'core': 0, 'dead_action': 0, 'open_facts': 0}
     assert d['proposals'][0]['section'] == 'b-mid' and d['proposals'][0]['text'] == '提案の文'
     assert '出荷の前に止まる' in out
 
@@ -666,3 +674,318 @@ def test_diff_end_to_end_from_two_real_ledgers(pw_dir, tmp_path):
     assert rc == 0, out
     rc, out, err = diff(tmp_path, da, db)
     assert rc == 0 and 'action.label' in out and '宣言していない違いあり' not in out + err
+
+
+# ================================================================ first-pass reproducibility checks
+# Every check below is shown red on its own bad input and green on a good one (the green case is the
+# same input made right, so the red is attributable to the one property).
+
+def sections_html(texts, order=None, extra_attrs=None, actions=True):
+    """texts: {section id: inner html}. Same shape as page_html, with chosen bodies."""
+    order = order or list(texts)
+    parts = []
+    for sid in order:
+        btn = f'<a href="#" data-action="act-1">{LABEL}</a>' if actions else ''
+        parts.append(f'<section data-section="{sid}"><h2>見出し {sid}</h2>{texts[sid]}{btn}</section>')
+    return (f'<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+            f'<title>t</title><style>{ROOT_CSS}</style></head><body><main>{"".join(parts)}</main></body></html>')
+
+
+# ---- number-repeat (C)
+
+def test_repeated_facts_pure_logic():
+    secs = [{'id': 'a', 'text': '30日 無料'}, {'id': 'b', 'text': '30日 まで'}, {'id': 'c', 'text': '30日 の間'}, {'id': 'd', 'text': '3,000円と3000円'}]
+    out = mod_eval('page_checks.mjs', f'M.repeatedFacts({json.dumps(secs)})')
+    assert out == [{'fact': '30日', 'sections': ['a', 'b', 'c']}]
+    # two sections is allowed; one-digit counts ("3つ") and unitless numbers are not facts
+    ok = [{'id': 'a', 'text': '30日'}, {'id': 'b', 'text': '30日'}, {'id': 'c', 'text': '3つ 3つ 3つ 2026 2026'}, {'id': 'd', 'text': '3つ'}]
+    assert mod_eval('page_checks.mjs', f'M.repeatedFacts({json.dumps(ok)})') == []
+    price = [{'id': 'a', 'text': '3,000円'}, {'id': 'b', 'text': '3000円'}, {'id': 'c', 'text': '3000 円'}]
+    assert mod_eval('page_checks.mjs', f'M.repeatedFacts({json.dumps(price)})')[0]['fact'] == '3000円'
+
+
+def test_number_repeat_goes_red_alone_and_names_the_number(pw_dir, work):
+    bad = sections_html({'a-top': '<p>無料の期間は 30日 です</p>', 'b-mid': '<p>30日 のあいだ試せる</p>', 'c-more': '<p>始めて 30日 は費用なし</p>', 'd-end': '<p>今すぐ</p>'})
+    rc, d, out = run_check(pw_dir, work, bad)
+    assert rc == 1 and failed(d) == ['number-repeat'], out
+    assert '30日' in d['checks']['number-repeat']['detail'] and d['repeated_facts'][0]['sections'] == ['a-top', 'b-mid', 'c-more']
+
+
+def test_number_repeat_is_green_when_the_number_sits_in_two_sections(pw_dir, work):
+    good = sections_html({'a-top': '<p>無料の期間は 30日 です</p>', 'b-mid': '<p>のあいだ試せる</p>', 'c-more': '<p>始めて 30日 は費用なし</p>', 'd-end': '<p>今すぐ</p>'})
+    rc, d, out = run_check(pw_dir, work, good)
+    assert rc == 0 and failed(d) == [], out and d['repeated_facts'] == []
+
+
+# ---- faq-duplicate (C)
+
+COPY = '利用者は 5 分ほど入力すると、結果の一覧がそのまま画面に並びます。'
+
+
+def test_faq_duplication_pure_logic():
+    secs = [{'id': 'how', 'text': COPY + '手続きは申し込みのあとに連絡で進みます。'}, {'id': 'faq', 'text': COPY + '手続きは申し込みのあとに連絡で進みます。費用は相談で決めます、と書いてあります。'}]
+    r = mod_eval('page_checks.mjs', f'M.faqDuplication({json.dumps(secs)})')
+    assert r['duplicated'] == 2 and r['sentences'] == 3
+    fresh = [{'id': 'how', 'text': COPY}, {'id': 'faq', 'text': '費用は相談で決めます。期間は申し込みから数日です。やめたいときは連絡だけでよいです。'}]
+    assert mod_eval('page_checks.mjs', f'M.faqDuplication({json.dumps(fresh)})')['duplicated'] == 0
+    assert mod_eval('page_checks.mjs', f'M.faqDuplication({json.dumps([{"id": "how", "text": COPY}])})') is None
+
+
+def test_faq_that_restates_other_sections_goes_red_alone(pw_dir, work):
+    html = sections_html({'a-top': '<p>仮</p>', 'b-offer': f'<p>{COPY}手続きは申し込みのあとに連絡で進みます。</p>', 'c-how': '<p>仮</p>',
+                          'faq': f'<p>{COPY}手続きは申し込みのあとに連絡で進みます。</p>'})
+    rc, d, out = run_check(pw_dir, work, html, outline=outline_yaml(type_='faqmini'))
+    assert rc == 1 and failed(d) == ['faq-duplicate'], out
+    assert d['faq']['duplicated'] == 2
+
+
+def test_faq_with_its_own_answers_is_green(pw_dir, work):
+    html = sections_html({'a-top': '<p>仮</p>', 'b-offer': f'<p>{COPY}</p>', 'c-how': '<p>仮</p>',
+                          'faq': '<p>費用は相談で決めます。期間は申し込みから数日です。やめたいときは連絡だけでよいです。</p>'})
+    rc, d, out = run_check(pw_dir, work, html, outline=outline_yaml(type_='faqmini'))
+    assert rc == 0 and failed(d) == [], out
+    assert d['checks']['faq-duplicate']['ok'] is True
+
+
+# ---- destination promise vs action (B)
+
+def action_ctx(href, note, section='a-top'):
+    return {'section': section, 'tag': 'a', 'href': href, 'label': LABEL, 'context': note, 'targetHasForm': False}
+
+
+def test_dead_promise_pure_logic():
+    bad = [action_ctx('#', '押すと、申し込みフォームが開きます'), action_ctx('#offer', '押すと、購入の画面に進みます'), action_ctx('', '予約のページへ移ります'), action_ctx(None, '予約ページに進みます')]
+    assert len(mod_eval('page_checks.mjs', f'M.deadPromises({json.dumps(bad)})')) == 4
+    fine = [action_ctx('https://example.invalid/apply', '押すと、申し込みフォームが開きます'),   # wired
+            action_ctx('#', '資料を見る'),                                                     # no promise
+            dict(action_ctx('#apply', '押すと、申し込みフォームが開きます'), targetHasForm=True),  # in-page form that exists
+            dict(action_ctx('#', '押すと、申し込みフォームが開きます'), tag='button'),           # JS wiring cannot be seen
+            action_ctx('#', '押すと、申し込みフォームが開きます', section=None)]                  # header: not in a section
+    assert mod_eval('page_checks.mjs', f'M.deadPromises({json.dumps(fine)})') == []
+
+
+def test_dead_promise_is_counted_as_a_shipping_blocker_not_a_gate_failure(pw_dir, work):
+    html = sections_html({'a-top': '<p>押すと、申し込みフォームが開きます</p>', 'b-mid': '<p>仮</p>', 'c-more': '<p>仮</p>', 'd-end': '<p>仮</p>'}, actions=True)
+    rc, d, out = run_check(pw_dir, work, html)
+    assert rc == 0, out                                   # the gate stays about the page, as during the working-folder build
+    assert d['blockers']['dead_action'] == 1 and len(d['dead_actions']) == 1 and d['dead_actions'][0]['section'] == 'a-top'
+    assert 'つながっていない' in out
+
+
+def test_wired_action_or_in_page_form_is_not_a_dead_promise(pw_dir, work):
+    html = sections_html({'a-top': '<p>押すと、申し込みフォームが開きます</p>', 'b-mid': '<p>仮</p>', 'c-more': '<p>仮</p>', 'd-end': '<form id="apply"><input name="x"></form>'}, actions=False)
+    html = html.replace('</h2><p>押すと', '</h2><a href="#apply" data-action="act-1">申し込む</a><a href="https://example.invalid/x" data-action="act-1">申し込む</a><p>押すと')
+    html = html.replace('<section data-section="b-mid"><h2>見出し b-mid</h2>', '<section data-section="b-mid"><h2>見出し b-mid</h2><a href="#apply" data-action="act-1">申し込む</a>')
+    rc, d, out = run_check(pw_dir, work, html, outline=outline_yaml(label='申し込む'))
+    assert d['blockers']['dead_action'] == 0, out
+
+
+# ---- line-break (F)
+
+PHRASES = '毎日の作業で迷わないように、すべての手順を同じ画面で確かめられる'   # at 10em the plain wrap breaks inside ない|よう (a phrase)
+
+
+def test_heading_that_breaks_inside_a_phrase_goes_red_alone(pw_dir, work):
+    html = page_html(section_extra={'a-top': f'<h1 style="width:10em;font-size:20px;margin:0">{PHRASES}</h1>'})
+    rc, d, out = run_check(pw_dir, work, html)
+    assert rc == 1 and failed(d) == ['line-break'], out
+    assert '句の途中' in d['checks']['line-break']['detail']
+
+
+def test_heading_with_phrase_aware_wrapping_is_green(pw_dir, work):
+    html = page_html(section_extra={'a-top': f'<h1 style="width:10em;font-size:20px;margin:0;word-break:auto-phrase">{PHRASES}</h1>'})
+    rc, d, out = run_check(pw_dir, work, html)
+    assert rc == 0 and failed(d) == [], out
+
+
+def test_label_that_wraps_one_character_per_line_goes_red_alone(pw_dir, work):
+    html = page_html(section_extra={'b-mid': '<table><tr><th style="width:12px;font-size:16px;padding:0">人数</th></tr></table>'})
+    rc, d, out = run_check(pw_dir, work, html)
+    assert rc == 1 and failed(d) == ['line-break'], out
+    assert '1 文字ずつ' in d['checks']['line-break']['detail']
+    ok = page_html(section_extra={'b-mid': '<table><tr><th style="font-size:16px;padding:0">人数</th></tr></table>'})
+    rc, d, out = run_check(pw_dir, work, ok)
+    assert rc == 0 and failed(d) == [], out
+
+
+# ---- brand-core source and colour source (A)
+
+TOKENS = {'color': {'$type': 'color', 'main': {'$value': {'colorSpace': 'srgb', 'components': [0.0706, 0.2039, 0.3373], 'hex': '#123456'}},
+                    'text': {'$value': '#0a0a0a'}, 'bg': {'$value': {'hex': '#ffffff'}}}}
+CORE = 'schema_version: 1\nbrand: x\npersonality: [a]\n'
+
+
+def make_design(root, record=False, proposal=False, tokens=True, proposal_tokens=None):
+    d = root / 'ux' / 'design'
+    (d / 'tokens').mkdir(parents=True)
+    if tokens:
+        (d / 'tokens' / 'brand.tokens.json').write_text(json.dumps(TOKENS), encoding='utf-8')
+    if record:
+        (d / 'brand-core.yaml').write_text(CORE, encoding='utf-8')
+    if proposal:
+        (d / 'proposals').mkdir()
+        (d / 'proposals' / 'brand-core.yaml').write_text(CORE, encoding='utf-8')
+        if proposal_tokens:
+            (d / 'proposals' / 'brand-core.tokens.json').write_text(json.dumps(proposal_tokens), encoding='utf-8')
+    return root
+
+
+def resolve(repo, work):
+    r = mod_eval('brand_source.mjs', f'(() => {{ const r = M.resolveBrandCore({json.dumps(str(repo))}, {json.dumps(str(work))}); return {{...r, colours: [...r.colours].sort()}}; }})()')
+    return r
+
+
+def test_brand_core_resolution_order_is_record_then_proposal_then_derived(tmp_path):
+    work = tmp_path / 'work'; work.mkdir()
+    (work / 'brand-core.yaml').write_text(CORE, encoding='utf-8')
+    d = make_design(tmp_path / 'r1', record=True, proposal=True)
+    assert resolve(d, work)['source'] == 'record'
+    d = make_design(tmp_path / 'r2', proposal=True)
+    assert resolve(d, work)['source'] == 'proposal'
+    d = make_design(tmp_path / 'r3')
+    assert resolve(d, work)['source'] == 'derived'
+    empty = tmp_path / 'empty'; empty.mkdir()
+    assert resolve(d, empty)['source'] == 'none'
+
+
+def test_brand_core_colours_come_from_tokens_and_the_resolved_cores_proposal_tokens(tmp_path):
+    work = tmp_path / 'work'; work.mkdir()
+    d = make_design(tmp_path / 'r', proposal=True, proposal_tokens={'color': {'$type': 'color', 'leaf': {'$value': '#C8E06A'}}})
+    r = resolve(d, work)
+    assert r['colours'] == ['#0a0a0a', '#123456', '#c8e06a', '#ffffff']
+    # a stray proposal-token file in the WORK folder is not read when the repo already has a core
+    (work / 'brand-core.tokens.json').write_text(json.dumps({'color': {'$type': 'color', 'x': {'$value': '#fedcba'}}}), encoding='utf-8')
+    assert '#fedcba' not in resolve(d, work)['colours']
+
+
+def test_a_different_core_in_the_work_folder_is_a_problem_when_the_repo_has_one(tmp_path):
+    work = tmp_path / 'work'; work.mkdir()
+    d = make_design(tmp_path / 'r', proposal=True)
+    assert resolve(d, work)['problems'] == []
+    (work / 'brand-core.yaml').write_text(CORE, encoding='utf-8')            # same content: the proposal carried over
+    assert resolve(d, work)['problems'] == []
+    (work / 'brand-core.yaml').write_text(CORE + 'extra: 1\n', encoding='utf-8')   # a different core was derived
+    assert len(resolve(d, work)['problems']) == 1
+
+
+def test_colour_normalisation_makes_equal_colours_equal():
+    expr = 'M.normaliseColour'
+    assert mod_eval('brand_source.mjs', f'[{expr}("#FFF"), {expr}("rgb(255 255 255)"), {expr}("hsl(0 0% 100%)"), {expr}("#ffffffff")]') == ['#ffffff'] * 4
+    assert mod_eval('brand_source.mjs', f'{expr}("rgba(0,0,0,.5)")') == '#00000080'
+    assert mod_eval('brand_source.mjs', f'{expr}("#123456") !== {expr}("#123457")') is True
+
+
+def run_with_design(pw, work, html, repo, outline=None):
+    return run_check(pw, work, html, outline=outline, extra=('--repo', repo))
+
+
+def test_page_colour_that_is_in_neither_tokens_nor_core_goes_red_alone(pw_dir, work, tmp_path):
+    design = make_design(tmp_path / 'repo', record=True)
+    css = ROOT_CSS.replace('--c-main:#123456', '--c-main:#123456;--c-invented:#7a3b9c')
+    rc, d, out = run_with_design(pw_dir, work, page_html(css=css), design)
+    assert rc == 1 and failed(d) == ['colour-source'], out
+    assert '#7a3b9c' in d['checks']['colour-source']['detail']
+
+
+def test_page_colours_that_are_all_tokens_pass_and_the_ledger_records_the_source(pw_dir, work, tmp_path):
+    design = make_design(tmp_path / 'repo', record=True)
+    rc, d, out = run_with_design(pw_dir, work, page_html(), design)
+    assert rc == 0 and failed(d) == [], out
+    assert d['brand_core']['source'] == 'record' and d['brand_core']['colours_allowed'] == 3
+    assert d['blockers']['core'] == 0
+
+
+def test_colour_from_the_repos_proposal_tokens_is_allowed_and_keeps_ship_blocked(pw_dir, work, tmp_path):
+    design = make_design(tmp_path / 'repo', proposal=True, proposal_tokens={'color': {'$type': 'color', 'leaf': {'$value': '#7a3b9c'}}})
+    css = ROOT_CSS.replace('--c-main:#123456', '--c-main:#123456;--c-leaf:#7a3b9c')
+    rc, d, out = run_with_design(pw_dir, work, page_html(css=css), design)
+    assert rc == 0 and failed(d) == [], out
+    assert d['brand_core']['source'] == 'proposal' and d['blockers']['core'] == 1
+    assert '未承認の核 1' in out
+
+
+def test_deriving_a_new_core_while_the_repo_has_a_proposal_goes_red_alone(pw_dir, work, tmp_path):
+    design = make_design(tmp_path / 'repo', proposal=True)
+    (work / 'brand-core.yaml').write_text(CORE + 'extra: 1\n', encoding='utf-8')
+    rc, d, out = run_with_design(pw_dir, work, page_html(), design)
+    assert rc == 1 and failed(d) == ['core-order'], out
+    # same page, the repo's proposal carried over unchanged: green
+    (work / 'brand-core.yaml').write_text(CORE, encoding='utf-8')
+    rc, d, out = run_with_design(pw_dir, work, page_html(), design)
+    assert rc == 0 and failed(d) == [], out
+
+
+def test_without_repo_the_colour_source_is_not_checked_and_says_so(pw_dir, work):
+    rc, d, out = run_check(pw_dir, work, page_html())
+    assert rc == 0 and d['brand_core'] == {'source': 'unchecked'} and 'colour-source' not in d['checks']
+    assert '--repo が無い' in ' '.join(d['warnings'])
+
+
+# ---- Playwright location (G)
+
+def test_auto_finds_playwright_through_the_shared_runtime_mechanism(pw_dir, work):
+    (work / 'index.html').write_text(page_html(), encoding='utf-8')
+    (work / 'outline.yaml').write_text(outline_yaml(), encoding='utf-8')
+    env = dict(os.environ, OWN_PLAYWRIGHT_DIR=str(pw_dir))
+    r = subprocess.run(['node', str(CHECK), 'auto', str(work / 'outline.yaml'), str(work / 'index.html'), '--types', str(FIXTURE_TYPES), '--ledger', str(work / 'l.json')],
+                       capture_output=True, text=True, env=env, cwd=work)
+    assert r.returncode == 0, r.stderr
+
+
+def test_missing_playwright_error_names_the_one_supported_way(work):
+    (work / 'index.html').write_text(page_html(), encoding='utf-8')
+    (work / 'outline.yaml').write_text(outline_yaml(), encoding='utf-8')
+    rc, out, err = node(CHECK, work / 'nowhere', work / 'outline.yaml', work / 'index.html', '--types', FIXTURE_TYPES)
+    assert rc == 2 and 'OWN_PLAYWRIGHT_DIR' in err and 'auto' in err and '自動では入れない' in err
+    env = dict(os.environ, OWN_PLAYWRIGHT_DIR=str(work / 'nowhere'))
+    r = subprocess.run(['node', str(CHECK), 'auto', str(work / 'outline.yaml'), str(work / 'index.html'), '--types', str(FIXTURE_TYPES)], capture_output=True, text=True, env=env, cwd=work)
+    assert r.returncode == 2 and 'OWN_PLAYWRIGHT_DIR' in r.stderr
+
+
+# ---- decision facts (B)
+
+def facts_outline(lines):
+    body = ''.join(f'  {k}: {v}\n' for k, v in lines.items())
+    return outline_yaml(type_='factsmini', extra=f'facts:\n{body}' if lines else 'facts:\n')
+
+
+ALL_THREE = {'cost-after-trial': 'docs/pricing.md', 'duration': 'prf-0001', 'stop': '対象外：期間の縛りが無い'}
+
+
+def test_check_facts_pure_logic():
+    req = ['cost-after-trial', 'duration', 'stop']
+    r = mod_eval('outline_lib.mjs', f'M.checkFacts({json.dumps(req)}, {json.dumps({"cost-after-trial": "docs/x.md", "duration": "提案：最短は何か月か", "extra": "x"})})')
+    assert r['missing'] == ['stop'] and r['open'] == ['duration'] and r['grounded'] == ['cost-after-trial'] and r['unknown'] == ['extra']
+    empty_marks = mod_eval('outline_lib.mjs', f'M.checkFacts(["a", "b"], {json.dumps({"a": "提案：", "b": "対象外：　"})})')
+    assert len(empty_marks['problems']) == 2
+    assert mod_eval('outline_lib.mjs', 'M.checkFacts(["a"], {a: "<根拠>"})')['missing'] == ['a']
+
+
+def test_outline_that_leaves_a_decision_fact_out_goes_red_alone(pw_dir, work):
+    rc, d, out = run_check(pw_dir, work, page_html(), outline=facts_outline({'cost-after-trial': 'docs/pricing.md', 'duration': 'prf-0001'}))
+    assert rc == 1 and failed(d) == ['decision-facts'], out
+    assert 'stop が無い' in d['checks']['decision-facts']['detail']
+    rc, d, out = run_check(pw_dir, work, page_html(), outline=facts_outline({}))
+    assert rc == 1 and failed(d) == ['decision-facts'], out
+
+
+def test_outline_with_every_decision_fact_stated_is_green_and_open_ones_are_counted(pw_dir, work):
+    rc, d, out = run_check(pw_dir, work, page_html(), outline=facts_outline(ALL_THREE))
+    assert rc == 0 and failed(d) == [], out
+    assert d['facts'] == {'required': 3, 'grounded': 2, 'not_applicable': 1, 'open': 0, 'open_ids': []} and d['blockers']['open_facts'] == 0
+    asked = dict(ALL_THREE, **{'cost-after-trial': '提案：無料の期間のあとの月額は', 'duration': '提案：最短の利用期間は'})
+    rc, d, out = run_check(pw_dir, work, page_html(), outline=facts_outline(asked))
+    assert rc == 0 and failed(d) == [], out                    # an owner question is a stated fact: not a gate failure
+    assert d['facts']['open'] == 2 and d['facts']['open_ids'] == ['cost-after-trial', 'duration'] and d['blockers']['open_facts'] == 2
+    assert 'オーナーに聞く事実 2' in out
+
+
+def test_type_without_facts_declaration_is_not_held_to_the_check(pw_dir, work):
+    rc, d, out = run_check(pw_dir, work, page_html())
+    assert rc == 0 and 'decision-facts' not in d['checks'] and d['facts'] is None
+
+
+def test_real_lp_type_declares_the_decision_facts():
+    lp = (REAL_TYPES / 'lp.md').read_text(encoding='utf-8')
+    got = lib_eval(f'L.loadTypeSections("lp", {json.dumps(str(REAL_TYPES))})')['facts']
+    assert len(got) >= 6 and 'cost-after-trial' in got and 'limits' in got and all(f'`{g}`' in lp for g in got)

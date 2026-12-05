@@ -49,6 +49,7 @@ CHANGE_AXES = ('message', 'message.value', 'message.id', 'sections', 'sections.o
                'action.label')
 SECTION_OPS = ('omit', 'move', 'add')  # the operations outline_lib.mjs `expectedSections` applies, in the order written
 PATH_MARK = 'repo:'
+NOT_APPLICABLE_MARKS = ('対象外：', '対象外:')  # a fact the type asks for that does not apply: a reason, not a reference
 # A scheme is two or more characters then `:`. One letter then `:` is a drive (`C:\\x`), which stays a path and fails as
 # one (outside the repository), exactly as before URLs were allowed.
 SCHEME = re.compile(r'[A-Za-z][A-Za-z0-9+.-]+:')
@@ -63,11 +64,14 @@ def is_proposal(text):
 
 
 def fields(d):
-    """[(where, kind, text)] of every reference an outline writes: target, message.value, proofs[i], compares[i]."""
+    """[(where, kind, text)] of every reference an outline writes: target, message.value, proofs[i], compares[i], and the
+    `facts` the type asks for (read as proofs: an id, a repo path, an https URL or 「提案：…」; 「対象外：理由」 is a reason)."""
     msg = d.get('message') or {}
     out = [('target', 'target', d.get('target')), ('message.value', 'value', msg.get('value'))]
     out += [(f'message.proofs[{i}]', 'proofs', p) for i, p in enumerate(msg.get('proofs') or [])]
     out += [(f'message.compares[{i}]', 'compares', c) for i, c in enumerate(msg.get('compares') or [])]
+    out += [(f'facts.{k}', 'proofs', v) for k, v in (d.get('facts') or {}).items()
+            if not (isinstance(v, str) and v.strip().startswith(NOT_APPLICABLE_MARKS))]
     return out
 
 
@@ -126,8 +130,8 @@ def url_problem(text):
 def url_entries(d):
     """[(where, text)] of the proofs written as an accepted https URL: counted and warned, never fetched."""
     msg = d.get('message') or {}
-    return [(f'message.proofs[{i}]', p) for i, p in enumerate(msg.get('proofs') or [])
-            if proof_kind(p) == 'url' and url_problem(p) is None]
+    return [(where, text) for where, kind, text in fields(d)
+            if kind == 'proofs' and proof_kind(text) == 'url' and url_problem(text) is None]
 
 
 def proposal_entries(d):

@@ -36,6 +36,11 @@ DUMMY_CODEX = textwrap.dedent(
     import os, sys, pathlib, uuid
     n = int(os.environ.get("DUMMY_N_IMAGES", "0"))
     fail = os.environ.get("DUMMY_FAIL", "0") == "1"
+    if os.environ.get("DUMMY_STRICT_CD") == "1":  # 本物の codex と同じく、--cd の先が無ければ即終了する
+        cd = sys.argv[sys.argv.index("--cd") + 1]
+        if not os.path.isdir(cd):
+            print(f"No such file or directory: {cd}")
+            sys.exit(1)
     sid = os.environ.get("DUMMY_SID") or str(uuid.uuid4())
     home = pathlib.Path(os.environ["DUMMY_CODEX_HOME"])
     d = home / "generated_images" / sid
@@ -159,8 +164,8 @@ class ImageGenTest(unittest.TestCase):
             self.assertEqual(rc, 0, log)
             for o in outs:
                 self.assertTrue(Path(o).exists(), f"{o} が無い")
-            self.assertTrue((tmp / "out" / "prompt.txt").exists(), "prompt.txt を残すこと")
-            self.assertTrue((tmp / "out" / "run.log").exists(), "run.log を残すこと")
+            self.assertTrue((tmp / "out" / "a0.prompt.txt").exists(), "出力ごとの a0.prompt.txt を残すこと")
+            self.assertTrue((tmp / "out" / "a0.run.log").exists(), "出力ごとの a0.run.log を残すこと")
 
     def test_prompt_has_ten_fields_in_fixed_order(self):
         with TemporaryDirectory() as t:
@@ -169,7 +174,7 @@ class ImageGenTest(unittest.TestCase):
             out = str(tmp / "out" / "a0.png")
             self._run(["--fields", str(fields), "--out", out,
                        "--workdir", str(tmp), "--skip-git-check", "--dry-run"], env)
-            prompt = (tmp / "out" / "prompt.txt").read_text()
+            prompt = (tmp / "out" / "a0.prompt.txt").read_text()
             labels = ["Use case", "Asset type", "Style references", "Style", "House structure",
                       "Composition", "Content", "Color palette", "Constraints", "Avoid"]
             positions = [prompt.index(f"{l}:") for l in labels]
@@ -218,6 +223,51 @@ class ImageGenTest(unittest.TestCase):
             rc, log = self._run(["--fields", str(fields), "--out",
                                  "--workdir", str(tmp)], env)
             self.assertEqual(rc, 2, log)
+
+    # --- 作業 dir と記録（初回の実行で見つかった環境の穴） ---
+    def test_workdir_that_does_not_exist_is_created(self):
+        """--workdir を窓口が作る。作らないと codex が裸の "No such file" で落ち、原因が分からない。"""
+        with TemporaryDirectory() as t:
+            tmp = Path(t)
+            fields, env = self._setup(tmp, n_images=1)
+            env["DUMMY_STRICT_CD"] = "1"
+            work = tmp / "not" / "yet" / "there"
+            out = str(tmp / "out" / "a0.png")
+            rc, log = self._run(["--fields", str(fields), "--out", out, "--workdir", str(work)], env)
+            self.assertEqual(rc, 0, log)
+            self.assertTrue(work.is_dir(), "workdir が作られていない")
+            self.assertTrue(Path(out).exists())
+
+    def test_workdir_missing_is_red_when_the_dummy_is_strict_and_dir_is_not_made(self):
+        """陽性対照: 厳格なダミーは、dir が無ければ本当に落ちる（上のテストが空振りでないことの証拠）。"""
+        with TemporaryDirectory() as t:
+            tmp = Path(t)
+            fields, env = self._setup(tmp, n_images=1)
+            env["DUMMY_STRICT_CD"] = "1"
+            r = subprocess.run(["python3", str(tmp / "dummy_codex.py"), "exec", "--cd", str(tmp / "nope")],
+                               capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, 1)
+
+    def test_second_generation_in_the_same_dir_keeps_the_first_prompt_and_log(self):
+        """同じ出力 dir に 2 回続けて作っても、1 回目の組み立て済みプロンプトと実行ログが消えない（出力ごとに 1 組）。"""
+        with TemporaryDirectory() as t:
+            tmp = Path(t)
+            fields, env = self._setup(tmp, n_images=1)
+            first = str(tmp / "out" / "hero.png")
+            rc, log = self._run(["--fields", str(fields), "--out", first, "--workdir", str(tmp), "--skip-git-check"], env)
+            self.assertEqual(rc, 0, log)
+            second_fields = dict(FIELDS, Content="a second, different asset")
+            f2 = tmp / "fields2.json"
+            f2.write_text(json.dumps(second_fields, ensure_ascii=False))
+            env2 = dict(env, DUMMY_SID="second-session")
+            second = str(tmp / "out" / "how.png")
+            rc, log = self._run(["--fields", str(f2), "--out", second, "--workdir", str(tmp), "--skip-git-check"], env2)
+            self.assertEqual(rc, 0, log)
+            self.assertIn("a paper airplane", (tmp / "out" / "hero.prompt.txt").read_text())
+            self.assertIn("a second, different asset", (tmp / "out" / "how.prompt.txt").read_text())
+            self.assertTrue((tmp / "out" / "hero.run.log").exists() and (tmp / "out" / "how.run.log").exists())
+            self.assertIn("second-session", (tmp / "out" / "how.run.log").read_text())
+            self.assertNotIn("second-session", (tmp / "out" / "hero.run.log").read_text())
 
 
 if __name__ == "__main__":

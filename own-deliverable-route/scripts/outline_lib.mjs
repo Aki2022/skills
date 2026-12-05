@@ -213,7 +213,7 @@ export function parseYaml(text) {
 // ------------------------------------------------------------------ outline
 
 const PLACEHOLDER = /^<.*>$/;
-const KNOWN_TOP = new Set(['id', 'type', 'brand', 'target', 'action', 'message', 'tone', 'sections', 'variant']);
+const KNOWN_TOP = new Set(['id', 'type', 'brand', 'target', 'action', 'message', 'tone', 'sections', 'variant', 'facts']);
 
 export function loadOutline(path) {
   let text;
@@ -251,8 +251,18 @@ export function loadOutline(path) {
     },
     sections: [],
     variant: { base: null, changes: [] },
+    facts: null,
     warnings,
   };
+  // facts: 型が決める事実（types/<型>.md の `facts=`）ごとに、根拠の場所・「提案：質問」・「対象外：理由」のどれか 1 つ。
+  if (y.facts !== null && y.facts !== undefined) {
+    const f = obj(y.facts, 'facts');
+    out.facts = {};
+    for (const [k, v] of Object.entries(f)) {
+      if (v !== null && typeof v !== 'string') fail(`outline の facts.${k} は文字列でなければならない`);
+      out.facts[k] = v === null ? '' : v.trim();
+    }
+  }
   if (out.brand === null) warnings.push('outline に brand: が無い（古い outline。ブランドを決めて書く）');
   if (y.sections !== null && y.sections !== undefined) {
     if (!Array.isArray(y.sections)) fail('outline の sections はリストでなければならない');
@@ -313,6 +323,10 @@ export function loadTypeSections(type, typesDir = DEFAULT_TYPES_DIR) {
     const m = /<!--\s*outline_check:\s*min_actions\s*=\s*(\d+)\s*-->/.exec(text);
     return m ? Number(m[1]) : DEFAULT_MIN_ACTIONS;
   };
+  const factsOf = (text) => {
+    const m = /<!--\s*outline_check:\s*facts\s*=\s*([a-z0-9,\s-]+?)\s*-->/.exec(text);
+    return m ? m[1].split(',').map((x) => x.trim()).filter(Boolean) : [];
+  };
   // 1) 見出し（##）に `type` を書いている表
   for (const f of files) {
     const text = readFileSync(join(typesDir, f), 'utf8');
@@ -320,7 +334,7 @@ export function loadTypeSections(type, typesDir = DEFAULT_TYPES_DIR) {
     for (let i = 0; i < lines.length; i++) {
       if (/^##\s/.test(lines[i]) && lines[i].includes(tick)) {
         const rows = tableAfter(lines, i + 1, true);
-        if (rows) return { type, file: f, minActions: metaOf(text), sections: sectionsFromTable(rows, `${f}（${type}）`) };
+        if (rows) return { type, file: f, minActions: metaOf(text), facts: factsOf(text), sections: sectionsFromTable(rows, `${f}（${type}）`) };
       }
     }
   }
@@ -329,7 +343,7 @@ export function loadTypeSections(type, typesDir = DEFAULT_TYPES_DIR) {
   if (!files.includes(own)) fail(`知らない型「${type}」（${typesDir} に ${own} も、見出しに ${tick} を書いた表も無い）`);
   const text = readFileSync(join(typesDir, own), 'utf8');
   const rows = tableAfter(text.split('\n'), 0, false);
-  return { type, file: own, minActions: metaOf(text), sections: sectionsFromTable(rows, own) };
+  return { type, file: own, minActions: metaOf(text), facts: factsOf(text), sections: sectionsFromTable(rows, own) };
 }
 
 // ------------------------------------------------------------------ 節の並びを決める
@@ -386,6 +400,8 @@ const COLOUR_PROP = /(?:color|^(?:background|border[a-z-]*|outline[a-z-]*|fill|s
 const COLOUR_ATTRS = ['fill', 'stroke', 'stop-color', 'flood-color', 'lighting-color', 'color', 'bgcolor'];
 
 const blank = (m) => m.replace(/[^\n]/g, ' ');
+// 引用符で囲んだ文字列の中身を空白にする（色の関数の括弧や var() を数えるとき、文字列の中を見ない）。
+export const blankQuoted = (v) => v.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, blank);
 const lineAt = (text, offset) => text.slice(0, offset).split('\n').length;
 
 function literalsIn(value, prop) {
@@ -447,10 +463,12 @@ function* declarations(css) {
   }
 }
 
-export function scanColours(html, baseDir, label = 'page.html') {
+// definitions: true のときは違反ではなく、custom property の定義（`--name: 値`）の一覧 {file, line, prop, value} を返す
+// （どの色を名前にしているかを、token と突き合わせるため）。
+export function scanColours(html, baseDir, label = 'page.html', { definitions = false } = {}) {
   const offenders = [];
   const seenCss = new Set();
-  const add = (file, line, prop, literal) => offenders.push({ file, line, prop, literal });
+  const add = (file, line, prop, literal) => { if (!definitions) offenders.push({ file, line, prop, literal }); };
 
   function scanCss(css, file, baseLine, inline, dir, depth) {
     for (const { seg, offset } of declarations(css)) {
@@ -460,7 +478,10 @@ export function scanColours(html, baseDir, label = 'page.html') {
       const m = /^\s*(-{0,2}[A-Za-z_][\w-]*)\s*:([\s\S]*)$/.exec(seg);
       if (!m) continue;
       const prop = m[1].toLowerCase();
-      if (!inline && prop.startsWith('--')) continue;       // 色を定義してよいのは custom property だけ
+      if (!inline && prop.startsWith('--')) {                // 色を定義してよいのは custom property だけ
+        if (definitions) offenders.push({ file, line, prop, value: m[2].trim() });
+        continue;
+      }
       const { rest, urls } = splitUrls(m[2]);
       for (const u of urls) { const svg = decodeDataSvg(u); if (svg && depth < 3) scanMarkup(svg, file, line, dir, depth + 1); }
       for (const f of literalsIn(rest, prop)) add(file, line, prop, f.literal);
@@ -535,4 +556,25 @@ export function diffLedgers(a, b) {
   const unseen = declared.filter((d) => KNOWN_CHANGES.has(d)).filter((d) => !Object.keys(axes).some((k) => AXIS_KEYS[k].includes(d) && axes[k]));
   for (const d of unseen) warnings.push(`宣言したが違いが見えない: ${d}`);
   return { axes, declared, undeclared, warnings };
+}
+
+// ------------------------------------------------------------------ 型が決める事実
+
+const MARK_OPEN = /^提案[：:]\s*(.*)$/s;
+const MARK_NA = /^対象外[：:]\s*(.*)$/s;
+
+// 型が決めると言う事実（lp の費用・期間・やめ方など）が、outline にそろっているか。
+// 各事実の値は、根拠の場所（grounded）・「提案：オーナーへの質問」（open）・「対象外：理由」（na）のどれか。
+export function checkFacts(required, facts) {
+  const missing = [], open = [], na = [], grounded = [], problems = [];
+  for (const id of required) {
+    const raw = facts?.[id];
+    if (raw === undefined || raw === null || raw === '' || PLACEHOLDER.test(raw)) { missing.push(id); continue; }
+    const o = MARK_OPEN.exec(raw), n = MARK_NA.exec(raw);
+    if (o) { if (o[1].trim() === '') problems.push(`${id}: 「提案：」の後ろに質問が無い`); open.push(id); }
+    else if (n) { if (n[1].trim() === '') problems.push(`${id}: 「対象外：」の後ろに理由が無い`); na.push(id); }
+    else grounded.push(id);
+  }
+  const unknown = Object.keys(facts ?? {}).filter((k) => !required.includes(k));
+  return { required: required.length, missing, open, na, grounded, problems, unknown };
 }

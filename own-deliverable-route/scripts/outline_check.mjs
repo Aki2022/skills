@@ -1,17 +1,22 @@
 #!/usr/bin/env node
 // outline_check.mjs — outline と、組んだページを機械で突き合わせて、控え（ledger）を書き出す。
 //
-//   node outline_check.mjs <playwright の dir> <outline.yaml> <page.html> [--ledger out.json] [--types <型の dir>]
+//   node outline_check.mjs <playwright の dir か auto> <outline.yaml> <page.html> [--ledger out.json] [--types <型の dir>] [--repo <repo の root>]
 //   node outline_check.mjs --diff <ledgerA.json> <ledgerB.json>
 //
-// <playwright の dir> は node_modules/playwright を持つ dir（呼ぶ側が渡す。ここでは決めない）。
+// <playwright の dir> は node_modules/playwright を持つ dir。`auto` なら own-design-author の playwright_runtime.mjs が探す
+// （OWN_PLAYWRIGHT_DIR → project → 端末の共通置き場。自動では入れない。決め方は references/outline-check.md）。
+// --repo <repo の root>：ブランドの核の出どころと、ページの色が token・核の色だけかを見る。
 // 終了コード：0 合格／1 検査に落ちた／2 入力エラー（ファイルが無い・型が無い・outline が読めない・節の印が 0 件 など。合格にしない）。
 // 控えは --ledger があればそのファイルへ、無ければ標準出力へ。人が読む報告は標準エラーへ。
 import { createRequire } from 'node:module';
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, join, resolve, basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { InputError, loadOutline, loadTypeSections, expectedSections, scanColours, diffLedgers, DEFAULT_TYPES_DIR } from './outline_lib.mjs';
+import { InputError, loadOutline, loadTypeSections, expectedSections, scanColours, diffLedgers, checkFacts, DEFAULT_TYPES_DIR } from './outline_lib.mjs';
+import { resolveBrandCore, colourLiterals, normaliseColour } from './brand_source.mjs';
+import { layerPath, layerRel } from '../../own-design-author/scripts/layer_paths.mjs';
+import { repeatedFacts, faqDuplication, faqIsDuplicative, deadPromises, MAX_SECTIONS_PER_FACT } from './page_checks.mjs';
 
 const say = (s = '') => process.stderr.write(s + '\n');
 
@@ -20,7 +25,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--diff') opt.diff = true;
-    else if (a === '--ledger' || a === '--types') { if (i + 1 >= argv.length) throw new InputError(`${a} に値が要る`); opt[a.slice(2)] = argv[++i]; }
+    else if (a === '--ledger' || a === '--types' || a === '--repo') { if (i + 1 >= argv.length) throw new InputError(`${a} に値が要る`); opt[a.slice(2)] = argv[++i]; }
     else if (a.startsWith('--')) throw new InputError(`知らないオプション ${a}`);
     else pos.push(a);
   }
@@ -79,11 +84,86 @@ async function measure(browser, url, width, height) {
     };
     const imgs = [...document.images];
     await Promise.all(imgs.map((i) => { i.loading = 'eager'; return i.decode().then(() => 1, () => 0); }));
+    const inlineOnly = (e) => [...e.querySelectorAll('*')].every((c) => /^(inline|contents)/.test(getComputedStyle(c).display));
+    // 1 文字ずつの折り返しと、語の途中の折り返し。文字ごとの矩形から、見た目の行を作る。
+    const linesOf = (el) => {
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      const chars = [];
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        const p = n.parentElement;
+        if (!p || !visible(p)) { continue; }
+        for (let i = 0; i < n.data.length; i++) {
+          const ch = n.data[i];
+          const range = document.createRange();
+          range.setStart(n, i); range.setEnd(n, i + 1);
+          const rc = range.getClientRects()[0];
+          chars.push({ ch, rc: /\s/.test(ch) || !rc || rc.width === 0 ? null : rc });
+        }
+      }
+      let line = -1, prevTop = null, prevH = 0;
+      for (const c of chars) {
+        if (!c.rc) { c.line = null; continue; }
+        if (prevTop === null || Math.abs(c.rc.top - prevTop) > Math.max(prevH, c.rc.height) * 0.5) line++;
+        prevTop = c.rc.top; prevH = c.rc.height; c.line = line;
+      }
+      return chars;
+    };
+    // 行の始まりになっている文字の番号（見た目の折り返しの位置）
+    const startsOf = (chars) => { const out = []; let prev = null; chars.forEach((c, i) => { if (c.line === null) return; if (prev !== null && c.line !== prev) out.push(i); prev = c.line; }); return out; };
+    const midWord = [], oneChar = [];
+    const phraseOk = typeof CSS !== 'undefined' && CSS.supports('word-break', 'auto-phrase');
+    for (const el of document.querySelectorAll('h1,h2,h3,a,button,span,label,th,td,li,p,dt,dd,summary,figcaption')) {
+      if (!visible(el)) continue;
+      const t = (el.textContent ?? '').replace(/\s+/g, '');
+      if (t.length < 2 || t.length > 90) continue;
+      const isHead = /^H[1-3]$/.test(el.tagName);
+      if (!isHead && !inlineOnly(el)) continue;
+      if (!isHead && el.parentElement && /^(H[1-6])$/.test(el.parentElement.tagName)) continue;
+      const chars = linesOf(el);
+      const painted = chars.filter((c) => c.line !== null);
+      const lineCount = painted.length ? painted[painted.length - 1].line + 1 : 0;
+      if (lineCount < 2) continue;
+      const perLine = Array.from({ length: lineCount }, (_, k) => painted.filter((c) => c.line === k).length);
+      if (perLine.filter((n) => n <= 1).length / lineCount >= 0.6) oneChar.push({ text: t.slice(0, 20), tag: el.tagName.toLowerCase(), lines: lineCount });
+      if (isHead && phraseOk) {
+        // ブラウザ自身の句の切れ目（word-break: auto-phrase）で同じ幅に折った位置と比べる。違えば、実際の折り返しは句の途中。
+        const actual = startsOf(chars);
+        const had = el.style.getPropertyValue('word-break'), prio = el.style.getPropertyPriority('word-break');
+        el.style.setProperty('word-break', 'auto-phrase', 'important');
+        const phrase = startsOf(linesOf(el));
+        if (had) el.style.setProperty('word-break', had, prio); else el.style.removeProperty('word-break');
+        if (JSON.stringify(actual) !== JSON.stringify(phrase)) {
+          const text = chars.map((c) => c.ch).join('');
+          const at = actual.find((i) => !phrase.includes(i)) ?? actual[0] ?? 0;
+          midWord.push({ text: t.slice(0, 24), at: `${text.slice(Math.max(0, at - 2), at)}|${text.slice(at, at + 2)}`, tag: el.tagName.toLowerCase() });
+        }
+      }
+    }
+    const climb = (e) => {
+      // 行動の隣にある説明（押した先で起きることの 1 行）。節の中で 240 字までの親があればその文、
+      // 行動が節の直下に並んでいるときは、前後の要素の文。
+      let best = null;
+      for (let p = e.parentElement; p && p !== document.body && !p.hasAttribute('data-section'); p = p.parentElement) {
+        if ((p.textContent ?? '').length > 240) break;
+        best = p;
+      }
+      if (best) return best.textContent ?? '';
+      return [e.previousElementSibling, e.nextElementSibling].filter(Boolean).map((x) => (x.textContent ?? '').slice(0, 160)).join(' ');
+    };
+    const targetHasForm = (href) => {
+      if (!href || !href.startsWith('#') || href.length < 2) return false;
+      let el = null;
+      try { el = document.getElementById(decodeURIComponent(href.slice(1))); } catch { el = null; }
+      return !!el && (el.matches('form,input,textarea,select') || !!el.querySelector('form,input,textarea,select'));
+    };
     return {
+      sectionTexts: [...document.querySelectorAll('[data-section]')].map((e) => ({ id: e.getAttribute('data-section'), text: e.innerText ?? e.textContent ?? '' })),
+      midWord, oneChar, phraseOk,
       overflow: Math.max(document.documentElement.scrollWidth, document.body ? document.body.scrollWidth : 0) - window.innerWidth,
       images: imgs.map((i) => ({ src: i.getAttribute('src') ?? '', ok: i.complete && i.naturalWidth > 0 })),
       sections: [...document.querySelectorAll('[data-section]')].map((e) => e.getAttribute('data-section')),
-      actions: [...document.querySelectorAll('[data-action]')].map((e) => ({ id: e.getAttribute('data-action'), label: text(e), section: sectionOf(e), visible: visible(e) })),
+      actions: [...document.querySelectorAll('[data-action]')].map((e) => ({ id: e.getAttribute('data-action'), label: text(e), section: sectionOf(e), visible: visible(e),
+        tag: e.tagName.toLowerCase(), href: e.getAttribute('href'), context: climb(e), targetHasForm: targetHasForm(e.getAttribute('href')) })),
       proofs: [...document.querySelectorAll('[data-proof]')].map((e) => ({ section: sectionOf(e), text: text(e), source: e.getAttribute('data-proof') })),
       proposals: [...document.querySelectorAll('[data-proposal]')].map((e) => ({ section: sectionOf(e), text: text(e) })),
       samples: [...document.querySelectorAll('[data-sample]')].map((e) => ({ section: sectionOf(e), text: text(e) })),
@@ -91,6 +171,29 @@ async function measure(browser, url, width, height) {
   });
   await page.close();
   return { ...dom, external, failedImages };
+}
+
+// Playwright の探し方は 1 つ：own-design-author の playwright_runtime.mjs（sibling の skill と同じ）。
+// `auto` を渡すとそれが探す。dir を渡したときはその dir だけを見る。どちらも自動では入れない。
+const PW_HELP = '探す順は OWN_PLAYWRIGHT_DIR → project（INFOARCH_PLAYWRIGHT_DIR か実行 dir とその祖先）→ 端末の共通置き場（~/.cache/own-playwright/<版>）。'
+  + '入れるのは人が 1 度だけ（own-design-author の playwright_runtime.mjs が、見つからないときに入れるコマンドを出す）。自動では入れない。第 1 引数に auto を渡すとこの順で探す';
+
+async function loadChromium(pwDir, repoDir) {
+  if (pwDir === 'auto') {
+    let rt;
+    try { rt = await import('../../own-design-author/scripts/playwright_runtime.mjs'); }
+    catch (e) { throw new InputError(`playwright_runtime.mjs を読めない（own-design-author が隣に無い）: ${String(e.message).split('\n')[0]}`); }
+    const root = process.env.INFOARCH_PLAYWRIGHT_DIR || process.cwd();
+    const envFile = layerPath(repoDir ?? root, 'render_environment');
+    let found;
+    try { found = rt.locatePlaywright({ cwd: root, version: rt.pinnedVersion(envFile) }); }
+    catch (e) { throw new InputError(`playwright を見つけられない。${e.message}`); }
+    return createRequire(join(found.dir, 'node_modules', '/'))('playwright').chromium;
+  }
+  try {
+    const req = createRequire(join(resolve(pwDir), 'node_modules', '/'));
+    return req('playwright').chromium;
+  } catch (e) { throw new InputError(`playwright を読めない（${pwDir}/node_modules/playwright）: ${String(e.message).split('\n')[0]}。${PW_HELP}`); }
 }
 
 async function runCheck(pos, opt) {
@@ -102,13 +205,10 @@ async function runCheck(pos, opt) {
   if (!existsSync(pagePath)) throw new InputError(`ページを読めない: ${basename(pagePath)}`);
   const html = readFileSync(pagePath, 'utf8');
 
-  let chromium;
-  try {
-    const req = createRequire(join(resolve(pwDir), 'node_modules', '/'));
-    ({ chromium } = req('playwright'));
-  } catch (e) { throw new InputError(`playwright を読めない（${pwDir}/node_modules/playwright）: ${String(e.message).split('\n')[0]}`); }
+  const repoDir = opt.repo ? resolve(opt.repo) : null;
+  const chromium = await loadChromium(pwDir, repoDir);
   let browser;
-  try { browser = await chromium.launch(); } catch (e) { throw new InputError(`ブラウザを起動できない: ${String(e.message).split('\n')[0]}`); }
+  try { browser = await chromium.launch(); } catch (e) { throw new InputError(`ブラウザを起動できない: ${String(e.message).split('\n')[0]}。ブラウザ本体は playwright 自身の共有キャッシュにある（${PW_HELP}）`); }
   const url = pathToFileURL(resolve(pagePath)).href;
   let wide, narrow;
   try {
@@ -175,8 +275,73 @@ async function runCheck(pos, opt) {
     offenders.length ? `色の書き直しが ${offenders.length} か所（custom property の定義の外）: ${offenders.slice(0, 5).map((o) => `${o.file}:${o.line} ${o.prop} ${o.literal}`).join(' / ')}${offenders.length > 5 ? ' …' : ''}`
       : '色の書き直しは custom property の定義の中だけ');
 
+  // 8. 色の出どころ：どの核を使ったか（記録 → 提案 → カンプから起こした案の順）と、ページの色が token・核の色だけか
+  let brandCore = { source: 'unchecked' };
+  let coreBlocker = 0;
+  if (repoDir) {
+    const core = resolveBrandCore(repoDir, dirname(resolve(outlinePath)));
+    const defs = scanColours(html, dirname(resolve(pagePath)), basename(pagePath), { definitions: true });
+    const bad = [];
+    for (const d of defs) {
+      for (const lit of colourLiterals(d.value)) {
+        if (!core.colours.has(normaliseColour(lit))) bad.push({ file: d.file, line: d.line, prop: d.prop, literal: lit });
+      }
+    }
+    brandCore = { source: core.source, core: core.core, tokens_read: core.read, colours_allowed: core.colours.size, page_definitions: defs.length };
+    record('core-order', core.problems.length === 0,
+      core.problems.length ? core.problems.join('／') : `核の出どころ: ${{ record: `repo の記録（${layerRel('brand_core')}）`, proposal: `repo の提案（${layerRel('brand_core_proposal')}）`, derived: 'カンプから起こした案（repo に核が無い）', none: '核は無い' }[core.source]}`);
+    record('colour-source', bad.length === 0,
+      bad.length ? `token にも核にも無い色が ${bad.length} か所: ${bad.slice(0, 5).map((o) => `${o.file}:${o.line} ${o.prop} ${o.literal}`).join(' / ')}${bad.length > 5 ? ' …' : ''}（色は既にある token から取る。無い色を足すなら核の案と提案値の token として）`
+        : `ページの色の定義 ${defs.length} 件はすべて token か核の色（許す色 ${core.colours.size} 色）`);
+    if (core.source === 'none') warnings.push('ブランドの核がどこにも無い（記録・提案・作業フォルダの案）。色は token だけで見た');
+    if (core.source === 'proposal' || core.source === 'derived') coreBlocker = 1;
+  } else {
+    warnings.push('--repo が無い：ブランドの核の出どころと、ページの色が token・核の色だけかを検査していない（repo の root を渡す）');
+  }
+
+  // 9. 数字の事実が、同じ数＋単位で 3 節以上に出ていないか
+  const repeats = repeatedFacts(wide.sectionTexts);
+  record('number-repeat', repeats.length === 0,
+    repeats.length ? `同じ数が ${MAX_SECTIONS_PER_FACT + 1} 節以上に出ている: ${repeats.slice(0, 5).map((r) => `「${r.fact}」${r.sections.join('・')}`).join(' / ')}${repeats.length > 5 ? ' …' : ''}（数は、いちばん効く 1〜2 節に置く）`
+      : `同じ数＋単位が ${MAX_SECTIONS_PER_FACT + 1} 節以上に出る所は無い`);
+
+  // 10. faq が、ほかの節の言い直しになっていないか
+  const faq = faqDuplication(wide.sectionTexts);
+  if (faq) {
+    record('faq-duplicate', !faqIsDuplicative(faq),
+      faqIsDuplicative(faq) ? `faq の文 ${faq.sentences} 個のうち ${faq.duplicated} 個が、ほかの節とほぼ同じ: ${faq.samples.map((x) => `「${x.text}」＝${x.section}`).join(' / ')}（faq は、ほかの節に無い実務の問いに答える）`
+        : `faq の文 ${faq.sentences} 個のうち、ほかの節とほぼ同じなのは ${faq.duplicated} 個`);
+  }
+
+  // 11. 折り返し：見出しが語の途中で切れる、ラベルが 1 文字ずつ折れる
+  const wraps = [];
+  for (const [w, m] of [[1280, wide], [375, narrow]]) {
+    for (const x of m.midWord) wraps.push(`${w}px 見出し「${x.text}」が句の途中（${x.at}）で折れる`);
+    for (const x of m.oneChar) wraps.push(`${w}px ${x.tag}「${x.text}」が ${x.lines} 行・1 文字ずつ折れる`);
+  }
+  if (!wide.phraseOk) warnings.push('このブラウザは word-break: auto-phrase を持たない：見出しの句の途中の折り返しは検査していない（1 文字ずつの折り返しだけ見た）');
+  const wrapsUniq = [...new Set(wraps)];
+  record('line-break', wrapsUniq.length === 0,
+    wrapsUniq.length ? `折り返しの崩れ ${wrapsUniq.length} 件: ${wrapsUniq.slice(0, 4).join(' / ')}${wrapsUniq.length > 4 ? ' …' : ''}（見出しに word-break: auto-phrase と text-wrap: balance を付ける・幅か文を変える。references/practice.md の 7）` : '見出しの語の途中の折り返しと、1 文字ずつの折り返しは無い');
+
+  // 12. 型が決める事実（費用・期間・やめ方など）が、根拠か「提案：質問」か「対象外：理由」でそろっているか
+  let facts = null;
+  if (type.facts.length) {
+    facts = checkFacts(type.facts, outline.facts);
+    const bad = [...facts.missing.map((x) => `${x} が無い`), ...facts.problems];
+    record('decision-facts', bad.length === 0,
+      bad.length ? `型が決める事実 ${facts.required} 件のうち: ${bad.join('／')}（根拠の場所・「提案：オーナーへの質問」・「対象外：理由」のどれかで書く）`
+        : `型が決める事実 ${facts.required} 件: 根拠あり ${facts.grounded.length}・対象外 ${facts.na.length}・オーナーに聞く ${facts.open.length}`);
+    if (facts.unknown.length) warnings.push(`outline の facts に、型が決めない id がある: ${facts.unknown.join(', ')}`);
+    if (facts.open.length) warnings.push(`オーナーに聞く事実が ${facts.open.length} 件ある（${facts.open.join(', ')}）。ページに「確認中」と書く前に、手順書 3 の門で先に聞く`);
+  }
+
+  // 行動の送り先：約束した先に、行動が実際にはつながっていない（同じページの印・空の href）
+  const dead = deadPromises(wide.actions);
+  if (dead.length) warnings.push(`送り先を約束する文の隣の行動が、どこへもつながっていない ${dead.length} 件（出荷の前に止まる）: ${dead.slice(0, 3).map((d) => `${d.section}「${d.label}」${d.href ?? '(href 無し)'}＝${d.promise}`).join(' / ')}`);
+
   const ok = Object.values(checks).every((c) => c.ok);
-  const blockers = { sample: wide.samples.length, proposal: wide.proposals.length };
+  const blockers = { sample: wide.samples.length, proposal: wide.proposals.length, core: coreBlocker, dead_action: dead.length, open_facts: facts ? facts.open.length : 0 };
   const proofSources = [...new Set(wide.proofs.map((p) => norm(p.source)).filter(Boolean))].sort();
   const ledger = {
     id: outline.id, type: outline.type, brand: outline.brand, target: outline.target, tone: outline.tone,
@@ -188,6 +353,11 @@ async function runCheck(pos, opt) {
     actions: wide.actions.map((a, n) => ({ id: a.id, label: norm(a.label), section: a.section, visible: { wide: a.visible, narrow: narrow.actions[n]?.visible ?? null } })),
     proofs: wide.proofs.map((p) => ({ section: p.section, text: head(p.text), source: p.source })),
     proof_sources: proofSources,
+    facts: facts ? { required: facts.required, grounded: facts.grounded.length, not_applicable: facts.na.length, open: facts.open.length, open_ids: facts.open } : null,
+    brand_core: brandCore,
+    dead_actions: dead,
+    repeated_facts: repeats,
+    faq: faq ? { sentences: faq.sentences, duplicated: faq.duplicated } : null,
     proposals: wide.proposals.map((p) => ({ section: p.section, text: head(p.text) })),
     samples: wide.samples.map((p) => ({ section: p.section, text: head(p.text) })),
     counts: { sections: wide.sections.length, actions: wide.actions.length, proofs: wide.proofs.length, proposals: wide.proposals.length, samples: wide.samples.length },
@@ -198,7 +368,8 @@ async function runCheck(pos, opt) {
   say(`outline_check: ${outline.id}（型 ${outline.type}、ブランド ${outline.brand ?? '未記入'}）`);
   for (const [k, c] of Object.entries(checks)) say(`${c.ok ? 'OK' : 'NG'} ${k}: ${c.detail}`);
   for (const w of warnings) say(`警告: ${w}`);
-  say(`出荷の前に止まるもの: 見本 ${blockers.sample}・提案 ${blockers.proposal}${blockers.sample + blockers.proposal ? '（残っている間は出荷の承認依頼を作らない）' : ''}`);
+  const nBlock = blockers.sample + blockers.proposal + blockers.core + blockers.dead_action + blockers.open_facts;
+  say(`出荷の前に止まるもの: 見本 ${blockers.sample}・提案 ${blockers.proposal}・未承認の核 ${blockers.core}・つながっていない行動 ${blockers.dead_action}・オーナーに聞く事実 ${blockers.open_facts}${nBlock ? '（残っている間は出荷の承認依頼を作らない）' : ''}`);
   const nFail = Object.values(checks).filter((c) => !c.ok).length;
   say(ok ? '結果: 合格' : `結果: 不合格（${nFail} 項目）`);
 

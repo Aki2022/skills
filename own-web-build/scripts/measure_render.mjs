@@ -459,6 +459,24 @@ function collect(T) {
   // 詰まりすぎ（どの組み方にも当てる床）。文字を載せる最も内側の箱が、全角で T.crowdedMinChars 字に満たない幅のまま
   // 2 行以上に折れていれば、列が文字を押し潰している。1 行で収まる短いラベルや数字は対象外。
   const textBoxes = "p,li,dd,dt,h1,h2,h3,h4,h5,h6,blockquote,figcaption,td,th,summary";
+  const renderedTextLines = (el, fs) => {
+    const tops = [];
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.textContent.trim()) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      for (const r of range.getClientRects()) if (r.width > 0 && r.height > 0) tops.push(r.top);
+    }
+    tops.sort((a, b) => a - b);
+    let lines = 0;
+    let last = -Infinity;
+    for (const t of tops) {
+      if (t - last > fs / 2) lines++;
+      last = t;
+    }
+    return lines;
+  };
   const crowded = [];
   for (const el of document.querySelectorAll(textBoxes)) {
     if (!vis(el) || el.querySelector(textBoxes)) continue;
@@ -469,9 +487,9 @@ function collect(T) {
     const fs = px(s.fontSize);
     const box = el.getBoundingClientRect();
     const width = box.width - px(s.paddingLeft) - px(s.paddingRight);
-    const height = box.height - px(s.paddingTop) - px(s.paddingBottom);
-    const lineHeight = px(s.lineHeight) || fs * 1.2;
-    const lines = Math.round(height / lineHeight);
+    // 行数は文字が実際に占める行で数える。箱の高さは使わない（表のセルの箱は行の高さまで伸びるので、
+    // 隣のボタンで行が伸びただけの 1 行のセルが 2 行に見える）。
+    const lines = renderedTextLines(el, fs);
     const chars = width / fs;
     if (lines >= 2 && chars < T.crowdedMinChars)
       crowded.push({ tag: el.tagName.toLowerCase(), text: text.slice(0, 20), chars: Number(chars.toFixed(1)), lines });

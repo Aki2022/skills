@@ -73,6 +73,11 @@ committed baseline. When a grant exists, invoke `own-permission-audit` and
 follow its discovery → classify → revoke → verify → report workflow. Pass its
 per-grant report to Step 2; do not duplicate its permission logic in this skill.
 
+A subagent's history is not visible to this session, so a grant made inside a
+subagent cannot be ruled out from here. When subagents ran, the skip report
+says that range is "未確認" (unconfirmed) instead of saying nothing required
+elevated access.
+
 ### Step 1 — own-trouble-log
 
 Invoke the **own-trouble-log** skill and sweep this session for troubles that

@@ -830,6 +830,21 @@ def test_the_route_template_is_covered_by_the_schema():
     assert set(schema['required']) <= set(template)
 
 
+def test_the_schema_accepts_a_proof_scope_and_rejects_a_malformed_one():
+    """proof_scope (who, n, when, how per proof) is the route's key; an outline that carries it must not fail the placement check."""
+    import jsonschema
+    schema = json.loads((SKILL / 'references/schema/direction.v1.schema.json').read_text(encoding='utf-8'))
+    sub = {'$defs': schema['$defs'], **schema['properties']['proof_scope']}
+    ok = [{'ref': 'prf-1', 'who': '学生', 'n': '30', 'when': '2026-11', 'how': 'アンケート'}]
+    jsonschema.validate(ok, sub)
+    for bad in ([{'who': '学生'}], ['prf-1'], [{'ref': 'prf-1', 'n': 30}]):
+        try:
+            jsonschema.validate(bad, sub)
+        except jsonschema.ValidationError:
+            continue
+        raise AssertionError(f'accepted a malformed proof_scope: {bad}')
+
+
 def test_the_template_left_unfilled_fails_the_check(tmp_path):
     text = (ROUTE / 'assets/outline.template.yaml').read_text(encoding='utf-8').replace('id: <成果物の id。例：lp-university>', 'id: lp-template')
     base = write_directions(tmp_path)

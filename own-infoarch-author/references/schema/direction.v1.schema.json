@@ -55,6 +55,16 @@
       "additionalProperties": {"$ref": "#/$defs/text"},
       "description": "型が決める事実（own-deliverable-route の types/<型>.md の facts=）ごとに 1 行。値は、根拠（証拠の id・repo のパス・https の URL）、「提案：オーナーへの質問」、「対象外：理由」のどれか。そろっているかは outline_check が見る。ここでは、書いた根拠が実在するかと、提案の件数を見る"
     },
+    "proof_scope": {
+      "type": ["array", "null"],
+      "description": "証拠（message.proofs）ごとの元の母集団と条件（own-deliverable-route の types/<型>.md の proof_scope=）。{ref, who, n, when, how}。そろっているかは outline_check が見る。ここでは形だけ見る",
+      "items": {
+        "type": "object",
+        "required": ["ref"],
+        "properties": {"ref": {"$ref": "#/$defs/text"}},
+        "additionalProperties": {"$ref": "#/$defs/text"}
+      }
+    },
     "variant": {
       "type": ["object", "null"],
       "additionalProperties": false,

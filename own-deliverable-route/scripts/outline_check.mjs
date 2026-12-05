@@ -1,22 +1,27 @@
 #!/usr/bin/env node
 // outline_check.mjs — outline と、組んだページを機械で突き合わせて、控え（ledger）を書き出す。
 //
-//   node outline_check.mjs <playwright の dir か auto> <outline.yaml> <page.html> [--ledger out.json] [--types <型の dir>] [--repo <repo の root>]
+//   node outline_check.mjs <playwright の dir か auto> <outline.yaml> <page.html> [--ledger out.json] [--types <型の dir>] [--repo <repo の root>] [--receipts <receipts.json>]
 //   node outline_check.mjs --diff <ledgerA.json> <ledgerB.json>
 //
 // <playwright の dir> は node_modules/playwright を持つ dir。`auto` なら own-design-author の playwright_runtime.mjs が探す
 // （OWN_PLAYWRIGHT_DIR → project → 端末の共通置き場。自動では入れない。決め方は references/outline-check.md）。
 // --repo <repo の root>：ブランドの核の出どころと、ページの色が token・核の色だけかを見る。
-// 終了コード：0 合格／1 検査に落ちた／2 入力エラー（ファイルが無い・型が無い・outline が読めない・節の印が 0 件 など。合格にしない）。
+// --receipts <receipts.json>：必須の検査（pre-build・static-audit・render-measure）の受け取り証（required_runs.mjs record が書く）。
+//   ux/design/ のある repo では、受け取り証の無い必須の検査は「未測定」（合格にしない・審査員を立てない）。
+// 終了コード：0 合格／1 検査に落ちた／2 入力エラー（ファイルが無い・型が無い・outline が読めない・節の印が 0 件 など。合格にしない）／3 未測定（落ちた検査は無いが、必須の検査が走っていない）。
 // 控えは --ledger があればそのファイルへ、無ければ標準出力へ。人が読む報告は標準エラーへ。
-import { createRequire } from 'node:module';
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, join, resolve, basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { InputError, loadOutline, loadTypeSections, expectedSections, scanColours, diffLedgers, checkFacts, DEFAULT_TYPES_DIR } from './outline_lib.mjs';
 import { resolveBrandCore, colourLiterals, normaliseColour } from './brand_source.mjs';
 import { layerPath, layerRel } from '../../own-design-author/scripts/layer_paths.mjs';
-import { repeatedFacts, faqDuplication, faqIsDuplicative, deadPromises, MAX_SECTIONS_PER_FACT } from './page_checks.mjs';
+import { draftState, omitNeedsProblems, proofScopeProblems, askFirst, verdictOf } from './gate_lib.mjs';
+import { REQUIRED_RUNS, gateOf, readReceipts, sha256File } from './required_runs.mjs';
+import { checkFonts } from './fonts_source.mjs';
+import { loadChromium, PW_HELP } from './pw_loader.mjs';
+import { repeatedFacts, faqDuplication, faqIsDuplicative, deadActions, ungroundedPromises, FAIL_AT_SECTIONS } from './page_checks.mjs';
 
 const say = (s = '') => process.stderr.write(s + '\n');
 
@@ -25,7 +30,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--diff') opt.diff = true;
-    else if (a === '--ledger' || a === '--types' || a === '--repo') { if (i + 1 >= argv.length) throw new InputError(`${a} に値が要る`); opt[a.slice(2)] = argv[++i]; }
+    else if (a === '--ledger' || a === '--types' || a === '--repo' || a === '--receipts') { if (i + 1 >= argv.length) throw new InputError(`${a} に値が要る`); opt[a.slice(2)] = argv[++i]; }
     else if (a.startsWith('--')) throw new InputError(`知らないオプション ${a}`);
     else pos.push(a);
   }
@@ -64,14 +69,18 @@ const head = (s, n = 40) => norm(s).slice(0, n);
 
 async function measure(browser, url, width, height) {
   const page = await browser.newPage({ viewport: { width, height } });
-  const external = [], failedImages = [];
+  const external = [], failedImages = [], failedFonts = [];
   await page.route('**/*', (r) => {
     const u = r.request().url();
     if (/^(file|data|blob|about):/i.test(u)) return r.continue();
     external.push(u);
     return r.abort();
   });
-  page.on('requestfailed', (req) => { if (req.resourceType() === 'image' && /^file:/i.test(req.url())) failedImages.push(basename(new URL(req.url()).pathname)); });
+  page.on('requestfailed', (req) => {
+    if (!/^file:/i.test(req.url())) return;
+    if (req.resourceType() === 'image') failedImages.push(basename(new URL(req.url()).pathname));
+    if (req.resourceType() === 'font') failedFonts.push(basename(new URL(req.url()).pathname));
+  });
   await page.goto(url, { waitUntil: 'load' });
   await page.waitForTimeout(400);
   const dom = await page.evaluate(async () => {
@@ -150,11 +159,15 @@ async function measure(browser, url, width, height) {
       if (best) return best.textContent ?? '';
       return [e.previousElementSibling, e.nextElementSibling].filter(Boolean).map((x) => (x.textContent ?? '').slice(0, 160)).join(' ');
     };
-    const targetHasForm = (href) => {
-      if (!href || !href.startsWith('#') || href.length < 2) return false;
+    // 印（#id）の先：あるか・その行動を含むか（自分の節に戻るだけ）・入力欄があるか・外へ出るリンクがあるか
+    const targetOf = (e) => {
+      const href = e.getAttribute('href');
+      if (!href || !href.startsWith('#') || href.length < 2) return { exists: null, containsAction: false, hasForm: false, hasOutbound: false };
       let el = null;
       try { el = document.getElementById(decodeURIComponent(href.slice(1))); } catch { el = null; }
-      return !!el && (el.matches('form,input,textarea,select') || !!el.querySelector('form,input,textarea,select'));
+      if (!el) return { exists: false, containsAction: false, hasForm: false, hasOutbound: false };
+      const outbound = [...el.matches('a[href]') ? [el] : [], ...el.querySelectorAll('a[href]')].some((a) => { const h = (a.getAttribute('href') ?? '').trim(); return h !== '' && !h.startsWith('#') && !/^javascript:/i.test(h); });
+      return { exists: true, containsAction: el.contains(e), hasForm: el.matches('form,input,textarea,select') || !!el.querySelector('form,input,textarea,select'), hasOutbound: outbound };
     };
     return {
       sectionTexts: [...document.querySelectorAll('[data-section]')].map((e) => ({ id: e.getAttribute('data-section'), text: e.innerText ?? e.textContent ?? '' })),
@@ -162,38 +175,16 @@ async function measure(browser, url, width, height) {
       overflow: Math.max(document.documentElement.scrollWidth, document.body ? document.body.scrollWidth : 0) - window.innerWidth,
       images: imgs.map((i) => ({ src: i.getAttribute('src') ?? '', ok: i.complete && i.naturalWidth > 0 })),
       sections: [...document.querySelectorAll('[data-section]')].map((e) => e.getAttribute('data-section')),
-      actions: [...document.querySelectorAll('[data-action]')].map((e) => ({ id: e.getAttribute('data-action'), label: text(e), section: sectionOf(e), visible: visible(e),
-        tag: e.tagName.toLowerCase(), href: e.getAttribute('href'), context: climb(e), targetHasForm: targetHasForm(e.getAttribute('href')) })),
+      actions: [...document.querySelectorAll('[data-action]')].map((e) => { const t = targetOf(e); return { id: e.getAttribute('data-action'), label: text(e), section: sectionOf(e), visible: visible(e),
+        tag: e.tagName.toLowerCase(), href: e.getAttribute('href'), context: climb(e),
+        targetExists: t.exists, targetContainsAction: t.containsAction, targetHasForm: t.hasForm, targetHasOutbound: t.hasOutbound }; }),
       proofs: [...document.querySelectorAll('[data-proof]')].map((e) => ({ section: sectionOf(e), text: text(e), source: e.getAttribute('data-proof') })),
       proposals: [...document.querySelectorAll('[data-proposal]')].map((e) => ({ section: sectionOf(e), text: text(e) })),
       samples: [...document.querySelectorAll('[data-sample]')].map((e) => ({ section: sectionOf(e), text: text(e) })),
     };
   });
   await page.close();
-  return { ...dom, external, failedImages };
-}
-
-// Playwright の探し方は 1 つ：own-design-author の playwright_runtime.mjs（sibling の skill と同じ）。
-// `auto` を渡すとそれが探す。dir を渡したときはその dir だけを見る。どちらも自動では入れない。
-const PW_HELP = '探す順は OWN_PLAYWRIGHT_DIR → project（INFOARCH_PLAYWRIGHT_DIR か実行 dir とその祖先）→ 端末の共通置き場（~/.cache/own-playwright/<版>）。'
-  + '入れるのは人が 1 度だけ（own-design-author の playwright_runtime.mjs が、見つからないときに入れるコマンドを出す）。自動では入れない。第 1 引数に auto を渡すとこの順で探す';
-
-async function loadChromium(pwDir, repoDir) {
-  if (pwDir === 'auto') {
-    let rt;
-    try { rt = await import('../../own-design-author/scripts/playwright_runtime.mjs'); }
-    catch (e) { throw new InputError(`playwright_runtime.mjs を読めない（own-design-author が隣に無い）: ${String(e.message).split('\n')[0]}`); }
-    const root = process.env.INFOARCH_PLAYWRIGHT_DIR || process.cwd();
-    const envFile = layerPath(repoDir ?? root, 'render_environment');
-    let found;
-    try { found = rt.locatePlaywright({ cwd: root, version: rt.pinnedVersion(envFile) }); }
-    catch (e) { throw new InputError(`playwright を見つけられない。${e.message}`); }
-    return createRequire(join(found.dir, 'node_modules', '/'))('playwright').chromium;
-  }
-  try {
-    const req = createRequire(join(resolve(pwDir), 'node_modules', '/'));
-    return req('playwright').chromium;
-  } catch (e) { throw new InputError(`playwright を読めない（${pwDir}/node_modules/playwright）: ${String(e.message).split('\n')[0]}。${PW_HELP}`); }
+  return { ...dom, external, failedImages, failedFonts };
 }
 
 async function runCheck(pos, opt) {
@@ -291,7 +282,7 @@ async function runCheck(pos, opt) {
     record('core-order', core.problems.length === 0,
       core.problems.length ? core.problems.join('／') : `核の出どころ: ${{ record: `repo の記録（${layerRel('brand_core')}）`, proposal: `repo の提案（${layerRel('brand_core_proposal')}）`, derived: 'カンプから起こした案（repo に核が無い）', none: '核は無い' }[core.source]}`);
     record('colour-source', bad.length === 0,
-      bad.length ? `token にも核にも無い色が ${bad.length} か所: ${bad.slice(0, 5).map((o) => `${o.file}:${o.line} ${o.prop} ${o.literal}`).join(' / ')}${bad.length > 5 ? ' …' : ''}（色は既にある token から取る。無い色を足すなら核の案と提案値の token として）`
+      bad.length ? `token にも核にも無い色が ${bad.length} か所: ${bad.slice(0, 5).map((o) => `${o.file}:${o.line} ${o.prop} ${o.literal}`).join(' / ')}${bad.length > 5 ? ' …' : ''}（色は既にある token から取る。無い色を足すなら核の案と提案値の token として）${core.proposalTokensMissing ? `。repo の提案には token のファイルが無い：提案の token は ${layerRel('brand_core_proposal').replace(/brand-core\.yaml$/, 'brand-core.tokens.json')} に置く。書くのは提案を作る側（own-design-author の提案の書き方。references/brand-core.md）で、ページ側で作らない。無ければ「design への提案」とオーナーの質問に書く` : ''}`
         : `ページの色の定義 ${defs.length} 件はすべて token か核の色（許す色 ${core.colours.size} 色）`);
     if (core.source === 'none') warnings.push('ブランドの核がどこにも無い（記録・提案・作業フォルダの案）。色は token だけで見た');
     if (core.source === 'proposal' || core.source === 'derived') coreBlocker = 1;
@@ -302,8 +293,8 @@ async function runCheck(pos, opt) {
   // 9. 数字の事実が、同じ数＋単位で 3 節以上に出ていないか
   const repeats = repeatedFacts(wide.sectionTexts);
   record('number-repeat', repeats.length === 0,
-    repeats.length ? `同じ数が ${MAX_SECTIONS_PER_FACT + 1} 節以上に出ている: ${repeats.slice(0, 5).map((r) => `「${r.fact}」${r.sections.join('・')}`).join(' / ')}${repeats.length > 5 ? ' …' : ''}（数は、いちばん効く 1〜2 節に置く）`
-      : `同じ数＋単位が ${MAX_SECTIONS_PER_FACT + 1} 節以上に出る所は無い`);
+    repeats.length ? `同じ数が ${FAIL_AT_SECTIONS} 節以上に出ている: ${repeats.slice(0, 5).map((r) => `「${r.fact}」${r.sections.join('・')}`).join(' / ')}${repeats.length > 5 ? ' …' : ''}（数は、いちばん効く 1〜2 節に置く）`
+      : `同じ数＋単位が ${FAIL_AT_SECTIONS} 節以上に出る所は無い`);
 
   // 10. faq が、ほかの節の言い直しになっていないか
   const faq = faqDuplication(wide.sectionTexts);
@@ -328,7 +319,8 @@ async function runCheck(pos, opt) {
   let facts = null;
   if (type.facts.length) {
     facts = checkFacts(type.facts, outline.facts);
-    const bad = [...facts.missing.map((x) => `${x} が無い`), ...facts.problems];
+    facts.open = askFirst(facts.open, type.askFirst);   // 先に聞く事実（lp は third-party-data）をオーナーへの質問の先頭に
+    const bad = [...facts.missing.map((x) => `${x} が無い`), ...facts.problems, ...omitNeedsProblems(type.omitNeeds, expected.ids, outline.facts)];
     record('decision-facts', bad.length === 0,
       bad.length ? `型が決める事実 ${facts.required} 件のうち: ${bad.join('／')}（根拠の場所・「提案：オーナーへの質問」・「対象外：理由」のどれかで書く）`
         : `型が決める事実 ${facts.required} 件: 根拠あり ${facts.grounded.length}・対象外 ${facts.na.length}・オーナーに聞く ${facts.open.length}`);
@@ -336,12 +328,50 @@ async function runCheck(pos, opt) {
     if (facts.open.length) warnings.push(`オーナーに聞く事実が ${facts.open.length} 件ある（${facts.open.join(', ')}）。ページに「確認中」と書く前に、手順書 3 の門で先に聞く`);
   }
 
+  // 13. 証拠ごとの母集団と条件（who・n・when・how）。型が `proof_scope=` を持つときだけ
+  if (type.proofScope.length) {
+    const ps = proofScopeProblems(type.proofScope, outline.message.proofs, outline.proofScope);
+    record('proof-scope', ps.length === 0, ps.length ? `証拠の範囲（${type.proofScope.join('・')}）が足りない: ${ps.join('／')}（元の調査の母集団と条件を outline に書き、ページの文はそれより広く言わない）`
+      : `証拠 ${outline.message.proofs.length} 件すべてに ${type.proofScope.join('・')} がある`);
+    const known = new Set(outline.message.proofs);
+    const stray = outline.proofScope.filter((e) => !known.has(e.ref)).map((e) => e.ref);
+    if (stray.length) warnings.push(`proof_scope に、message.proofs に無い ref がある: ${stray.join(', ')}`);
+  }
+
+  // 14. web フォント：デザインが指すフォントを build folder に自前で置いたか（置けないなら記録した逸脱＋オーナーへの質問）。--repo があるときだけ
+  let fonts = null;
+  if (repoDir) {
+    fonts = checkFonts({ repoDir, html, pageDir: dirname(resolve(pagePath)), factFonts: outline.facts?.fonts, failedFonts: [...wide.failedFonts, ...narrow.failedFonts] });
+    record('fonts', fonts.problems.length === 0, fonts.problems.length ? fonts.problems.join('／')
+      : `デザインが指す web フォント ${fonts.required.length} 件: 自前で置いた ${fonts.self_hosted.length}・逸脱を記録 ${fonts.deviations.length}`);
+    if (fonts.deviations.length) warnings.push(`web フォントを自前で置けない（ファイルが repo に無い）: ${fonts.deviations.join(', ')}。逸脱として記録した。オーナー・design への質問に載せる`);
+  }
+
+  // 15. 必須の検査が実際に走ったか（pre-build・static-audit・render-measure の受け取り証）。ux/design/ のある repo だけ必須
+  let gate;
+  if (!repoDir) gate = { required: [], passed: [], failed: [], unmeasured: [], status: 'unchecked', detail: {} };
+  else if (!existsSync(layerPath(repoDir, 'design_dir'))) gate = { required: [], passed: [], failed: [], unmeasured: [], status: 'not_required', detail: {} };
+  else {
+    gate = gateOf(Object.keys(REQUIRED_RUNS), readReceipts(opt.receipts ? resolve(opt.receipts) : null), sha256File(resolve(pagePath)));
+    record('required-runs', gate.status === 'passed', gate.status === 'passed' ? `必須の検査 ${gate.required.length} 件が走った: ${gate.passed.join(', ')}`
+      : `${gate.status === 'failed' ? '赤' : '未測定'}の必須の検査: ${[...gate.failed, ...gate.unmeasured].map((n) => `${n}（${gate.detail[n]}）`).join('／')}。`
+        + `${gate.unmeasured.length ? '走っていない検査は「確かめていない」で、合格にしない。理由を ledger に残し、引き渡しの先頭にそう書き、審査員を立てない（playbooks/persuade.md の 8）。' : ''}`);
+  }
+
   // 行動の送り先：約束した先に、行動が実際にはつながっていない（同じページの印・空の href）
-  const dead = deadPromises(wide.actions);
-  if (dead.length) warnings.push(`送り先を約束する文の隣の行動が、どこへもつながっていない ${dead.length} 件（出荷の前に止まる）: ${dead.slice(0, 3).map((d) => `${d.section}「${d.label}」${d.href ?? '(href 無し)'}＝${d.promise}`).join(' / ')}`);
+  const dead = deadActions(wide.actions);
+  if (dead.length) warnings.push(`どこへもつながっていない行動が ${dead.length} 件（出荷の前に止まる）: ${dead.slice(0, 3).map((d) => `${d.section}「${d.label}」${d.href ?? '(href 無し)'}＝${d.reason}`).join(' / ')}（自分の節に戻る印・フォームもリンクも無い節への印・無い印・約束した先が空の印）`);
+  // 約束した出来事（オンラインの説明・確認のメール）に、outline の action-destination の根拠が無い
+  const destRaw = (outline.facts?.['action-destination'] ?? '').trim();
+  const destinationGrounded = destRaw !== '' && !/^(提案|対象外)[：:]/.test(destRaw) && !/^<.*>$/.test(destRaw);
+  const promised = ungroundedPromises(wide.actions, destinationGrounded);
+  if (promised.length) warnings.push(`行動の隣が約束している出来事に、outline の facts.action-destination の根拠が無い ${promised.length} 件（出荷の前に止まる）: ${promised.slice(0, 3).map((x) => `${x.section}「${x.promise}」`).join(' / ')}`);
 
   const ok = Object.values(checks).every((c) => c.ok);
-  const blockers = { sample: wide.samples.length, proposal: wide.proposals.length, core: coreBlocker, dead_action: dead.length, open_facts: facts ? facts.open.length : 0 };
+  const draft = draftState(type, outline.facts);
+  const failedChecks = Object.entries(checks).filter(([, c]) => !c.ok).map(([k]) => k);
+  const verdict = verdictOf({ ok, draft: draft.draft, gateStatus: gate.status, failedChecks });
+  const blockers = { sample: wide.samples.length, proposal: wide.proposals.length, core: coreBlocker, dead_action: dead.length, ungrounded_promise: promised.length, open_facts: facts ? facts.open.length : 0 };
   const proofSources = [...new Set(wide.proofs.map((p) => norm(p.source)).filter(Boolean))].sort();
   const ledger = {
     id: outline.id, type: outline.type, brand: outline.brand, target: outline.target, tone: outline.tone,
@@ -354,8 +384,12 @@ async function runCheck(pos, opt) {
     proofs: wide.proofs.map((p) => ({ section: p.section, text: head(p.text), source: p.source })),
     proof_sources: proofSources,
     facts: facts ? { required: facts.required, grounded: facts.grounded.length, not_applicable: facts.na.length, open: facts.open.length, open_ids: facts.open } : null,
+    build_status: draft.draft ? 'draft' : 'final', draft_reasons: draft.reasons,
+    machine_gate: gate, fonts,
+    verdict: verdict.verdict, judging: verdict.judging,
     brand_core: brandCore,
     dead_actions: dead,
+    ungrounded_promises: promised,
     repeated_facts: repeats,
     faq: faq ? { sentences: faq.sentences, duplicated: faq.duplicated } : null,
     proposals: wide.proposals.map((p) => ({ section: p.section, text: head(p.text) })),
@@ -368,14 +402,19 @@ async function runCheck(pos, opt) {
   say(`outline_check: ${outline.id}（型 ${outline.type}、ブランド ${outline.brand ?? '未記入'}）`);
   for (const [k, c] of Object.entries(checks)) say(`${c.ok ? 'OK' : 'NG'} ${k}: ${c.detail}`);
   for (const w of warnings) say(`警告: ${w}`);
-  const nBlock = blockers.sample + blockers.proposal + blockers.core + blockers.dead_action + blockers.open_facts;
-  say(`出荷の前に止まるもの: 見本 ${blockers.sample}・提案 ${blockers.proposal}・未承認の核 ${blockers.core}・つながっていない行動 ${blockers.dead_action}・オーナーに聞く事実 ${blockers.open_facts}${nBlock ? '（残っている間は出荷の承認依頼を作らない）' : ''}`);
-  const nFail = Object.values(checks).filter((c) => !c.ok).length;
-  say(ok ? '結果: 合格' : `結果: 不合格（${nFail} 項目）`);
+  const nBlock = blockers.sample + blockers.proposal + blockers.core + blockers.dead_action + blockers.ungrounded_promise + blockers.open_facts;
+  say(`出荷の前に止まるもの: 見本 ${blockers.sample}・提案 ${blockers.proposal}・未承認の核 ${blockers.core}・つながっていない行動 ${blockers.dead_action}・根拠の無い約束 ${blockers.ungrounded_promise}・オーナーに聞く事実 ${blockers.open_facts}${nBlock ? '（残っている間は出荷の承認依頼を作らない）' : ''}`);
+  const nFail = failedChecks.length;
+  if (draft.draft) {
+    say(`機械の検査: ${ok ? '合格' : `不合格 ${nFail} 項目`}（draft の間、この結果は合否としては使わない）`);
+    say(`結果: draft — 事実が決まっていない（${draft.reasons.join('／')}）。審査は診断だけ（合否は付けない）`);
+  } else if (verdict.unmeasuredOnly) {
+    say(`結果: unmeasured — 走っていない必須の検査: ${gate.unmeasured.join(', ')}。合格にしない・審査員を立てない`);
+  } else say(ok ? '結果: 合格' : `結果: 不合格（${nFail} 項目）`);
 
   const json = JSON.stringify(ledger, null, 2) + '\n';
   if (opt.ledger) writeFileSync(opt.ledger, json); else process.stdout.write(json);
-  return ok ? 0 : 1;
+  return ok ? 0 : verdict.unmeasuredOnly ? 3 : 1;
 }
 
 try {

@@ -1,0 +1,68 @@
+#!/usr/bin/env node
+// required_runs.mjs — 必須の検査が実際に走ったかを、受け取り証（receipts）で残す。走っていなければ「未測定」。
+//
+//   node required_runs.mjs record <receipts.json> <name> [--page <html>] -- <command> [args...]
+//       <command> を走らせ、終了コードをそのまま返し、<name> の受け取り証を書く（同じ名前は最後の 1 回が残る）。
+//       起動できない・シグナルで終わったときは、終了コード 2（走れなかった）として残す。
+//       --page を付けると、そのページの sha256 も残す（ページを直したあとの古い受け取り証を、測ったことにしない）。
+//
+// outline_check.mjs は --receipts でこの受け取り証を読み、必須の検査の受け取り証が無い・走れなかった（終了コード 2）・
+// 古いものは「未測定」として控え（ledger）の machine_gate に名前つきで書く。未測定のまま「合格」にしない。
+import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+// 必須の検査の名前と、終了コードの読み方。pass＝走って緑、fail＝走って赤。それ以外（2・起動できない・無い）は未測定。
+export const REQUIRED_RUNS = {
+  'pre-build': { pass: [0, 1], fail: [], what: 'own-web-build の preflight.py（L0。終了コード 1 は警告つきで続行）' },
+  'static-audit': { pass: [0], fail: [1], what: 'own-web-build の audit_html.py' },
+  'render-measure': { pass: [0], fail: [1], what: 'own-web-build の measure_render.mjs（LP は profile lp）' },
+};
+
+export const sha256File = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
+
+export function readReceipts(path) {
+  if (!path || !existsSync(path)) return {};
+  try { const j = JSON.parse(readFileSync(path, 'utf8')); return j && typeof j.runs === 'object' && j.runs ? j.runs : {}; } catch { return {}; }
+}
+
+// required: 必須の名前の一覧。runs: { 名前: { exit_code, page_sha256? } }。pageSha: 今のページの sha256（古い受け取り証の判定に使う）。
+export function gateOf(required, runs, pageSha) {
+  const passed = [], failed = [], unmeasured = [], detail = {};
+  for (const name of required) {
+    const spec = REQUIRED_RUNS[name] ?? { pass: [0], fail: [1] };
+    const r = runs?.[name];
+    if (!r || typeof r.exit_code !== 'number') { unmeasured.push(name); detail[name] = '受け取り証が無い（走っていない）'; continue; }
+    if (r.page_sha256 && pageSha && r.page_sha256 !== pageSha) { unmeasured.push(name); detail[name] = '古いページを測った受け取り証（ページを直したあとに走っていない）'; continue; }
+    if (spec.pass.includes(r.exit_code)) { passed.push(name); detail[name] = `終了コード ${r.exit_code}`; }
+    else if (spec.fail.includes(r.exit_code)) { failed.push(name); detail[name] = `終了コード ${r.exit_code}（走って赤）`; }
+    else { unmeasured.push(name); detail[name] = `終了コード ${r.exit_code}（走れなかった）`; }
+  }
+  const status = failed.length ? 'failed' : unmeasured.length ? 'unmeasured' : 'passed';
+  return { required, passed, failed, unmeasured, status, detail };
+}
+
+function record(argv) {
+  const dash = argv.indexOf('--');
+  if (dash < 0 || dash + 1 >= argv.length) { console.error('使い方: node required_runs.mjs record <receipts.json> <name> [--page <html>] -- <command> [args...]'); return 2; }
+  const head = argv.slice(0, dash), cmd = argv.slice(dash + 1);
+  const [file, name] = head;
+  if (!file || !name || !/^[a-z][a-z0-9-]*$/.test(name)) { console.error('受け取り証のファイルと、名前（小文字・数字・-）が要る'); return 2; }
+  const pi = head.indexOf('--page');
+  const page = pi >= 0 ? head[pi + 1] : null;
+  if (pi >= 0 && (!page || !existsSync(page))) { console.error(`--page のファイルが無い: ${page}`); return 2; }
+  const run = spawnSync(cmd[0], cmd.slice(1), { stdio: 'inherit' });
+  const code = run.error || run.status === null ? 2 : run.status;
+  let doc = { schema: 1, runs: {} };
+  if (existsSync(file)) { try { const j = JSON.parse(readFileSync(file, 'utf8')); if (j && typeof j.runs === 'object') doc = { schema: 1, runs: j.runs }; } catch { /* 壊れた受け取り証は作り直す */ } }
+  doc.runs[name] = { exit_code: code, command: cmd.map((c) => c.split('/').pop()).slice(0, 3).join(' '), at: new Date().toISOString(), ...(page ? { page_sha256: sha256File(page) } : {}) };
+  writeFileSync(file, JSON.stringify(doc, null, 2) + '\n');
+  if (run.error) console.error(`走らせられなかった: ${String(run.error.message).split('\n')[0]}`);
+  return code;
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const [sub, ...rest] = process.argv.slice(2);
+  process.exitCode = sub === 'record' ? record(rest) : (console.error('使い方: node required_runs.mjs record <receipts.json> <name> [--page <html>] -- <command> [args...]'), 2);
+}

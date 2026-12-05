@@ -155,5 +155,5 @@ export function resolveBrandCore(repoDir, workDir) {
     read.push(work && f.startsWith(work + '/') ? `（作業フォルダ）${f.slice(work.length + 1)}` : f.slice(repo.length + 1));
   }
   const coreLabel = { record: 'brand-core.yaml', proposal: 'proposals/brand-core.yaml', derived: '（作業フォルダ）brand-core.yaml', none: null }[source];
-  return { source, core: coreLabel, read, colours, problems };
+  return { source, core: coreLabel, read, colours, problems, proposalTokensMissing: source === 'proposal' && coreTokens.length === 0 };
 }

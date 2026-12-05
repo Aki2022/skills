@@ -7,12 +7,13 @@ title: outline と組んだページの検査と控え（scripts/outline_check.m
 outline とページを突き合わせて、機械の門を通し、控え（ledger）を書き出す。A/B と計測は、この控えの id を指す。
 
 ```
-node scripts/outline_check.mjs <playwright の dir か auto> <outline.yaml> <page.html> [--repo <repo>] [--ledger ledger.json]
+node scripts/outline_check.mjs <playwright の dir か auto> <outline.yaml> <page.html> [--repo <repo>] [--receipts receipts.json] [--ledger ledger.json]
 node scripts/outline_check.mjs --diff <ledgerA.json> <ledgerB.json>
+node scripts/required_runs.mjs record <receipts.json> <名前> [--page <html>] -- <command> [args...]
 ```
 
 - **Playwright の探し方は 1 つ**：第 1 引数に `auto`。`own-design-author` の `playwright_runtime.mjs`（ほかの skill と同じ）が、`OWN_PLAYWRIGHT_DIR` → project（`INFOARCH_PLAYWRIGHT_DIR`、無ければ実行 dir とその祖先の `node_modules`）→ 端末の共通置き場（`${OWN_PLAYWRIGHT_HOME:-~/.cache/own-playwright}/<版>`。版は `--repo` の design の `render-environment.json` が固定）の順に探す。**自動では入れない**：見つからなければ、入れるコマンドを添えたエラーで止まる（exit 2）。人が 1 度だけ入れる。dir を直接渡す書き方は、その dir だけを見る。
-- Python が要る道具（`infoarch-author`・`design-author`・`own-web-build` の L0）は、PyYAML と jsonschema のある interpreter を `DESIGN_AUTHOR_PYTHON` で選ぶ。無ければ止まる（自動で入れない・手作業に切り替えない）。
+- Python が要る道具（`design-author`・`design-check`・`design-ship`・`own-web-build` の L0 と `audit_screen.py`・`plan_check.py`）は、PyYAML・jsonschema・referencing のある interpreter を、自分で探す（`own-design-author/scripts/dependency-python`。順は `DESIGN_AUTHOR_PYTHON` → 端末のデータ dir の `own-design-author/venv/bin/python` → 同じ所の `design-author-python` → PATH の `python3`。`own-design-author` の `references/contract.md`）。無ければ、供給の仕方を 1 つだけ（`DESIGN_AUTHOR_PYTHON`）名指しして止まる（自動で入れない・手作業に切り替えない）。止まった検査は「走っていない」＝下の「必須の検査と受け取り証」で未測定。
 - `--repo <repo の root>`：ブランドの核の出どころと、ページの色の検査（下の `core-order`・`colour-source`）に要る。渡さなければそれらは検査せず、警告と、控えの `brand_core.source: unchecked` に残る（黙って緑にしない）。
 - 控えは `--ledger` のファイルへ。無ければ標準出力へ。人が読む報告は標準エラーへ出る。
 - `--types <dir>` は型の dir を差し替える（検査用。ふだんは `references/types/`）。
@@ -28,6 +29,7 @@ repo では `ux/infoarch/directions/<成果物の id>.yaml` に置く（手順�
 | 0 | 合格 |
 | 1 | 検査に落ちた（落ちた検査の名前を 1 つずつ出す）。`--diff` では、宣言していない違いがある |
 | 2 | 入力エラー。ファイルが無い、型が無い、outline が読めない、`data-section` の印が 0 件、など。合格にはしない |
+| 3 | 未測定。落ちた検査は無いが、必須の検査（下）が走っていない。合格にはしない・審査員を立てない |
 
 ## outline の読み方
 
@@ -51,18 +53,45 @@ repo では `ux/infoarch/directions/<成果物の id>.yaml` に置く（手順�
 | `colour-by-name` | 色の書き直しが、custom property の定義の外に無い（下） |
 | `core-order` | `--repo` があるとき。使った核が、`ux/design/brand-core.yaml`（記録）→ `ux/design/proposals/brand-core.yaml`（提案）→ 作業フォルダの案、の順で決まっている。repo に核があるのに、作業フォルダに内容の違う `brand-core.yaml` か、提案値の token（記録があるとき）がある＝別の核・新しい色を起こしている、と落ちる |
 | `colour-source` | `--repo` があるとき。ページが custom property に定義した色（16 進・`rgb()` など）が、すべて token（`.resolved/web.json`・`tokens/*.tokens.json`）か、決まった核の提案値の token の色にある。無い色（透明度つきを含む）があれば落ちる |
-| `number-repeat` | 同じ数＋単位（「72 問」「30 日」「3,000 円」。2 桁以上・小数・% のもの）が 3 節以上に出ていない（`page_checks.mjs` の `MAX_SECTIONS_PER_FACT`） |
+| `number-repeat` | 同じ数＋単位（「72 問」「30 日」「3,000 円」。2 桁以上・小数・% のもの）が **3 節以上**に出ていると落ちる（2 節までは通る。`page_checks.mjs` の `FAIL_AT_SECTIONS` ＝ 3。「この数の節に達したら落とす」の値） |
 | `faq-duplicate` | `faq` の節がある型で、`faq` の文（15 字以上）の 3 割 4 分以上かつ 2 つ以上が、別の 1 節の文と 3 文字組の 7 割以上で重なる（ほぼ同じ文）。問いの順や中身の良し悪しは見ない（型の「実務の問いを先に」で、審査員が見る） |
 | `line-break` | 見出し（`h1`〜`h3`）の実際の折り返しが、同じ幅で `word-break: auto-phrase` を当てた折り返しと違う（＝句の途中で折れている）。または、ラベルや表の見出しなど、短い文字が 1 文字ずつ折れている（行の 6 割以上が 1 文字）。1280px と 375px で見る。ブラウザが `auto-phrase` を持たなければ見出しは検査せず警告 |
-| `decision-facts` | 型が `facts=` で決める事実（`lp` は費用・期間・やめ方・データ・運営者・行き先・限界）が、outline の `facts:` に全部ある。各値は根拠の場所・「提案：質問」・「対象外：理由」のどれかで、空やテンプレートのままは落ちる。「提案：」は落とさず数える（控えの `facts`・`blockers.open_facts`）。型が `facts=` を持たなければ検査しない |
+| `decision-facts` | 型が `facts=` で決める事実（`lp` は費用・期間・やめ方・データ・他人の個人情報・運営者・行き先・限界・フォント）が、outline の `facts:` に全部ある。各値は根拠の場所・「提案：質問」・「対象外：理由」のどれかで、空やテンプレートのままは落ちる。「提案：」は落とさず数える（控えの `facts`・`blockers.open_facts`）。型が `facts=` を持たなければ検査しない。型の `omit_needs=` がある節（lp の `data`）を省いたとき、その事実（`data`・`third-party-data`）が**どちらも「対象外：理由」**でなければ落ちる（他人の個人情報を扱うのに節が無いページを通さない）。`ask_first=` の事実は、聞く事実の並び（`facts.open_ids`）の先頭に置く |
+| `proof-scope` | 型が `proof_scope=` を持つとき（lp は `who`・`n`・`when`・`how`）、`message.proofs` の各証拠に、outline の `proof_scope`（`- {ref: …, who: …, n: …, when: …, how: …}`）が全項目そろっている。欠けていれば落ちる。ページの文が元の範囲より広いかは機械では見えない（審査員が見る） |
+| `fonts` | `--repo` があるとき。デザインの固定環境（`render-environment.json` の `fonts`・`remote_fonts.families`）が指す web フォントを、build folder に自前で置いている（`@font-face` の読めるファイルがある）。repo にファイルがあるのに置いていなければ落ち（写す元を出す）、repo にファイルが無いホスト指定のフォントは、outline の `facts.fonts` が「提案：…」のときだけ**逸脱として記録**して通る（ledger の `fonts.deviations`、聞く事実に数える）。「提案：」が無ければ落ちる（黙って別の書体にしない）。`file:` のフォントの読み込み失敗があれば落ちる（失敗した読み込みのある描画は無効） |
+| `required-runs` | `--repo` に `ux/design/` があるとき。必須の検査（下）が、`--receipts` の受け取り証ですべて走っている。走っていない・走れなかった・古いページを測ったものは「未測定」（exit 3）、赤は不合格 |
+
+`verdict` は、`draft`（型の `draft_when_open`・`draft_open_total` の線を超えて決まっていない事実がある。lp.md「決まっていない事実が多いとき」）が最優先で、次が `unmeasured`（必須の検査が走っていない）、次に `pass`／`fail`。`judging` は、不合格・未測定なら `blocked`（審査員を立てない）、draft なら `diagnosis-only`（診断のために回してよいが、結果の行は draft）、それ以外は `allowed`。
 
 警告（落ちない）：`brand:` が無い、`data-proof` が 1 件も無い、outline に無い行動の id、型が「省けない」節の omit、未知のキー、`--repo` が無い、核がどこにも無い、オーナーに聞く事実が残っている、**送り先を約束する文の隣の行動が、どこへもつながっていない**（下）。
 
 **機械で見えないこと**：事実を述べる文に印が付いているか（印の中身が空でないかだけ見る）、文言の良し悪し、見た目。審査員と 9 の段の読み戻しで見る。
 
-## 送り先の約束と、行動の実際の送り先（`dead_actions`）
+## 必須の検査と受け取り証（`required-runs`・`machine_gate`）
 
-`data-action` の行動（`a`）の本文か隣の文（同じ親の 240 字まで。節の直下に並ぶときは前後の要素）が、行き先を約束する言い方（「申し込みフォームが開きます」「購入の画面に進みます」「〜のページへ移ります」など。`page_checks.mjs` の `PROMISE_RE`）で、その行動の `href` が空・無い・`#`・`javascript:`・同じページの印（その先に入力欄が無い）のときに数える。落とさず、控えの `dead_actions` と `blockers.dead_action` に入れ、警告を出す（作業フォルダの間は送り先をつながない決まりと両立させるため）。`button` は JS の受け口を見られないので判定しない。つなぐか、約束の文を外すまで、出荷の承認依頼を作らない。
+`ux/design/` のある repo では、次の 3 つが必須：`pre-build`（`own-web-build` の `preflight.py`。終了コード 1 は警告つきで続行）・`static-audit`（`audit_html.py`）・`render-measure`（`measure_render.mjs`、LP は profile `lp`）。走らせるときは `required_runs.mjs record` で包み、終了コードをそのまま受け取りつつ、受け取り証を残す。`--page` を付けると、ページの sha256 も残る（ページを直したあとの古い受け取り証は「未測定」）。
+
+```
+node scripts/required_runs.mjs record receipts.json pre-build -- python3 <own-web-build>/scripts/preflight.py --repo <repo>
+node scripts/required_runs.mjs record receipts.json static-audit --page index.html -- python3 <own-web-build>/scripts/audit_html.py index.html --manifest <repo>/ux/design/.resolved/web.json
+node scripts/required_runs.mjs record receipts.json render-measure --page index.html -- node <own-web-build>/scripts/measure_render.mjs <url> --profile lp --manifest <repo>/ux/design/.resolved/web.json
+node scripts/outline_check.mjs auto outline.yaml index.html --repo <repo> --receipts receipts.json --ledger ledger.json
+```
+
+受け取り証が無い・起動できなかった（終了コード 2）・古い検査は**未測定**：控えの `machine_gate.unmeasured` に名前を書き、`verdict: unmeasured`・`judging: blocked`、exit 3。「走らせなかった」を黙って合格にしない。赤（終了コード 1）は `machine_gate.failed`、exit 1。`ux/design/` が無い repo は `not_required`、`--repo` が無ければ `unchecked`（警告）。
+
+## 行動の実際の送り先と、約束した出来事（`dead_actions`・`ungrounded_promises`）
+
+数える行動（`data-action` の `a`。ヘッダーの行動と `button` は数えない。`button` は JS の受け口を見られない）：
+
+- `self-loop`：印（`#id`）の先が、その行動を含む節（か祖先）。自分の節に戻るだけ。
+- `empty-target`：印の先に、フォームも入力欄も、外へ出るリンク（`#` でも `javascript:` でもない href）も無い（最後の行動の節が、同じ行動のボタンしか持たない、など）。
+- `missing-target`：印の先の id がページに無い。
+- `promise-unwired`：行動の本文か隣の文（同じ親の 240 字まで。節の直下に並ぶときは前後の要素）が行き先を約束する言い方（「申し込みフォームが開きます」「購入の画面に進みます」。`page_checks.mjs` の `PROMISE_RE`）で、`href` が空・無い・`#`・`javascript:`。
+
+どれも落とさず、控えの `dead_actions`（`reason` つき）と `blockers.dead_action` に入れ、警告を出す（作業フォルダの間は送り先をつながない決まりと両立させるため）。つなぐか、約束の文を外し、リンクを実際の行き先にするまで、出荷の承認依頼を作らない。限界：外へ出るリンクが 1 本でもあれば（たとえば同じ節の規約へのリンク）、`empty-target` には数えない。
+
+行動の隣の文が**約束する出来事**（「オンラインで 30 分ご説明します」「メールで確認します」「2 営業日以内にご連絡します」。`page_checks.mjs` の `EVENT_PROMISE_RE`）に、outline の `facts.action-destination` の根拠（根拠の場所の値）が無いと、控えの `ungrounded_promises` と `blockers.ungrounded_promise` に入れる（出荷の前に止まる）。根拠の場所を書いたときは、その場所に約束の中身があることを審査員と読み戻しで見る（機械は、根拠が書かれているかだけを見る）。
 
 ## 色は名前で参照する（`colour-by-name`）
 
@@ -77,9 +106,9 @@ repo では `ux/infoarch/directions/<成果物の id>.yaml` に置く（手順�
 
 ## 控え（ledger）
 
-`id`・`type`・`brand`・`target`・`tone`・`variant`（`base` と `changes`）・`action`（outline の id と文言）・`message`（`id`・`value`・`proofs`・`compares`）・`expected_sections`・`sections`（`id` と `order`）・`actions`（`id`・`label`・`section`・見えるか）・`proofs`（`section`・本文の頭・`source`）・`proof_sources`・`facts`（決める事実の件数と、聞く id）・`brand_core`（`source`＝`record`・`proposal`・`derived`・`none`・`unchecked`、読んだ token）・`dead_actions`・`repeated_facts`・`faq`・`proposals`・`samples`・`counts`・`blockers`・`checks`・`warnings`・`ok`。
+`id`・`type`・`brand`・`target`・`tone`・`variant`（`base` と `changes`）・`action`（outline の id と文言）・`message`（`id`・`value`・`proofs`・`compares`）・`expected_sections`・`sections`（`id` と `order`）・`actions`（`id`・`label`・`section`・見えるか）・`proofs`（`section`・本文の頭・`source`）・`proof_sources`・`facts`（決める事実の件数と、聞く id）・`brand_core`（`source`＝`record`・`proposal`・`derived`・`none`・`unchecked`、読んだ token）・`dead_actions`・`ungrounded_promises`・`repeated_facts`・`faq`・`proposals`・`samples`・`counts`・`blockers`・`checks`・`warnings`・`ok`、そして `build_status`（`final`／`draft`）・`draft_reasons`・`machine_gate`（`required`・`passed`・`failed`・`unmeasured`・`status`）・`fonts`（`required`・`self_hosted`・`deviations`）・`verdict`（`draft`・`unmeasured`・`pass`・`fail`）・`judging`（`allowed`・`diagnosis-only`・`blocked`）。
 
-出荷の前に止まるものは `blockers`：`sample`・`proposal`（`data-sample`・`data-proposal` の数）、`core`（核が提案か作業フォルダの案＝未承認なら 1。記録の承認は `design-author check` が見る）、`dead_action`（つながっていない行動）、`open_facts`（オーナーに聞く事実）。これは検査の合否には入らない。1 つでも残っていれば、出荷の承認依頼を作らない。
+出荷の前に止まるものは `blockers`：`sample`・`proposal`（`data-sample`・`data-proposal` の数）、`core`（核が提案か作業フォルダの案＝未承認なら 1。記録の承認は `design-author check` が見る）、`dead_action`（つながっていない行動）、`ungrounded_promise`（根拠の無い約束）、`open_facts`（オーナーに聞く事実）。これは検査の合否には入らない。1 つでも残っていれば、出荷の承認依頼を作らない。
 
 ## 変種の比較（`--diff`）
 
@@ -89,3 +118,17 @@ A（もと）と B（変種）の控えを比べる。見る軸は 3 つ：`mess
 - 宣言していない軸の違い、または `type`・`brand`・`target`・`tone`・`action.id` の違いがあれば、「宣言していない違いあり」と出して exit 1。
 - 宣言したのに違いが見えないとき、B の `variant.base` が A の id と違うときは、警告。
 - 控えに入らない文言の違い（見出しや本文）は見えない。ページどうしの差分で記録する（`playbooks/persuade.md`）。
+
+### 変種を作るとき（A/B）
+
+もとの outline を写し、`variant.base` にもとの id、`variant.changes` に変える所を書く（`message.value`・`sections.order`・`sections.presence`・`action.label`）。変えてよいのは、主のメッセージ・節（順と有無）・行動の文言。それぞれ 8 の検査を通し、控えを比べる：
+
+```
+node scripts/outline_check.mjs --diff ledgerA.json ledgerB.json
+```
+
+宣言していない違いがあれば「宣言していない違いあり」と出て、exit 1。比較の報告にもそう書く。見出しや本文だけの違いは控えに入らないので、ページどうしの差分で記録する。
+
+### 計測の名前
+
+イベントの名前は id だけから作る。節が見られた：`<outline の id>.<節の id>.view`。主の行動が押された：`<outline の id>.<行動の id>.click`（どの節のボタンかは、property の `section` に入れる）。この skill が決めるのは名前だけ。計測をページにつなぐこと（送り先・タグ・同意）は扱わない。

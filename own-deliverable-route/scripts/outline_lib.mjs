@@ -213,7 +213,7 @@ export function parseYaml(text) {
 // ------------------------------------------------------------------ outline
 
 const PLACEHOLDER = /^<.*>$/;
-const KNOWN_TOP = new Set(['id', 'type', 'brand', 'target', 'action', 'message', 'tone', 'sections', 'variant', 'facts']);
+const KNOWN_TOP = new Set(['id', 'type', 'brand', 'target', 'action', 'message', 'tone', 'sections', 'variant', 'facts', 'proof_scope']);
 
 export function loadOutline(path) {
   let text;
@@ -252,6 +252,7 @@ export function loadOutline(path) {
     sections: [],
     variant: { base: null, changes: [] },
     facts: null,
+    proofScope: [],
     warnings,
   };
   // facts: 型が決める事実（types/<型>.md の `facts=`）ごとに、根拠の場所・「提案：質問」・「対象外：理由」のどれか 1 つ。
@@ -262,6 +263,17 @@ export function loadOutline(path) {
       if (v !== null && typeof v !== 'string') fail(`outline の facts.${k} は文字列でなければならない`);
       out.facts[k] = v === null ? '' : v.trim();
     }
+  }
+  // proof_scope: 証拠（message.proofs）ごとの、元の母集団と条件。- {ref: <証拠>, who: …, n: …, when: …, how: …}（URL の ref は引用符で囲む）
+  if (y.proof_scope !== null && y.proof_scope !== undefined) {
+    if (!Array.isArray(y.proof_scope)) fail('outline の proof_scope はリストでなければならない（- {ref: …, who: …, n: …, when: …, how: …}）');
+    out.proofScope = y.proof_scope.map((e, n) => {
+      if (e === null || typeof e !== 'object' || Array.isArray(e)) fail(`proof_scope の ${n + 1} 番目は {ref: …, who: …, n: …, when: …, how: …} でなければならない`);
+      const r = {};
+      for (const [k, v] of Object.entries(e)) { if (v !== null && typeof v !== 'string') fail(`proof_scope の ${n + 1} 番目の ${k} は文字列でなければならない`); r[k] = v === null ? '' : v.trim(); }
+      if (!r.ref) fail(`proof_scope の ${n + 1} 番目に ref が無い`);
+      return r;
+    });
   }
   if (out.brand === null) warnings.push('outline に brand: が無い（古い outline。ブランドを決めて書く）');
   if (y.sections !== null && y.sections !== undefined) {
@@ -323,9 +335,17 @@ export function loadTypeSections(type, typesDir = DEFAULT_TYPES_DIR) {
     const m = /<!--\s*outline_check:\s*min_actions\s*=\s*(\d+)\s*-->/.exec(text);
     return m ? Number(m[1]) : DEFAULT_MIN_ACTIONS;
   };
-  const factsOf = (text) => {
-    const m = /<!--\s*outline_check:\s*facts\s*=\s*([a-z0-9,\s-]+?)\s*-->/.exec(text);
+  const listOf = (text, key) => {
+    const m = new RegExp(`<!--\\s*outline_check:\\s*${key}\\s*=\\s*([a-z0-9,\\s-]+?)\\s*-->`).exec(text);
     return m ? m[1].split(',').map((x) => x.trim()).filter(Boolean) : [];
+  };
+  const factsOf = (text) => listOf(text, 'facts');
+  // 型が決める線（lp.md）：節を省ける条件・draft の線・先に聞く事実・証拠の範囲の項目
+  const gateOf = (text) => {
+    const omitNeeds = {};
+    for (const m of text.matchAll(/<!--\s*outline_check:\s*omit_needs\s*=\s*([a-z0-9-]+):([a-z0-9,\s-]+?)\s*-->/g)) omitNeeds[m[1]] = m[2].split(',').map((x) => x.trim()).filter(Boolean);
+    const total = /<!--\s*outline_check:\s*draft_open_total\s*=\s*(\d+)\s*-->/.exec(text);
+    return { omitNeeds, draftOpen: listOf(text, 'draft_when_open'), draftTotal: total ? Number(total[1]) : null, askFirst: listOf(text, 'ask_first'), proofScope: listOf(text, 'proof_scope') };
   };
   // 1) 見出し（##）に `type` を書いている表
   for (const f of files) {
@@ -334,7 +354,7 @@ export function loadTypeSections(type, typesDir = DEFAULT_TYPES_DIR) {
     for (let i = 0; i < lines.length; i++) {
       if (/^##\s/.test(lines[i]) && lines[i].includes(tick)) {
         const rows = tableAfter(lines, i + 1, true);
-        if (rows) return { type, file: f, minActions: metaOf(text), facts: factsOf(text), sections: sectionsFromTable(rows, `${f}（${type}）`) };
+        if (rows) return { type, file: f, minActions: metaOf(text), facts: factsOf(text), ...gateOf(text), sections: sectionsFromTable(rows, `${f}（${type}）`) };
       }
     }
   }
@@ -343,7 +363,7 @@ export function loadTypeSections(type, typesDir = DEFAULT_TYPES_DIR) {
   if (!files.includes(own)) fail(`知らない型「${type}」（${typesDir} に ${own} も、見出しに ${tick} を書いた表も無い）`);
   const text = readFileSync(join(typesDir, own), 'utf8');
   const rows = tableAfter(text.split('\n'), 0, false);
-  return { type, file: own, minActions: metaOf(text), facts: factsOf(text), sections: sectionsFromTable(rows, own) };
+  return { type, file: own, minActions: metaOf(text), facts: factsOf(text), ...gateOf(text), sections: sectionsFromTable(rows, own) };
 }
 
 // ------------------------------------------------------------------ 節の並びを決める

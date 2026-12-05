@@ -172,6 +172,8 @@ def main(argv=None) -> int:
             if not Path(anchor).is_file():
                 raise InputError(f"アンカー画像が無い: {anchor}")
         workdir = Path(a.workdir).resolve()
+        # codex は --cd の先が無いと裸の "No such file" で落ちる。窓口が作る（呼び出し側に事前の mkdir を要求しない）。
+        workdir.mkdir(parents=True, exist_ok=True)
         codex_bin = resolve_codex_bin()
         prompt = build_prompt(fields, a.anchor)
         # git リポジトリ外なら窓口が自動で --skip-git-repo-check を足す。
@@ -184,9 +186,11 @@ def main(argv=None) -> int:
 
     outdir = outs[0].parent
     outdir.mkdir(parents=True, exist_ok=True)
-    prompt_path = outdir / "prompt.txt"
+    # 記録は出力ごとに 1 組（先頭の出力名を使う）。固定名だと同じ dir への 2 回目の生成が 1 回目を上書きする。
+    stem = outs[0].stem
+    prompt_path = outdir / f"{stem}.prompt.txt"
     prompt_path.write_text(prompt)
-    log_path = outdir / "run.log"
+    log_path = outdir / f"{stem}.run.log"
 
     if a.dry_run:
         print(f"prompt: {prompt_path}")

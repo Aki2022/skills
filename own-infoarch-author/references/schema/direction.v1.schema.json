@@ -50,6 +50,11 @@
       "items": {"type": "object"},
       "description": "型と違う所だけ。omit・move・add の 1 つずつ。形と id は direction.py が型の節の表と照らす"
     },
+    "facts": {
+      "type": ["object", "null"],
+      "additionalProperties": {"$ref": "#/$defs/text"},
+      "description": "型が決める事実（own-deliverable-route の types/<型>.md の facts=）ごとに 1 行。値は、根拠（証拠の id・repo のパス・https の URL）、「提案：オーナーへの質問」、「対象外：理由」のどれか。そろっているかは outline_check が見る。ここでは、書いた根拠が実在するかと、提案の件数を見る"
+    },
     "variant": {
       "type": ["object", "null"],
       "additionalProperties": false,

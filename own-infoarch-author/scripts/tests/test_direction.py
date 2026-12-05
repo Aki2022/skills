@@ -140,6 +140,48 @@ def test_proposals_are_allowed_warned_and_counted(tmp_path):
     assert entry(report, 'ia-directions')['targets'] == {'directions': 1, 'proposals': 4, 'external_urls': 0, 'brand_unverified': 0}
 
 
+# ---- facts: the decision facts the outline type asks for (own-deliverable-route types/<type>.md `facts=`) ----------
+
+FACTS = {'cost-after-trial': 'docs/evidence/measure.md', 'duration': 'prf-0001', 'stop': '対象外：期間の縛りが無い',
+         'operator': URL}
+
+
+def test_facts_with_grounds_and_a_reason_pass_and_the_url_is_counted(tmp_path):
+    d = {**copy.deepcopy(DIRECTION), 'facts': FACTS}
+    write_directions(tmp_path, d)
+    rc, report = run_check(tmp_path)
+    assert rc == 1 and not codes(report), report['findings']          # rc 1: the external URL is warned, never fetched
+    assert entry(report, 'ia-directions')['targets'] == {'directions': 1, 'proposals': 0, 'external_urls': 1, 'brand_unverified': 0}
+
+
+def test_an_open_fact_is_a_proposal_that_is_warned_and_counted(tmp_path):
+    d = {**copy.deepcopy(DIRECTION), 'facts': {'cost-after-trial': PROPOSAL + '無料のあとの月額はいくらか', 'duration': 'prf-0001'}}
+    write_directions(tmp_path, d)
+    rc, report = run_check(tmp_path)
+    assert not codes(report), codes(report)
+    assert entry(report, 'ia-directions')['targets']['proposals'] == 1
+    assert any(f['code'] == 'IA_DIRECTION_PROPOSAL' and 'facts.cost-after-trial' in f['message'] for f in report['findings'])
+
+
+def test_a_fact_grounded_in_a_missing_path_or_a_wrong_kind_of_id_fails(tmp_path):
+    root = tmp_path / 'a'
+    root.mkdir()
+    write_directions(root, {**copy.deepcopy(DIRECTION), 'facts': {'stop': 'docs/evidence/nothing-here.md'}})
+    rc, report = run_check(root)
+    assert 'IA_DIRECTION_PATH_MISSING' in codes(report), report['findings']
+    root = tmp_path / 'b'
+    root.mkdir()
+    write_directions(root, {**copy.deepcopy(DIRECTION), 'facts': {'stop': 'val-0001'}})   # a value id is not a proof
+    rc, report = run_check(root)
+    assert 'IA_DIRECTION_REF_INVALID' in codes(report), report['findings']
+
+
+def test_a_template_placeholder_as_a_fact_fails_the_schema(tmp_path):
+    write_directions(tmp_path, {**copy.deepcopy(DIRECTION), 'facts': {'stop': '<根拠>'}})
+    rc, report = run_check(tmp_path)
+    assert [f for f in report['findings'] if f['code'] == 'IA_SCHEMA' and 'should not be valid' in f['message'] and '<根拠>' in f['message']], report['findings']
+
+
 def test_zero_outlines_is_not_an_error_and_says_zero_were_checked(tmp_path):
     write_repo(tmp_path)
     rc, report = run_check(tmp_path)

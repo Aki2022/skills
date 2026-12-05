@@ -8,6 +8,9 @@ checks the file itself and what it points at, so that an outline placed in a rep
 - `type` is a type of own-deliverable-route (`direction_types` reads its `references/types/`), `sections` operate on that
   type's section ids (omit, move, add), `variant.base` is an outline of this repository, `variant.changes` names only
   the axes that route compares;
+- `brand` is the repository's brand: its brand core's id (own-design-author, `ux/design/brand-core.yaml`), or `default` (the
+  repository's single brand, whatever its id). A different brand fails; with no brand core there is nothing to hold it to,
+  so each outline warns and is counted (`brand_unverified`); a record that cannot give its id fails once;
 - `target`, `message.value`, `message.proofs`, `message.compares` that are ids exist in the positioning and are of the
   right kind; a proof may be a path inside the repository, which must exist, or an `https://` URL (see below); an
   entry written 「提案：…」 is allowed (the positioning does not have it yet, by design), counted and warned, and stops
@@ -31,6 +34,7 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
 import common  # noqa: F401  (puts the sibling skills' scripts on sys.path)
+import brand_core  # own-design-author's: the one reading of the record's id
 import layer_paths
 import positioning_model as pm
 import direction_types
@@ -132,12 +136,23 @@ def proposal_entries(d):
     return [(where, text.strip()) for where, _, text in fields(d) if is_proposal(text)]
 
 
+DEFAULT_BRAND = 'default'  # `brand: default` is the repository's single brand (its ux/design/), whatever id its brand core has
+
+
+def brand_state(root):
+    """-> ('absent', None) | ('ok', brand core id) | ('unreadable', why): the repository's brand core, by its id only."""
+    return brand_core.read_id(root, load_yaml)
+
+
 def summary(m):
-    """{'directions': files read, 'proposals': proposal entries, 'external_urls': accepted https URL proofs} in the outlines
-    that read: what `check` reports as done. The URLs are counted because the check does not fetch them."""
+    """{'directions': files read, 'proposals': proposal entries, 'external_urls': accepted https URL proofs,
+    'brand_unverified': outlines whose brand was not held to a brand core} in the outlines that read: what `check`
+    reports as done. The URLs are counted because the check does not fetch them; the brands because with no brand core
+    (or one that cannot give its id) the outline's `brand` is not checked, and that must not pass unsaid."""
     outlines = [d for _, d in m.directions.values()]
+    unverified = len(outlines) if brand_state(m.root)[0] != 'ok' else 0
     return {'directions': len(m.direction_files), 'proposals': sum(len(proposal_entries(d)) for d in outlines),
-            'external_urls': sum(len(url_entries(d)) for d in outlines)}
+            'external_urls': sum(len(url_entries(d)) for d in outlines), 'brand_unverified': unverified}
 
 
 # ---- loading ---------------------------------------------------------------------------------------------
@@ -308,6 +323,25 @@ def _check_sections(report, did, rel, d, type_ids):
             return
 
 
+def _check_brand(m, report):
+    """`brand` is the repository's brand core id, or `default`. The core is read once for the repository."""
+    state, value = brand_state(m.root)
+    rel = layer_paths.rel('brand_core')
+    if state == 'unreadable':
+        report.add('fail', 'IA_DIRECTION_BRAND_CORE_UNREADABLE',
+                   f'ブランドの核 {rel} から id を読めない（{value}）。outline の brand を照合できない（記録の中身は design-author check が見る）', rel)
+        return
+    for did, (path, d) in sorted(m.directions.items()):
+        if state == 'absent':
+            report.add('warn', 'IA_DIRECTION_BRAND_UNRESOLVED',
+                       f'{did}.brand（{d["brand"]}）を確かめられない: ブランドの核 {rel} が無い（置けば、brand をその id と照合する）', path,
+                       brand=d['brand'])
+        elif d['brand'] not in (DEFAULT_BRAND, value):
+            report.add('fail', 'IA_DIRECTION_BRAND_MISMATCH',
+                       f'{did}.brand は {d["brand"]!r}。この repo のブランドの核の id は {value!r}（{DEFAULT_BRAND!r} か {value!r} と書く）', path,
+                       brand=d['brand'], brand_core=value)
+
+
 def check(m, report, *, types_dir=None):
     """Every outline of the repository (m.directions). Zero outlines is not an error and reads no type file."""
     if not m.directions:
@@ -328,3 +362,4 @@ def check(m, report, *, types_dir=None):
         for field, kind, text in fields(d):
             _check_reference(m, report, did, rel, field, kind, text)
         _check_variant(m, report, did, rel, d)
+    _check_brand(m, report)

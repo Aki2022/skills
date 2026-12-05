@@ -1,0 +1,31 @@
+# ブランドの核（1 枚）。置き場所: ux/design/brand-core.yaml。
+# 決めて承認するのはオーナー。AI は承認を書かない。承認までは「提案」で、承認されるまで出荷を止める。
+# 色と書体は token の id（tokens/*.tokens.json）で指す。色の値（#… や rgb(…)）はここに書かない。
+# 下の token の id は例。実際の tokens に合わせて直す（無い token は先に提案値として tokens/ に足す）。
+schema_version: 1
+brand: <ブランドの id（小文字の kebab-case）>
+personality:            # 3〜5 語
+  - <性格を表す語 1>
+  - <性格を表す語 2>
+  - <性格を表す語 3>
+colors:
+  # kind: surface（地・帯）/ text（本文の文字・ちょうど 1 つ）/ action（主の行動・ちょうど 1 つ）/ accent（絵と印）
+  # wide_surface: 広い面（ページの地・帯）に敷いてよいか。白のほかに 1 つは true が要る。text と action は false。
+  # text_token: その色の上に置く文字の色（token の id）。action は必須。広い面は省くと text の色で比べる。
+  - {role: page,   kind: surface, use: ページの地,       wide_surface: true,  token: color.page}
+  - {role: band,   kind: surface, use: 1 節おきの帯,     wide_surface: true,  token: color.band}
+  - {role: ink-band, kind: surface, use: 最後の行動の帯, wide_surface: true,  token: color.ink, text_token: color.page}
+  - {role: text,   kind: text,    use: 見出しと本文,     wide_surface: false, token: color.ink}
+  - {role: action, kind: action,  use: 主の行動のボタンだけ, wide_surface: false, token: color.action, text_token: color.on-action}
+typeface:
+  body: font.family-sans
+  # heading: font.family-sans   # 見出しだけ別の書体にする時
+imagery:
+  style:                # 写真かイラストか、どんな調子か（短い文を 1〜4 行）
+    - <例: フラットなイラスト。影は使わない>
+  palette: [page, ink-band]   # 絵に使ってよい色の役（colors の role）
+  never:                # 絵に描かせてはいけないもの
+    - 数字・実績
+    - 画面の中身
+logo:
+  status: none-yet      # ロゴがあれば `asset: assets/logo.svg`（assets.json に載るパス）に替える

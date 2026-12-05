@@ -29,6 +29,7 @@ KEY = re.compile(r'ia:path:val-[0-9]{4,}|ia:item:(?:sto|pri|con|ojc|ntr)-[0-9]{4
 OUTLINE_TARGETS = ('channels', 'outlines', 'blocks')
 BLUEPRINT_TARGETS = ('screens', 'items')
 TARGET_KEYS = OUTLINE_TARGETS + BLUEPRINT_TARGETS
+ADVISORY_CODES = ('IA_DIRECTION_BRAND_UNRESOLVED',)  # not forwarded to design L0 as a warning (see resolve)
 CATEGORIES = ('executed', 'skipped', 'missing', 'uncovered', 'screened')
 # The fixed values and official names the checker compares against are the docs dictionary's, outside ux/. They are
 # inputs too: one file per domain, `docs/dictionary/<domain>.json` (own-doc-update/scripts/dictionary.py reads exactly
@@ -127,7 +128,9 @@ def resolve(*, root, approvals, profiles):
     if data['exit_code'] != max(({'info': 0, 'warn': 1, 'fail': 2}[f['level']] for f in findings), default=0):
         raise ValueError('inconsistent upstream IA exit code')
     errors = [f['code'] + ': ' + f['message'] for f in findings if f['level'] == 'fail']
-    warnings = [f['code'] + ': ' + f['message'] for f in findings if f['level'] == 'warn']
+    # Advisory warnings stay in the IA check's own report; design L0 says the same thing once, in its own words, and keeps
+    # the exit code of a repository that has no brand core (direction.py, IA_DIRECTION_BRAND_UNRESOLVED).
+    warnings = [f['code'] + ': ' + f['message'] for f in findings if f['level'] == 'warn' and f['code'] not in ADVISORY_CODES]
     if zero_targets(targets):
         errors.append('zero IA check targets')
     # Owner approvals per value path (SPEC-information-architecture-standardization requirement 18).

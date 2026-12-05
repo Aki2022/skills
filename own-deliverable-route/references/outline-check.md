@@ -58,6 +58,7 @@ repo では `ux/infoarch/directions/<成果物の id>.yaml` に置く（手順�
 
 - 使える：`var(--name)`、`currentColor`、`transparent`、`none`、`inherit`、`url(#id)`、`color-mix(in srgb, var(--a), var(--b))`。
 - 違反：`#fff` などの 16 進、`rgb()` `hsl()` `hwb()` `lab()` `lch()` `oklab()` `oklch()` `color()`、色の名前（`red` `white` など。色を取る property だけ見る）、`var(--x, #fff)` の予備の値、inline の `style="--x:#fff"`（定義は 1 か所に置く）。
+- 色の名前（custom property）は、token の CSS 名（`--group-name`）か、ブランドの核の役が指す token の名前から取る。核や token に無い色を、ページの側で名前を付けて足さない（足すなら、核の案と提案値の token として足す）。
 - 見る場所：`<style>`、`<link rel="stylesheet">` の手元の CSS と `@import`、inline の `style`、SVG の `fill` `stroke` `stop-color` など、CSS の `url(data:image/svg+xml,…)` と `data:` の画像の中。
 - 見ない場所：`<meta name="theme-color">`（`var()` を書けない）、JS が付ける色、`<img src="x.svg">` の別ファイルの中、`transparent` 以外の CSS の system color（`Canvas` など）。
 - 違反は、先頭 5 件を `ファイル:行 property 値` で出す（全件は控えには入れない。数を出す）。

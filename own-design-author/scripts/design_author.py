@@ -21,12 +21,14 @@ from jcs import media_hashes
 from judgment_ledger import candidate as judgment_candidate,evaluate as evaluate_judgments,read_policy as read_judgment_policy,POLICY as JUDGMENT_POLICY
 from reporting import empty_report,stage,skip
 from design_modules import resolve_ia
+import brand_core
 import item_checks
 import layer_paths
 import layout_overrides
 import layout_patterns
 
 VERSION = '1.0.0'
+ADVISORY_WARNINGS = ('brand core not defined',)  # shown in `warnings`, never the reason for exit code 1
 SKILL = Path(__file__).resolve().parents[1]
 CATALOG = SKILL / 'catalog'
 
@@ -451,6 +453,29 @@ def _prohibitions(config, rules):
     return out, hashes
 
 
+def _brand_core_state(brand, approvals, counts, warnings, errors, ship, stale):
+    """The brand core is optional: without one, a warning and a count so that it cannot pass silently (never a failure,
+    so a repository that has none keeps every result it had). With one, it is proposed until the owner approves its hash;
+    unapproved it warns, and blocks `--ship` like any other unapproved design value."""
+    if not brand['present']:
+        counts['brand_core'] = {'defined': 0, 'approved': 0}
+        warnings.append(f"brand core not defined: {layer_paths.rel('brand_core')} がない。"
+                        'LP など広い面を持つ成果物の見た目は、この 1 枚（ブランドの核）で決める。references/brand-core.md')
+    else:
+        approved = bool(brand['hash']) and approvals.get(brand['key']) == brand['hash']
+        counts['brand_core'] = {'defined': 1, 'approved': int(approved)}
+        if brand['hash'] and not approved:
+            name = brand['manifest']['brand']
+            if brand['key'] in approvals:
+                warnings.append(f'brand core changed after owner approval: {name}（承認した時の値と合わない。承認し直す）')
+            else:
+                warnings.append(f'brand core awaiting owner approval: {name}')
+            if ship:
+                errors.append('ship gate: unapproved brand core 1')
+    if stale:
+        warnings.append(f'approvals for a brand core no longer in the file: {len(stale)}')
+
+
 def _comp_size(medium, defaults, supplied):
     """The size of the comp image for `medium`: the skill's default, or the profile's override (not a brand value, so it
     is popped from the profile before any approval hash sees it)."""
@@ -592,6 +617,14 @@ def check_design(root, *, catalog_dir=CATALOG, ship=False):
         # the row is gone from the file: its approval reads nothing, but it is not left unsaid
         stale_prohibitions = {k for k in approvals if k.startswith('ds:web:prohibition:')} - set(prohibition_keys)
         valid_targets.update(prohibition_keys, stale_prohibitions)
+        brand = brand_core.evaluate(root, tokens, read=read_data, minimum=profiles['web']['minimums']['text_contrast'])
+        errors.extend(brand['errors'])
+        # the approval of a brand core that is gone (or whose id changed) reads nothing, but it is not left unsaid
+        stale_brand = {k for k in approvals if k.startswith(brand_core.KEY_PREFIX)} - {brand['key']}
+        valid_targets.update(stale_brand)
+        if brand['key']:
+            valid_targets.add(brand['key'])
+        _brand_core_state(brand, approvals, counts, warnings, errors, ship, stale_brand)
         if set(approvals) - valid_targets:
             raise ValueError('approval target absent from catalog/tokens')
         uncovered_prohibitions = sorted('prohibition:' + r['id'] for r in prohibition_rows if r['rule'] is None)
@@ -819,6 +852,9 @@ def check_design(root, *, catalog_dir=CATALOG, ship=False):
                 'modules':({'ia':{'version':config['modules']['ia'],'implementation_sha256':ia['_implementation_sha256'],
                     'resolved':ia['media'][medium]}} if ia else {}),
                 'palette':_palette(tokens), 'variants':_variant_palettes(tokens), 'assets':assets, 'asset_exports':asset_exports}
+        for manifest in result['manifest'].values():
+            if brand['manifest']:  # only a repository that has a brand core gets the key: every other manifest is as it was
+                manifest['brand_core'] = {**brand['manifest'], 'state': 'approved' if counts['brand_core']['approved'] else 'proposed'}
         for medium,manifest in result['manifest'].items():
             for kind,rows in [('item',manifest['items']),('token',manifest['tokens'])]:
                 for ident,row in rows.items():
@@ -830,10 +866,14 @@ def check_design(root, *, catalog_dir=CATALOG, ship=False):
         result['approval_targets'].update(override_keys)
         result['approval_targets'].update(vocabulary['targets'])  # an added layout pattern is approved one at a time  # not in approval_required: an exception is approved one row at a time, never with the must items
         result['approval_targets'].update(prohibition_keys)  # each prohibition row is approved one at a time, never with the must items
+        if brand['hash']:
+            result['approval_targets'][brand['key']] = brand['hash']  # the brand core is approved on its own, never with the must items
         if ia:
             result['approval_targets'].update(ia['approval_hashes'])
             result['approval_required'].extend(ia['must_approval_keys'])
-        result['exit_code'] = 2 if errors else (1 if warnings else 0)
+        # A repository with no brand core is told so (a warning and a count) but keeps the exit code it had: the notice is
+        # advisory, so no CI, hook or factory that read 0 as green starts failing. A brand core that exists is not advisory.
+        result['exit_code'] = 2 if errors else (1 if [w for w in warnings if not w.startswith(ADVISORY_WARNINGS)] else 0)
         counts['fulfillment'] = (counts['defined']+counts['na'])/counts['items']
         stage(report,'L0',result['exit_code'],counts['items'])
         for manifest in result['manifest'].values():manifest['report']=copy.deepcopy(report)

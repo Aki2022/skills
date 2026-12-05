@@ -22,7 +22,7 @@
       "description": "成果物の id。ファイル名と一致し、同じ成果物の台本の id と同じ（出荷の止まり先はこの一致で決まる）"
     },
     "type": {"$ref": "#/$defs/text", "description": "型の名前（own-deliverable-route の references/types/ にあるもの）"},
-    "brand": {"$ref": "#/$defs/text", "description": "default（repo の ux/design/）か、ブランドごとの directory の id"},
+    "brand": {"$ref": "#/$defs/text", "description": "default（この repo の唯一のブランド）か、repo のブランドの核（ux/design/brand-core.yaml）の brand の id。照合は direction.py（contract.md の brand の規則）"},
     "target": {"$ref": "#/$defs/text", "description": "セグメントの id（seg-）。positioning に無ければ「提案：…」"},
     "tone": {"$ref": "#/$defs/text"},
     "action": {

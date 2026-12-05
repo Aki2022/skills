@@ -49,6 +49,9 @@ outline は own-deliverable-route が作る前に書く記録（種類・target�
 | `proofs` の URL が `https://` でない（`http:`・`ftp:`・`file:`・`javascript:`・`data:`・`//host`。大文字のスキームも同じ） | `IA_DIRECTION_URL_SCHEME` | 失格 |
 | `proofs` の `https://` の URL の形が悪い（`user:pass@` の資格情報・ホストが無い／読めない・ポートが範囲外・空白と制御文字・バックスラッシュ・`https://` で始まらない） | `IA_DIRECTION_URL_FORM` | 失格 |
 | `proofs` に `https://` の URL（許す。**取得しない**ので、ページの有無と中身は未確認。1 項目ごとに警告して数える） | `IA_DIRECTION_EXTERNAL_PROOF` | 警告 |
+| `brand` が `default` でも、repo のブランドの核（own-design-author の `brand_core`）の `brand` の id でもない | `IA_DIRECTION_BRAND_MISMATCH` | 失格 |
+| ブランドの核の記録はあるが、id を読めない（読めない YAML・`brand` が無い・書式が違う）。outline があれば 1 回だけ | `IA_DIRECTION_BRAND_CORE_UNREADABLE` | 失格 |
+| ブランドの核の記録が無く、outline の `brand` を確かめられない（outline ごとに 1 件。許すが数える） | `IA_DIRECTION_BRAND_UNRESOLVED` | 警告 |
 | `variant.base` が無い outline・自分自身・輪になる。`variant.changes` に比べる軸以外 | `IA_DIRECTION_VARIANT_BASE`・`IA_DIRECTION_VARIANT_CHANGE` | 失格 |
 | `sections` が omit・move・add の形でない、型の節の表にも先の操作にも無い id を指す（add は新しい id） | `IA_DIRECTION_SECTIONS` | 失格 |
 | 「提案：…」と書いた項目（positioning にまだ無い値。許すが数える） | `IA_DIRECTION_PROPOSAL` | 警告 |
@@ -59,8 +62,9 @@ outline は own-deliverable-route が作る前に書く記録（種類・target�
 - **「提案：…」は、positioning にまだ無い値を、無いまま書く印**（`target` と `message.value` は id で書けなければ「提案：…」。`proofs` と `compares` も同じ）。`check` は 1 項目ごとに警告し、報告の `ia-directions.targets.proposals` に数を出す。出荷では、同じ id の台本が出荷チャネルにあれば `IA_DIRECTION_PROPOSAL_AT_SHIP` で止め、`release` はその台本を承認の対象を作れない（`blocked`）にする。台本の提案の印と同じ仕組みで、承認の仕組みを足さず、承認は書かない。止まり先は **id が同じ台本**で決まる：台本の無い id の outline、下書きのチャネルの台本は止めない。
 - **`proofs` は 3 つの書き方のどれか**：positioning の証拠の id（`prf-…`）、repo の中のパス（`repo:` は付けても付けなくてもよい）、外部の `https://` の URL。公開調査や学術尺度のように、repo の外にある根拠を引くために URL を許す。どれかは `direction.proof_kind` の 1 か所が、次の順で決める（ページの `data-proof` も同じ 3 つの書き方）：①「提案：…」の印 → ② positioning の id → ③ `repo:` で始まれば、あとに何が続いてもパス（`repo:https://x` は、無いパス）→ ④ `//` で始まるか、2 文字以上のスキームと `:` で始まれば URL（大文字も。`FILE:`・`javascript:`・`REPO:` は URL として断る）→ ⑤ それ以外はパス。パスが URL に、URL がパスに読まれることは無い。1 つ目のセグメントに `:` を含むパス（`docs:2026/x.md`）はスキームに読まれて断るので、`repo:docs:2026/x.md` と書く。`http` を名前に含むだけのパス（`docs/http-notes.md`）はパスのまま。
 - **URL は形だけ見る。取得しない（検査にネットワークは無い）**：`https://` で、ホストがあり、資格情報・空白・制御文字・バックスラッシュが無いことだけを見る（`direction.url_problem`）。**ページが在るか、書いてある内容が outline の主張を支えるかは確かめない**（限界）。そのため URL は 1 項目ごとに `IA_DIRECTION_EXTERNAL_PROOF` で警告し、報告の `ia-directions.targets.external_urls` に数を出す（「外部の根拠 N 件、この検査では未確認」）。証拠が URL だけの outline も許し、警告は消えない。内容は審査員かオーナーが読む。「提案：…」と違い、URL は出荷を止めず、`release` の承認の対象も妨げない。`target`・`message.value`・`compares` に URL は書けない（`IA_DIRECTION_REF_INVALID`）。
-- **見ないこと**：ページが outline どおりか（own-deliverable-route の `outline_check.mjs`）、ブランド（`brand`）が repo にあるか、`target` と `message.value` の経路の承認（台本が指す経路は台本の検査で）、文の良し悪し、提供価値が target のセグメントのものか。outline の中身は仕上がりの承認のハッシュに入らない。
-- **報告**：`check` の `executed` に `ia-directions`（`directions`＝読んだファイルの数、`proposals`、`external_urls`＝受け入れた `https://` の証拠の数）。0 件のときは `skipped` に `ia-directions`（`targets.directions` が 0、理由に「検査した outline は 0 件」）。0 件は失格にしない。`blueprint` は見ない（`skipped`）。
+- **`brand` の規則（ここが唯一の書き場所）**：`default` は「この repo の唯一のブランド（`ux/design/`）」を指す名前で、核の id が何でも通る。`default` 以外は、核（`ux/design/brand-core.yaml`。置き場所は own-design-author の `layer-paths.json` の `brand_core`）の `brand` と同じ id でなければならない。1 repo に核は 1 枚なので、別のブランドを名指す outline は、その repo では失格になる（ブランドが複数ある repo は、ブランドごとに repo かブランチを分ける）。核が無ければ、`default` を含めて全部の outline が `IA_DIRECTION_BRAND_UNRESOLVED` の警告になり、報告の `ia-directions.targets.brand_unverified` に数える。この警告は design-author check へは渡さない（design-author check が「brand core not defined」を自分の言葉で 1 回出す）。id だけを読む（`brand_core.read_id`。読み方は 1 つ）。核の中身（色・書体・承認）はこの skill が見ない。
+- **見ないこと**：ページが outline どおりか（own-deliverable-route の `outline_check.mjs`）、核が指す色や書体をページが使っているか、`target` と `message.value` の経路の承認（台本が指す経路は台本の検査で）、文の良し悪し、提供価値が target のセグメントのものか。outline の中身は仕上がりの承認のハッシュに入らない。
+- **報告**：`check` の `executed` に `ia-directions`（`directions`＝読んだファイルの数、`proposals`、`external_urls`＝受け入れた `https://` の証拠の数、`brand_unverified`＝`brand` を核と照合できなかった outline の数）。0 件のときは `skipped` に `ia-directions`（`targets.directions` が 0、理由に「検査した outline は 0 件」）。0 件は失格にしない。`blueprint` は見ない（`skipped`）。
 - **台本の検査は変えない**：台本・チャネルが 0 件なら今までどおり失格（outline だけの repo も同じ）。
 
 ## 台本（script 版 1。SPEC 要件 6〜9・13、SPEC-deliverable-production-layers 要件 16〜20）
@@ -138,7 +142,7 @@ v5 の木（旧い名前 `info_arch.yaml` の版 3（今の置き場所は `ux/p
 
 | 区分 | 中身 | check・blueprint・positioning check では |
 | --- | --- | --- |
-| `executed` | 走らせた検査 `{id, targets}` | `ia-positioning`（提供価値の件数）・`ia-outlines`（channels・outlines（台本の数）・blocks）・`ia-directions`（directions（outline のファイル数）・proposals・external_urls）・`ia-blueprint`（screens・items）。対象があるものだけ |
+| `executed` | 走らせた検査 `{id, targets}` | `ia-positioning`（提供価値の件数）・`ia-outlines`（channels・outlines（台本の数）・blocks）・`ia-directions`（directions（outline のファイル数）・proposals・external_urls・brand_unverified）・`ia-blueprint`（screens・items）。対象があるものだけ |
 | `skipped` | このコマンドが走らせない検査 `{id, reason}`。別のコマンドが持つので走らせない | `ia-dom`（`dom`／`ship`）・`ia-semantic-judgments`（`judge`／`evaluate`）。台本の木で blueprint が無ければ `ia-blueprint`、プロダクト UI で台本が無ければ `ia-outlines`、outline（`directions/`）が 0 件なら `ia-directions`（検査した outline は 0 件と理由に書く）、blueprint と positioning check は台本側 |
 | `missing` | 要るのに無い入力 `{id, reason, code}`。失格の code から作る（`IA_MISSING`→`ia-positioning`、`IA_NO_VALUES`→`ia-values`、`IA_NO_CHANNELS`→`ia-channels`、`IA_NO_OUTLINES`→`ia-outlines`、`IA_BLUEPRINT_NO_SCREENS`→`ia-blueprint-screens`、`IA_BLUEPRINT_PRODUCT_MISSING`→`ia-blueprint-product`） | 対象 0 件を合格にしない。失格と同じ事実を、入力の名前で言い直す |
 | `uncovered` | あるのに見ていない対象（台帳に無い判定・HTML 以外の成果物など） | 決定論の検査は見ないものを持たないので常に `[]`（`ia_module` はこれを要求する） |

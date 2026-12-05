@@ -13,6 +13,7 @@ Python 3.10以上と、既存環境に導入済みの PyYAML / jsonschema（refe
 - `design.yaml`: JSON互換YAML。`schema_version: 1`、`skill_version: 1.0.0`、`catalog_version`、`preset`、`media`、`items`。`items` は不変idをキーにした差分だけ。`spec`は方針を持つrepo相対のdocs/specs Markdownパス、または重複しない非空のパス配列。相互参照はown-doc-updateのvalidatorが検査する。
 - `design.yaml`の任意の`maintenance`は期限点検の設定。`within_days`と`review_due_dates`のみを持ち、詳細はmaintenance.md。維持検査の成功stampは`.resolved/`に置き、実台帳は変更しない。
 - `design.yaml`の任意の`channels`は出荷チャネルの宣言。`ship: true`に正式のship_command・成果物・検査用serverを必須とする。ファイル契約と起動方法はship-gates.md。
+- `brand-core.yaml`: 任意。ブランドの核の 1 枚（性格を表す語・色の役・書体・絵の調子・ロゴ。色と書体は token の id）。形は `references/brand-core.schema.json`、検査・承認・採用は `references/brand-core.md`。無い repo は失格にならず、警告と `counts.brand_core` が出る。置き場所は layer-paths の `brand_core`、未承認の案の置き場所は `brand_core_proposal`。
 - `tokens/*.tokens.json`: 値を持つ正典。名前はlower-case kebab-case、参照パスはdot区切り、aliasは `{group.name}`。`$type` はグループから継承できる。CSS名は `--group-name`、衝突は失格。同じパスの多重定義も失格。
 - `DESIGN.md`: 散文とトークン参照。doc証拠は `doc:DESIGN.md#dads-000001` のような実見出しを指す。空の節・コードブロック内の偽見出しは証拠にならない。
 - `profiles/web.json`: `media: web` と `minimums`。skillの `minimums.json` より厳しい数値だけ上書き可。media不明・下限の緩和・未知キーは失格。任意の `comp`（例 `{"width": 1440}`）はカンプの段の設定の上書きで、既定は skill の `references/comp-sizes.json`（web は幅 `width` 1280、文字で描く文案の最大字数 `text_max_chars` 30、ページを分ける枚数 `parts` 1）。正の整数だけ、既定に無いキーは失格（DS_COMP_SIZE_INVALID）。L0 はマニフェストの `comp` に解決し、承認のハッシュには入れない（ブランドの値ではないため、変えても承認は外れない）。
@@ -74,7 +75,7 @@ group `$extends`、カスタムdash配列のstrokeStyle、srgb以外のCSS変換
 - n-a itemはstate/reasonを束縛する。mustのn-aは承認行が必須。
 
 行はkey / value_hash / approver / ISO dateを持つ。
-keyはds:web:item:<id>、ds:web:token:<path>、ds:web:page:<画面のパス>（対象外の承認）、ds:web:override:<行の id>（割り付けの例外の 1 行。`allocation-rules.md`）、ds:web:pattern:<名前>（repo が足した組み方の型）。IAのキーは固定の信頼されたIA resolverが現在hashを返した場合だけ登録対象に含める。実装がないIA入力は失格。
+keyはds:web:item:<id>、ds:web:token:<path>、ds:web:page:<画面のパス>（対象外の承認）、ds:web:override:<行の id>（割り付けの例外の 1 行。`allocation-rules.md`）、ds:web:pattern:<名前>（repo が足した組み方の型）。ds:web:brand-core:<ブランドの id>（ブランドの核。ハッシュは記録・指す token の解決後の値・ロゴのバイトを束縛し、ほかの承認のハッシュには入らない）。IAのキーは固定の信頼されたIA resolverが現在hashを返した場合だけ登録対象に含める。実装がないIA入力は失格。
 旧token_path/item_id行や署名行を自動移行しない。現在のJCS hashを確認して新しい記録を作る。
 署名・鍵・allowed_signersは要求しない。承認者の真正性は技術的に証明せず、人間の明示承認を運用上の根拠とする。
 承認の判断はオーナー、記録はAI。AIはオーナー自身の承認の言葉（引用と日付）がある時だけ `approve --request --owner-words --approved-on` で記録する。自分の判断では記録しない。詳細はapproval-upgrade.md。
@@ -91,6 +92,8 @@ item証拠hashに規則と実測を含める。他の宣言規則を自己申告
 - 0: 自己整合に問題なし。
 - 1: 提案値、未カバー規則、skill版の不一致などの警告。生成は可能だが警告を報告する。
 - 2: 欠落・未知版/id・空のmust・証拠不在・台帳不一致・下限緩和・対象0件など。生成しない。
+
+警告 `brand core not defined`（ブランドの核が無い repo）は出力の `warnings` に出るが、終了コードを 1 にしない（助言。ほかに警告が無ければ 0 のまま。`design_author.ADVISORY_WARNINGS`）。核が**ある**時の未承認・変更は通常の警告（1）。
 
 `--ship` は提案状態のmustと未カバーmustも2にする。未カバーに対応済みという自己申告を書いて合格にする経路はない。L1/L2の実行方法と制約は `web-validation.md`、hook/miseは `ship-gates.md`。散文が意味的に適切かはL0の決定論では判定しない。
 

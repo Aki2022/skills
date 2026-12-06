@@ -32,6 +32,7 @@ import { loadManifest, collectDesign, collectItemChecks } from "../../own-design
 import { contrastKit, kitSource } from "../../own-design-author/scripts/contrast_kit.mjs";
 import { loadRegistry, profileOf } from "../../own-design-author/scripts/measurement_profiles.mjs";
 import {loadPlaywright as locateRuntime, pinnedVersion, locateCompanion} from "../../own-design-author/scripts/playwright_runtime.mjs";
+import {FOLDER_ORIGIN, openFolder, folderFile} from "../../own-design-author/scripts/folder_origin.mjs";
 
 // Playwright comes from the project, else the per-machine runtime of the version pinned in --environment.
 function loadPlaywright() {
@@ -40,15 +41,31 @@ function loadPlaywright() {
 }
 
 const args = process.argv.slice(2);
-const url = args.find((a) => !a.startsWith("--"));
+// Every option takes a value, so the page is the first argument that is neither an option nor an option's value.
+const positional = (() => { for (let i = 0; i < args.length; i++) { if (args[i].startsWith("--")) { i++; continue; } return args[i]; } return undefined; })();
+let url = positional;
 if (!url) {
   console.error(`使い方: node measure_render.mjs <url> --profile <id> --manifest ${layerRel('resolved', 'web.json')} [--viewports 375,1280]`);
+  console.error(`build folder のページ（サーバーを立てない）: node measure_render.mjs <ページの相対パス> --folder <build folder> --profile <id> --manifest … --environment ${layerRel('render_environment')} --viewports … --schemes …`);
   process.exit(2);
 }
 const flag = (name, fallback) => {
   const i = args.indexOf(`--${name}`);
   return i === -1 ? fallback : args[i + 1];
 };
+// --folder <dir>: the page (a path inside the folder) is measured from the folder on a synthetic origin; no server, no file: URL.
+// Fonts there are accepted by the content hash the fixed environment pins, so it needs --environment (folder_origin.mjs).
+const folderFlag = flag('folder', null);
+let folderRoot = null;
+if (folderFlag !== null) {
+  if (!flag('environment', null)) { console.error('--folder は --environment と一緒に使う（固定環境でだけ、フォントを中身の hash で照らして測る）'); process.exit(2); }
+  try { folderRoot = openFolder(folderFlag); } catch { console.error('--folder の dir が無い'); process.exit(2); }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(url) || !folderFile(folderRoot, '/' + url.replace(/^\/+/, ''))) {
+    console.error('--folder を使うときのページは、その dir の中のファイルの相対パス（例: index.html）。URL・dir の外・無いファイルは測らない');
+    process.exit(2);
+  }
+  url = FOLDER_ORIGIN + '/' + url.replace(/^\/+/, '');
+}
 const registry = loadRegistry();
 const profile = flag('profile', null);
 let profileDef;
@@ -452,12 +469,29 @@ function collect(T) {
   const bodyFontSize =
     [...freq.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
 
-  // 行長（全角基準の概算 ch）
+  // 行長：80 文字を超える段落が実際に描かれた 1 行の長さ（いちばん広い行の幅 ÷ font-size。全角 1 字が 1）。
+  // 箱の幅ではない：広い箱に収まる 1 行の文や、改行で区切った短い行は、長い行ではない。
   const measures = [...document.querySelectorAll("p,li,dd")]
     .filter((el) => vis(el) && el.textContent.trim().length > 80)
     .map((el) => {
-      const s = getComputedStyle(el);
-      return el.getBoundingClientRect().width / px(s.fontSize);
+      const fs = px(getComputedStyle(el).fontSize);
+      const lines = new Map();
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (!node.textContent.trim()) continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        for (const r of range.getClientRects()) {
+          if (r.width <= 0 || r.height <= 0) continue;
+          // 同じ行の断片（インラインの境目で分かれた矩形）は、上端が近いものとして 1 行に束ねる
+          const key = Math.round(r.top / Math.max(1, r.height / 2));
+          const line = lines.get(key) || { left: Infinity, right: -Infinity };
+          line.left = Math.min(line.left, r.left); line.right = Math.max(line.right, r.right);
+          lines.set(key, line);
+        }
+      }
+      const widest = Math.max(0, ...[...lines.values()].map((l) => l.right - l.left));
+      return widest / fs;
     });
 
   // 詰まりすぎ（どの組み方にも当てる床）。文字を載せる最も内側の箱が、全角で T.crowdedMinChars 字に満たない幅のまま
@@ -755,7 +789,7 @@ for (const scheme of schemes) {
       deviceScaleFactor:fixed.config.device_scale_factor,reducedMotion:fixed.config.reduced_motion,
       locale:fixed.config.locale,timezoneId:fixed.config.timezone,serviceWorkers:'block',
     }:{viewport:{width,height:width<500?812:900},colorScheme:scheme,deviceScaleFactor:1});
-    const requests=fixed?await configureFonts(context,fixed,url):null;
+    const requests=fixed?await configureFonts(context,fixed,url,folderRoot):null;
     const page = await context.newPage();
     if(fixed){await trackFonts(page,context,requests);await page.clock.setFixedTime(new Date(fixed.config.clock));}
     const consoleErrors = [];
@@ -820,7 +854,10 @@ for (const scheme of schemes) {
         for (const v of result.incomplete) {
           const kept = v.id === 'color-contrast' ? v.nodes.filter(node => !svgText(node)) : v.nodes;
           svgTextDelegated += v.nodes.length - kept.length;
-          if (kept.length) incomplete.push({id:v.id, count:kept.length});
+          // どの要素を・なぜ決められなかったかを残す（違反ではない。確かめられないものを合格にしないための失格）
+          if (kept.length) incomplete.push({id:v.id, count:kept.length,
+            targets:kept.slice(0, 3).map(node => String(node.target).slice(0, 80)),
+            why:[...new Set(kept.flatMap(node => (node.any || []).map(c => (c.data && c.data.messageKey) || c.id)))].slice(0, 3)});
         }
         return {violations:result.violations.map(v => ({id:v.id, count:v.nodes.length})),
           incomplete, svgTextDelegated, unavailable:false};
@@ -828,7 +865,7 @@ for (const scheme of schemes) {
       // 自前で測った SVG の文字が axe から預かった数に届かなければ、預かった分は未検証のまま残す。
       if (data.axe.svgTextDelegated > data.svgTextMeasured) {
         data.axe.incomplete.push({id:'color-contrast', count:data.axe.svgTextDelegated - data.svgTextMeasured,
-          note:'svg text not measured by the pixel check'});
+          targets:[], why:['svg-text-not-measured'], note:'svg text not measured by the pixel check'});
       }
       // Item-enforced axe rules: measured here, judged per adopted item by design-check, never an L2 failure.
       const axeItems = {'axe:button-name':['button-name'], 'axe:list':['list','listitem'],
@@ -973,7 +1010,8 @@ for (const r of report.runs) {
   }
   if (r.axe.unavailable) fail('axe-unavailable', {at, note:'axe-core not available; unverified'});
   if (r.axe.violations.length) fail('axe-contrast', {at, violations:r.axe.violations});
-  if (r.axe.incomplete.length) fail('axe-incomplete', {at, note:'unverified contrast', incomplete:r.axe.incomplete});
+  // 違反ではない：axe が判定を決められなかった要素。確かめられていないので失格にする（合格にはしない）。axe-contrast（違反）と区別する。
+  if (r.axe.incomplete.length) fail('axe-incomplete', {at, kind:'unverified', note:'axe could not decide these elements (not a violation); unverified contrast is not a pass', incomplete:r.axe.incomplete});
   if (r.kinds.fontSize > T.fontSizeKinds)
     fail("type-scale", { at, got: r.kinds.fontSize, max: T.fontSizeKinds });
   if (r.kinds.lineHeight > T.lineHeightKinds)
@@ -1107,11 +1145,14 @@ if (!report.failures.length) {
   console.log(
     `  失格 ${report.failures.length} 件 / ${Object.keys(byId).length} 種\n`,
   );
+  const labels = {'axe-incomplete': '← 違反ではない：axe が判定を決められなかった要素。未確認は合格にしない（違反は axe-contrast）'};
   for (const [id, list] of Object.entries(byId)) {
-    console.log(`  ✗ ${id} (${list.length})`);
+    console.log(`  ✗ ${id} (${list.length})${labels[id] ? ' ' + labels[id] : ''}`);
     const s = JSON.stringify(list[0]);
     console.log(`    ${s.slice(0, 230)}${s.length > 230 ? "…" : ""}`);
   }
+  if (byId['font-fallback'] && /^file:/i.test(url))
+    console.log("  注: file: の URL は固定環境のフォントを照合できない。build folder は --folder <dir> <ページの相対パス> で測る（サーバーは要らない）");
   console.log("");
 }
 if (report.warnings.length) {

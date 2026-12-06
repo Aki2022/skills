@@ -4,6 +4,8 @@ import {resolve, relative, sep} from 'node:path';
 import {createHash} from 'node:crypto';
 import os from 'node:os';
 import {layerPath} from './layer_paths.mjs';
+import {FOLDER_ORIGIN,FONT_EXTENSIONS,contentTypeOf,folderFile,pinnedDigest} from './folder_origin.mjs';
+import {extname} from 'node:path';
 
 export const sha = data => createHash('sha256').update(data).digest('hex');
 const canonical = value => Array.isArray(value) ? value.map(canonical) :
@@ -179,10 +181,23 @@ async function fetchPinned(route,pinned) {
   return null;
 }
 
-export async function configureFonts(context,environment,url) {
-  const origin=new URL(url).origin;const rejected=[];const used=new Set();
+export async function configureFonts(context,environment,url,folder=null) {
+  // With a folder, the synthetic origin is the page's origin and every request to it is answered from the folder; a font
+  // there is accepted by the SHA-256 of its bytes (folder_origin.mjs), never by its URL.
+  const origin=folder?FOLDER_ORIGIN:new URL(url).origin;const rejected=[];const used=new Set();const pinnedPaths=folder?new Map():null;
   await context.route('**/*',async route=>{
     const request=route.request();const target=new URL(request.url());
+    if(folder&&target.origin===origin){
+      const file=folderFile(folder,target.pathname);
+      if(!file){await route.fulfill({status:404,body:'not found',contentType:'text/plain'});return;}
+      const body=readFileSync(file);
+      if(request.resourceType()==='font'||FONT_EXTENSIONS.has(extname(file).toLowerCase())){
+        const digest=pinnedDigest(environment,body);
+        if(!digest){rejected.push({reason:'self-hosted font is not a pinned file'});await route.abort();return;}
+        used.add(target.pathname);pinnedPaths.set(target.pathname,{sha256:digest});
+      }
+      await route.fulfill({status:200,body,contentType:contentTypeOf(file)});return;
+    }
     const font=environment.fonts.find(f=>target.origin===origin&&target.pathname===f.url_path);
     const remote=environment.remote;
     if(font) {used.add(font.url_path);await route.fulfill({status:200,body:font.bytes,contentType:'font/'+(font.path.endsWith('woff2')?'woff2':'woff')});}
@@ -197,7 +212,7 @@ export async function configureFonts(context,environment,url) {
     else if(request.resourceType()==='font'){rejected.push({reason:'unlisted font request'});await route.abort();}
     else await route.continue();
   });
-  return {rejected,used,origin,loaded_fonts:[]};
+  return {rejected,used,origin,loaded_fonts:[],pinnedPaths};
 }
 
 export async function trackFonts(page,context,requests) {
@@ -281,6 +296,8 @@ export async function renderEvidence(page,context,environment,requests) {
       const registered=urls.map(u=>{try{
         const url=new URL(u,requests.origin);
         const pinned=environment.remote&&environment.remote.files[url.href];
+        // A folder's fonts are bound by the digest recorded when the file was served; a URL path names nothing there.
+        if(requests.pinnedPaths)return url.origin===requests.origin&&requests.pinnedPaths.get(url.pathname)||null;
         return environment.fonts.find(f=>url.origin===requests.origin&&url.pathname===f.url_path)||(pinned?{sha256:pinned}:null);
       }catch{return null;}});
       if(urls.length&&!/local\(/i.test(font.src)&&registered.every(Boolean)){

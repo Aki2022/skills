@@ -57,11 +57,11 @@
     },
     "proof_scope": {
       "type": ["array", "null"],
-      "description": "証拠（message.proofs）ごとの元の母集団と条件（own-deliverable-route の types/<型>.md の proof_scope=）。{ref, who, n, when, how}。そろっているかは outline_check が見る。ここでは形だけ見る",
+      "description": "証拠（message.proofs）ごとの元の母集団と条件（own-deliverable-route の types/<型>.md の proof_scope= と proof_scope_decision=）。kind は measurement（既定。{ref, who, n, when, how}）か decision（決めた・定義したこと。{ref, kind: decision, who, when, where}）。そろっているかは outline_check が見る。ここでは形だけ見る",
       "items": {
         "type": "object",
         "required": ["ref"],
-        "properties": {"ref": {"$ref": "#/$defs/text"}},
+        "properties": {"ref": {"$ref": "#/$defs/text"}, "kind": {"enum": ["measurement", "decision"]}},
         "additionalProperties": {"$ref": "#/$defs/text"}
       }
     },

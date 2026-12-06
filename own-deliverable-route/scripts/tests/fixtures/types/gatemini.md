@@ -9,6 +9,7 @@ title: 型：gatemini（検査用の小さな型。決める事実・data 節の
 <!-- outline_check: draft_open_total=3 -->
 <!-- outline_check: ask_first=third-party-data -->
 <!-- outline_check: proof_scope=who,n,when,how -->
+<!-- outline_check: proof_scope_decision=who,when,where -->
 
 ## 節
 

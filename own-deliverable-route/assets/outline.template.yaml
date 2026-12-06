@@ -21,7 +21,7 @@ sections:
   # - add: {id: x-scene, after: how, role: 使う場面が浮かぶ}   # 理由：…
 facts:
   # 型が決める事実（references/types/lp.md の「決める事実」。型が facts= を持つときだけ）を 1 行ずつ。
-  # 値は、根拠の場所（positioning の id・repo のパス・https の URL）／「提案：オーナーへの質問」／「対象外：理由」のどれか。文案は書かない。
+  # 値は、根拠の場所（positioning の id・repo のパス〔repo: を付けてよい。実在しなければ落ちる〕・https の URL）／「提案：オーナーへの質問」／「対象外：理由」のどれか。文案は書かない。
   # cost-after-trial: docs/…
   # duration: 提案：…
   # stop: 対象外：…
@@ -30,6 +30,7 @@ facts:
 proof_scope:
   # 型が proof_scope= を持つとき：証拠ごとに、元の母集団と条件。ページの文はこれより広く言わない。URL の ref は引用符で囲む。
   # - {ref: <message.proofs の 1 つ>, who: <誰を対象にしたか>, n: <件数・人数>, when: <いつ>, how: <どう測ったか>}
+  # 決定・定義（辞書の項・決定記録）は調べたことではない：- {ref: <…>, kind: decision, who: <誰が決めたか>, when: <いつ>, where: <どこに記録したか>}
 variant:
   base: <もとの outline の id。もとの版なら空>
   changes: []   # 例：[message.value, sections.order, action.label]

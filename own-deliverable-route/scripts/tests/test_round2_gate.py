@@ -15,7 +15,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_outline_check import (CHECK, FIXTURE_TYPES, MINI, REAL_TYPES, SCRIPTS, failed, lib_eval, make_design, mod_eval, node,  # noqa: F401
-                                outline_yaml, page_html, pw_dir, run_check, work, CORE)
+                                outline_yaml, pw_dir, run_check, work, CORE)
+from test_outline_check import page_html as _page_html
+
+
+def page_html(*args, **kwargs):
+    """The gate type asks for proof scopes, so a page's `data-proof` marks must name the outline's proof (`proof-refs`): prf-1."""
+    kwargs.setdefault('proof', 'data-proof="prf-1"')
+    return _page_html(*args, **kwargs)
 
 GATE = 'gatemini'
 REQUIRED = ['pre-build', 'static-audit', 'render-measure']

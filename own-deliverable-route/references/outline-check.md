@@ -52,12 +52,13 @@ repo では `ux/infoarch/directions/<成果物の id>.yaml` に置く（手順�
 | `proof-nonempty` | `data-proof` の値がすべて空でない |
 | `colour-by-name` | 色の書き直しが、custom property の定義の外に無い（下） |
 | `core-order` | `--repo` があるとき。使った核が、`ux/design/brand-core.yaml`（記録）→ `ux/design/proposals/brand-core.yaml`（提案）→ 作業フォルダの案、の順で決まっている。repo に核があるのに、作業フォルダに内容の違う `brand-core.yaml` か、提案値の token（記録があるとき）がある＝別の核・新しい色を起こしている、と落ちる |
-| `colour-source` | `--repo` があるとき。ページが custom property に定義した色（16 進・`rgb()` など）が、すべて token（`.resolved/web.json`・`tokens/*.tokens.json`）か、決まった核の提案値の token の色にある。無い色（透明度つきを含む）があれば落ちる |
+| `colour-source` | `--repo` があるとき。ページが custom property に定義した色（16 進・`rgb()` など）が、すべて token（`.resolved/web.json`・`tokens/*.tokens.json`）か、決まった核の提案値の token の色にある。無い色（透明度つきを含む）があれば落ちる。**提案の色は 2 か所のどちらからでも取れる**：repo の token（提案の色が既にそこにあれば、`proposals/brand-core.tokens.json` は無い）と、提案の token のファイル。どちらから取ったかは台帳の `brand_core.colour_places`（`repo_tokens`・`core_tokens_file`・`unresolved` の色の数）と `proposal_tokens_file` に残る |
 | `number-repeat` | 同じ数＋単位（「72 問」「30 日」「3,000 円」。2 桁以上・小数・% のもの）が **3 節以上**に出ていると落ちる（2 節までは通る。`page_checks.mjs` の `FAIL_AT_SECTIONS` ＝ 3。「この数の節に達したら落とす」の値） |
 | `faq-duplicate` | `faq` の節がある型で、`faq` の文（15 字以上）の 3 割 4 分以上かつ 2 つ以上が、別の 1 節の文と 3 文字組の 7 割以上で重なる（ほぼ同じ文）。問いの順や中身の良し悪しは見ない（型の「実務の問いを先に」で、審査員が見る） |
 | `line-break` | 見出し（`h1`〜`h3`）の実際の折り返しが、同じ幅で `word-break: auto-phrase` を当てた折り返しと違う（＝句の途中で折れている）。または、ラベルや表の見出しなど、短い文字が 1 文字ずつ折れている（行の 6 割以上が 1 文字）。1280px と 375px で見る。ブラウザが `auto-phrase` を持たなければ見出しは検査せず警告 |
-| `decision-facts` | 型が `facts=` で決める事実（`lp` は費用・期間・やめ方・データ・他人の個人情報・運営者・行き先・限界・フォント）が、outline の `facts:` に全部ある。各値は根拠の場所・「提案：質問」・「対象外：理由」のどれかで、空やテンプレートのままは落ちる。「提案：」は落とさず数える（控えの `facts`・`blockers.open_facts`）。型が `facts=` を持たなければ検査しない。型の `omit_needs=` がある節（lp の `data`）を省いたとき、その事実（`data`・`third-party-data`）が**どちらも「対象外：理由」**でなければ落ちる（他人の個人情報を扱うのに節が無いページを通さない）。`ask_first=` の事実は、聞く事実の並び（`facts.open_ids`）の先頭に置く |
-| `proof-scope` | 型が `proof_scope=` を持つとき（lp は `who`・`n`・`when`・`how`）、`message.proofs` の各証拠に、outline の `proof_scope`（`- {ref: …, who: …, n: …, when: …, how: …}`）が全項目そろっている。欠けていれば落ちる。ページの文が元の範囲より広いかは機械では見えない（審査員が見る） |
+| `decision-facts` | 型が `facts=` で決める事実（`lp` は費用・期間・やめ方・データ・他人の個人情報・運営者・行き先・限界・フォント）が、outline の `facts:` に全部ある。各値は根拠の場所・「提案：質問」・「対象外：理由」のどれかで、空やテンプレートのままは落ちる。**`--repo` があるとき、根拠の場所は実在しなければ落ちる**：positioning の id（`prf-0001`。実在は `infoarch-author check` が見る）・`repo:` を付けた repo のパス（付けない値もパスとして読む。散文は「パスとして実在しない」で落ちる。絶対パス・`..`・repo の外へ出る symlink も落ちる）・`https://` の URL（取りに行かない）。`--repo` が無ければ実在は見ない「提案：」は落とさず数える（控えの `facts`・`blockers.open_facts`）。型が `facts=` を持たなければ検査しない。型の `omit_needs=` がある節（lp の `data`）を省いたとき、その事実（`data`・`third-party-data`）が**どちらも「対象外：理由」**でなければ落ちる（他人の個人情報を扱うのに節が無いページを通さない）。`ask_first=` の事実は、聞く事実の並び（`facts.open_ids`）の先頭に置く |
+| `proof-scope` | 型が `proof_scope=` を持つとき、`message.proofs` の各証拠に、outline の `proof_scope` の項目がそろっている。**証拠は `kind` で 2 種類**：`measurement`（既定。調べたこと：`who`・`n`・`when`・`how`）と `decision`（決めた・定義したこと。辞書の項・決定記録：`who`＝決めた人・`when`・`where`＝記録した場所。型の `proof_scope_decision=`）。`- {ref: …, who: …, n: …, when: …, how: …}`／`- {ref: …, kind: decision, who: …, when: …, where: …}`。欠けていれば・知らない `kind` なら落ちる。ページの文が元の範囲より広いかは機械では見えない（審査員が見る） |
+| `proof-refs` | 型が `proof_scope=` を持つとき、ページの `data-proof` の値が、outline の持つ ref（`message.proofs` と、`facts` の根拠の値）のどれかである。無い ref を指す印は落ちる（`message.proofs` に足して `proof_scope` を書くか、印を直す） |
 | `fonts` | `--repo` があるとき。デザインの固定環境（`render-environment.json` の `fonts`・`remote_fonts.families`）が指す web フォントを、build folder に自前で置いている（`@font-face` の読めるファイルがある）。repo にファイルがあるのに置いていなければ落ち（写す元を出す）、repo にファイルが無いホスト指定のフォントは、outline の `facts.fonts` が「提案：…」のときだけ**逸脱として記録**して通る（ledger の `fonts.deviations`、聞く事実に数える）。「提案：」が無ければ落ちる（黙って別の書体にしない）。`file:` のフォントの読み込み失敗があれば落ちる（失敗した読み込みのある描画は無効） |
 | `required-runs` | `--repo` に `ux/design/` があるとき。必須の検査（下）が、`--receipts` の受け取り証ですべて走っている。走っていない・走れなかった・古いページを測ったものは「未測定」（exit 3）、赤は不合格 |
 
@@ -74,9 +75,19 @@ repo では `ux/infoarch/directions/<成果物の id>.yaml` に置く（手順�
 ```
 node scripts/required_runs.mjs record receipts.json pre-build -- python3 <own-web-build>/scripts/preflight.py --repo <repo>
 node scripts/required_runs.mjs record receipts.json static-audit --page index.html -- python3 <own-web-build>/scripts/audit_html.py index.html --manifest <repo>/ux/design/.resolved/web.json
-node scripts/required_runs.mjs record receipts.json render-measure --page index.html -- node <own-web-build>/scripts/measure_render.mjs <url> --profile lp --manifest <repo>/ux/design/.resolved/web.json
+node scripts/required_runs.mjs record receipts.json render-measure --page <build folder>/index.html -- \
+  node <own-web-build>/scripts/measure_render.mjs index.html --folder <build folder> --profile lp \
+  --manifest <repo>/ux/design/.resolved/web.json --environment <repo>/ux/design/render-environment.json \
+  --viewports 375,1280 --schemes dark,light
 node scripts/outline_check.mjs auto outline.yaml index.html --repo <repo> --receipts receipts.json --ledger ledger.json
 ```
+
+`render-measure` の読み方（上の行は、`<…>` を埋めるだけで動く）：
+
+- **ページは build folder の中の相対パス**（`index.html`）。`--folder <build folder>` で、測定が build folder を自分で配る（合成の origin `https://build.invalid`。サーバーは立てず、ポートも使わない。`judging.md` の「サーバーを立てない」と両立する）。**`file://` の URL は固定環境で測れない**（フォントを URL で照らすので、自前で置いたフォントが必ず `font-fallback` で赤になる）。`--folder` は `--environment` と一緒に使う。
+- **フォントは URL でなく中身の SHA-256 で照らす**：固定環境が固定したファイル（repo のフォント・固定した CDN のファイル）と同じ中身を build folder に自前で置いたページは緑。別の中身は、固定環境が名指す URL に置いても赤（`font-fallback`、`rejected_fonts` の理由は `self-hosted font is not a pinned file`）。`fonts` の検査と同じ基準。
+- **`--environment`・`--viewports`・`--schemes` は省かない**：固定環境の `viewports` と `schemes` が、渡した値と同じ順で同じでなければ exit 2（profile `lp` の既定は `375,1280` と `dark,light`。固定環境がそれ以外なら、その値を渡す）。
+- **Playwright の探し方**は `--environment` が固定した版で決まる（`OWN_PLAYWRIGHT_DIR` → project → 端末の共通置き場 `${OWN_PLAYWRIGHT_HOME:-~/.cache/own-playwright}/<版>`。`auto` と同じ順）。自動では入れない。見つからなければ、入れるコマンドを添えて exit 2。
 
 受け取り証が無い・起動できなかった（終了コード 2）・古い検査は**未測定**：控えの `machine_gate.unmeasured` に名前を書き、`verdict: unmeasured`・`judging: blocked`、exit 3。「走らせなかった」を黙って合格にしない。赤（終了コード 1）は `machine_gate.failed`、exit 1。`ux/design/` が無い repo は `not_required`、`--repo` が無ければ `unchecked`（警告）。
 
@@ -89,7 +100,7 @@ node scripts/outline_check.mjs auto outline.yaml index.html --repo <repo> --rece
 - `missing-target`：印の先の id がページに無い。
 - `promise-unwired`：行動の本文か隣の文（同じ親の 240 字まで。節の直下に並ぶときは前後の要素）が行き先を約束する言い方（「申し込みフォームが開きます」「購入の画面に進みます」。`page_checks.mjs` の `PROMISE_RE`）で、`href` が空・無い・`#`・`javascript:`。
 
-どれも落とさず、控えの `dead_actions`（`reason` つき）と `blockers.dead_action` に入れ、警告を出す（作業フォルダの間は送り先をつながない決まりと両立させるため）。つなぐか、約束の文を外し、リンクを実際の行き先にするまで、出荷の承認依頼を作らない。限界：外へ出るリンクが 1 本でもあれば（たとえば同じ節の規約へのリンク）、`empty-target` には数えない。
+どれも落とさず、控えの `dead_actions`（`reason` つき）と `blockers.dead_action` に入れ、警告を出す。**送り先の規則は 1 つ**（`persuade-rules.md` の 2）：根拠のある実の行き先はつなぎ、根拠の無い行き先は開いた事実（つながず、約束の文も書かない）。つなぐか、約束の文を外し、リンクを実際の行き先にするまで、出荷の承認依頼を作らない。限界：外へ出るリンクが 1 本でもあれば（たとえば同じ節の規約へのリンク）、`empty-target` には数えない。
 
 行動の隣の文が**約束する出来事**（「オンラインで 30 分ご説明します」「メールで確認します」「2 営業日以内にご連絡します」。`page_checks.mjs` の `EVENT_PROMISE_RE`）に、outline の `facts.action-destination` の根拠（根拠の場所の値）が無いと、控えの `ungrounded_promises` と `blockers.ungrounded_promise` に入れる（出荷の前に止まる）。根拠の場所を書いたときは、その場所に約束の中身があることを審査員と読み戻しで見る（機械は、根拠が書かれているかだけを見る）。
 
@@ -106,7 +117,7 @@ node scripts/outline_check.mjs auto outline.yaml index.html --repo <repo> --rece
 
 ## 控え（ledger）
 
-`id`・`type`・`brand`・`target`・`tone`・`variant`（`base` と `changes`）・`action`（outline の id と文言）・`message`（`id`・`value`・`proofs`・`compares`）・`expected_sections`・`sections`（`id` と `order`）・`actions`（`id`・`label`・`section`・見えるか）・`proofs`（`section`・本文の頭・`source`）・`proof_sources`・`facts`（決める事実の件数と、聞く id）・`brand_core`（`source`＝`record`・`proposal`・`derived`・`none`・`unchecked`、読んだ token）・`dead_actions`・`ungrounded_promises`・`repeated_facts`・`faq`・`proposals`・`samples`・`counts`・`blockers`・`checks`・`warnings`・`ok`、そして `build_status`（`final`／`draft`）・`draft_reasons`・`machine_gate`（`required`・`passed`・`failed`・`unmeasured`・`status`）・`fonts`（`required`・`self_hosted`・`deviations`）・`verdict`（`draft`・`unmeasured`・`pass`・`fail`）・`judging`（`allowed`・`diagnosis-only`・`blocked`）。
+`id`・`type`・`brand`・`target`・`tone`・`variant`（`base` と `changes`）・`action`（outline の id と文言）・`message`（`id`・`value`・`proofs`・`compares`）・`expected_sections`・`sections`（`id` と `order`）・`actions`（`id`・`label`・`section`・見えるか）・`proofs`（`section`・本文の頭・`source`）・`proof_sources`・`facts`（決める事実の件数と、聞く id）・`brand_core`（`source`＝`record`・`proposal`・`derived`・`none`・`unchecked`、読んだ token）・`dead_actions`・`ungrounded_promises`・`repeated_facts`・`faq`・`proposals`・`samples`・`counts`・`blockers`・`checks`・`warnings`・`ok`、そして `build_status`（`final`／`draft`。**final は「決まっていない事実が線を超えない」だけで、出荷できる意味ではない**）・`ship`（出荷の状態。`state`＝`ready`／`blocked`、`line`＝`ship: blocked (unapproved core 1, proposals 2, samples 1, open facts 1)` の 1 行、`items`。出荷の前に止まるもの（下の `blockers`）と、`verdict` が `pass` でないことを数える。標準エラーの最後の行も同じ）・`draft_reasons`・`machine_gate`（`required`・`passed`・`failed`・`unmeasured`・`status`）・`fonts`（`required`・`self_hosted`・`deviations`）・`verdict`（`draft`・`unmeasured`・`pass`・`fail`）・`judging`（`allowed`・`diagnosis-only`・`blocked`）。
 
 出荷の前に止まるものは `blockers`：`sample`・`proposal`（`data-sample`・`data-proposal` の数）、`core`（核が提案か作業フォルダの案＝未承認なら 1。記録の承認は `design-author check` が見る）、`dead_action`（つながっていない行動）、`ungrounded_promise`（根拠の無い約束）、`open_facts`（オーナーに聞く事実）。これは検査の合否には入らない。1 つでも残っていれば、出荷の承認依頼を作らない。
 

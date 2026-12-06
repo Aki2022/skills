@@ -463,7 +463,8 @@ repo トークンは `trade` / `yorisoi` / `bizops` / `iscore` / `marketing`。
 改名の1スライスに含めるもの:
 
 1. ディレクトリ名（`git mv`）と frontmatter の `name:`
-2. **他の skill からの参照**（frontmatter・body の両方。grep で旧名 0 件を確認）
+2. **他の skill からの参照**（frontmatter・body の両方）。書換は手で置換せず
+   `scripts/rename_skill_refs.py OLD NEW PATH...` で行う（下の「参照の書換」）。grep で旧名 0 件を確認
 3. symlink の張り直し（`~/.claude/skills` は正典を丸ごと指すが、Codex は skill ごと・3席ぶん）
 4. docs・AGENTS.md・hooks・スラッシュコマンドからの参照
 5. `naming-exceptions.txt` から該当行を削除
@@ -471,6 +472,28 @@ repo トークンは `trade` / `yorisoi` / `bizops` / `iscore` / `marketing`。
 
 `skill_lint.sh` の S9 が (1) と規則違反を機械で見る。**(2)〜(4) は lint では見えない**ので、
 grep で旧名が 0 件であることを別に確かめる。
+
+#### 参照の書換（`scripts/rename_skill_refs.py`）
+
+```
+python3 scripts/rename_skill_refs.py OLD NEW PATH [PATH ...]            # dry run（既定）
+python3 scripts/rename_skill_refs.py OLD NEW PATH [PATH ...] --apply    # 書き込み
+```
+
+PATH は git リポジトリ内のファイルかディレクトリ。複数リポジトリを渡してよい。
+旧名が**語として**現れるファイル（`OLD-extra` `OLD_VAR` のように `[A-Za-z0-9_-]` が
+続くものは対象外）だけを書き換える。
+
+**書く前に止まる。** 対象ファイルごとに、そのリポジトリの `git status --porcelain`
+（untracked 含む）を見て、1つでも未コミット変更・未追跡のファイルがあれば
+**何も書かず**、そのファイルを列挙して exit 1 にする（dry run でも同じ）。
+他セッションの作業ツリーに身に覚えのない差分を残さないための装置。
+止まったら、その作業をコミット／退避するか、そのファイルを対象から外して再実行する。
+**差分を戻して先へ進むのは誤り**（旧名はもう存在しないので壊れた参照になる）。
+
+範囲外（手でやる）: ディレクトリ移動（手順1）、symlink の張り直し（手順3）。
+また、skill 名と同じ綴りの**実行時パス**（例: 設定ディレクトリ名）は参照と区別できない。
+dry run の出力を読んでから `--apply` する。
 
 ### lint
 

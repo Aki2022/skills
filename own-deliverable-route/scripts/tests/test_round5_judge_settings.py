@@ -928,3 +928,64 @@ def test_no_local_path_or_user_name_in_the_new_files():
              *[f'assets/judge-prompts/{p.name}' for p in (SKILL / 'assets' / 'judge-prompts').glob('*.md')]]
     for f in files:
         assert not banned.search((SKILL / f).read_text(encoding='utf-8')), f
+
+
+# ================================================================ below-standard: two scorings at or under the line make a counted finding
+# 実物で見つけた見逃し：オーナーが出さないと言ったページで、審査員は低い点を付けたのに所見が 0 件だった。
+
+def low_run(tmp_path, first, second, name='low'):
+    run = Run(tmp_path / name)
+    for r in ('mk', 'mk', 'tg', 'tg', 'r1', 'r1'):
+        run.judge(r)
+    run.judge('ad', scores=first); run.judge('ad', scores=second)
+    return run.decide()
+
+
+def test_an_item_two_scorings_put_at_or_under_the_line_is_a_confirmed_finding(tmp_path):
+    line = POLICY['below_standard']['items']['A1']
+    rc, d, text = low_run(tmp_path, [line, 4, 4, 4, 4, 4], [line - 1, 4, 4, 4, 4, 4])
+    assert d['verdict'] == 'not-ready' and rc == 1
+    f = d['confirmed_findings'][0]
+    assert f['kind'] == 'below-standard' and f['item'] == 'A1' and f['role'] == 'ad' and f['basis'] == ['two-scorings']
+    assert sorted(f['scores']) == [line - 1, line] and len(f['reported_by']) == 2 and len(f['evidence']) == 2
+
+
+def test_one_low_scoring_alone_is_not_confirmed_and_a_score_above_the_line_never_counts(tmp_path):
+    line = POLICY['below_standard']['items']['A1']
+    rc, d, text = low_run(tmp_path, [line, 4, 4, 4, 4, 4], [line + 1, 4, 4, 4, 4, 4])
+    assert d['verdict'] == 'ready' and [f['item'] for f in d['unconfirmed_findings']] == ['A1']
+    rc, d, text = low_run(tmp_path, [line + 1] * 6, [line + 1] * 6, name='ok')
+    assert d['verdict'] == 'ready' and not d['confirmed_findings'] and not d['unconfirmed_findings']
+
+
+def test_a_void_scoring_does_not_count_toward_below_standard(tmp_path):
+    line = POLICY['below_standard']['items']['A1']
+    run = Run(tmp_path / 'run')
+    for r in ('mk', 'mk', 'tg', 'tg', 'r1', 'r1'):
+        run.judge(r)
+    run.judge('ad', scores=[line, 4, 4, 4, 4, 4]); run.judge('ad')
+    run.judge('ad', scores=[line, 4, 4, 4, 4, 4], echo={'nonce': 'WRONG000', 'detail': 'x'})
+    rc, d, text = run.decide()
+    assert d['verdict'] == 'ready' and len(d['unconfirmed_findings']) == 1
+
+
+def test_an_owner_rejected_reference_with_only_low_scores_calibrates(tmp_path):
+    line = POLICY['below_standard']['items']['A1']
+    rc, d, text = low_run(tmp_path, [line] * 6, [line] * 6)                                   # low on every item: only the gate item counts
+    assert [(f['kind'], f['item']) for f in d['confirmed_findings']] == [('below-standard', 'A1')] and not d['unconfirmed_findings']
+
+
+def test_every_gate_item_is_a_scored_item_and_its_line_is_inside_the_score_range():
+    items = {i for r in POLICY['roles'].values() for i in r.get('items', [])}
+    lo, hi = POLICY['score_range']
+    for item, line in POLICY['below_standard']['items'].items():
+        assert item in items and lo <= line < hi
+
+
+def test_the_rubric_a_judge_reads_does_not_say_which_items_are_counted(tmp_path):
+    c = Case(tmp_path / 'c')
+    out = tmp_path / 'brief'
+    assert brief(c, out)[0] == 0
+    for job in ('ad-1', 'mk-1', 'tg-1'):
+        text = ''.join(p.read_text(encoding='utf-8') for p in (out / job).glob('*.md'))
+        assert 'below-standard' not in text and '水準に届かない' not in text

@@ -61,9 +61,10 @@ calibration/<基準の id>/pack/ と judging/   基準ページごとの、上�
      - `upheld`：`confirmed_findings`（`basis: verified`）。`overclaim` は、返した `source_quote` が、その文の引き先（ページの該当のかたまりの印の全部と、候補の `source`）の全文に見つかること（`--repo` があれば上限なしで読む。無ければ確かめ役に渡した写し）。無い・確かめられない → 未解決（理由を書く）。
      - `refuted`：`rule` が要る。`support_source` と `support_quote` は両方か、どちらも無しか。両方あれば、`support_quote` が `support_source` の全文に見つかること。**見つからない・片方だけ・`rule` が無い棄却は受け取らず、未解決**（作った根拠で所見を消さない）。受け取れた棄却は `refuted_findings`（rule つき。数えない）。
      - `cannot-tell`・裁定が無い・知らない裁定・返事が割れた → `unresolved_findings`（人が確かめる所）。
-5. **参考値**（`roles.<役>.profile`）：項目ごとに有効な採点の**中央値**、`total` はその和、`min_item` は中央値の最小、`spread` は採点どうしの合計の幅。参考の線を割ると `below_advisory` に理由が出る。`reader.sections.<節>` は読みごとの `readings` と `split`（読みが割れたか）。
-6. **覚え書き**：返事の `advisories`（`proof-gap`・`unread-source`・`other`。`quote` か `source` か `note` を持つ）を、kind と引用（引用が無ければ source か note）で重複をまとめて `advisories` に並べる。数えない・判定に影響しない。確認コードが合わない返事の覚え書きは拾わない。
-7. **判定**：`not-ready`（確定した所見あり）→ `unverified`（候補が確かめ待ちか、未解決が 1 件でもある。`ready` と書かない。exit 1）→ `incomplete`（有効な採点が 2 回に満たない役がある）→ `ready`（確定 0・未解決 0）。`--pack` の `mode` が `diagnosis-only` なら `verdict: diagnosis-only`（`would_be` に上の判定）。較正が `failed` なら `verdict: void`。`--prev` を渡すと、`vs_previous`（解消・新規・残った所見の件数、役ごとの参考値の差、`stalled`）が付く。
+5. **水準に届かない項目**：採点のある役（`ad`・`mk`・`tg`）のpolicy の `below_standard.items` にある項目（A1 は 2 点、M8 は 1 点）ごとに、有効な採点のうち線以下を付けた回数を数える。ほかの項目は数えない。`need_scorings`（2 回）以上なら `confirmed_findings` に `kind: below-standard`（`role`・`item`・`scores`・`evidence`・`reported_by`・`basis: two-scorings`）、1 回なら `unconfirmed_findings`。無効（echo 違い・形の不備）の採点は数えない。
+6. **参考値**（`roles.<役>.profile`）：項目ごとに有効な採点の**中央値**、`total` はその和、`min_item` は中央値の最小、`spread` は採点どうしの合計の幅。参考の線を割ると `below_advisory` に理由が出る。`reader.sections.<節>` は読みごとの `readings` と `split`（読みが割れたか）。
+7. **覚え書き**：返事の `advisories`（`proof-gap`・`unread-source`・`other`。`quote` か `source` か `note` を持つ）を、kind と引用（引用が無ければ source か note）で重複をまとめて `advisories` に並べる。数えない・判定に影響しない。確認コードが合わない返事の覚え書きは拾わない。
+8. **判定**：`not-ready`（確定した所見あり）→ `unverified`（候補が確かめ待ちか、未解決が 1 件でもある。`ready` と書かない。exit 1）→ `incomplete`（有効な採点が 2 回に満たない役がある）→ `ready`（確定 0・未解決 0）。`--pack` の `mode` が `diagnosis-only` なら `verdict: diagnosis-only`（`would_be` に上の判定）。較正が `failed` なら `verdict: void`。`--prev` を渡すと、`vs_previous`（解消・新規・残った所見の件数、役ごとの参考値の差、`stalled`）が付く。
 
 結果の行（`label`）：`ready — calibrated (…)`／`not ready: 確定した所見 N 件 — uncalibrated: …`／`unverified: 確かめ待ち N 件`・`unverified: 未解決 N 件（人が確かめる所）`／`void: uncalibrated: …`／`diagnosis-only (…): would be …`。exit 0 は `ready` だけ。`ready — uncalibrated: no owner reference` も exit 0 だが、行にそう書く。
 

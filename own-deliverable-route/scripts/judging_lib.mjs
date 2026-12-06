@@ -438,8 +438,8 @@ export function scoringEchoes(dir, pack) {
   return loadScorings(dir, key, ident, {}, []).map((s) => ({ file: s.file, role: s.role, void: s.void ?? null }));
 }
 
-const label = (g) => g.quote ?? g.section ?? g.image;
-export const findingKey = (g) => `${g.kind}|${norm(g.quote ?? g.section ?? g.image)}`;
+const label = (g) => g.quote ?? g.section ?? g.image ?? g.item;
+export const findingKey = (g) => `${g.kind}|${norm(g.quote ?? g.section ?? g.image ?? g.item)}`;
 
 // ------------------------------------------------------------------ verification (確かめ役 vf)
 
@@ -630,6 +630,19 @@ export function evaluateRun({ dir, pack, repo = null, verify = null }) {
     lost: ctx.sections.filter((id) => sections[id].readings.includes('lost')),
     snags: ctx.sections.filter((id) => sections[id].readings.includes('snag') && !sections[id].readings.includes('lost')),
   };
+  // 水準に届かない項目：policy の below_standard.items にある項目（見逃しを塞ぐ項目と、その線）だけ。有効な採点のうち need_scorings 回以上が線以下の点を付けたら確定した所見。
+  // 審査員が書く所見ではなく、点から道具が作る（点 2 以下には evidence が要るので、場所は採点が持っている）。
+  const BS = POLICY.below_standard;
+  for (const [role, r] of Object.entries(roles)) for (const item of POLICY.roles[role].items) {
+    const line = BS.items[item];
+    if (line == null) continue;
+    const low = r.valid.map((s) => ({ file: s.file, x: s.doc.scores.find((x) => x.item === item) })).filter((v) => v.x.score <= line);
+    if (!low.length) continue;
+    const scores = low.map((v) => v.x.score);
+    const f = { kind: BS.kind, role, item, scores, evidence: low.map((v) => v.x.evidence ?? null), note: `${item}: ${low.length} 回の採点が ${scores.join('・')} 点（線は ${line} 点以下）`, reported_by: low.map((v) => v.file) };
+    if (low.length >= BS.need_scorings) confirmed.push({ ...f, basis: ['two-scorings'] });
+    else unconfirmed.push(f);
+  }
   const incomplete = [...Object.entries(roles), ['r1', reader]].filter(([, r]) => r.valid_scorings < POLICY.min_scorings_per_role).map(([role]) => role);
   for (const r of Object.values(roles)) delete r.valid;
   delete reader.valid;

@@ -194,7 +194,8 @@ def test_high_scores_do_not_make_a_page_with_a_confirmed_finding_ready(tmp_path)
 
 
 def test_low_scores_alone_do_not_decide_a_pass_or_a_fail(tmp_path):
-    run = Run(tmp_path / 'run').full({'ad': [1] * 6, 'mk': [2] * 9, 'tg': [2] * 6})         # the advisory profile is poor; no evidenced finding
+    # ordinary items only: the gate items (policy below_standard.items: A1, M8) are covered in test_round5
+    run = Run(tmp_path / 'run').full({'ad': [3] + [1] * 5, 'mk': [2] * 9, 'tg': [2] * 6})   # the advisory profile is poor; no evidenced finding
     rc, d, text = run.decide()
     assert d['verdict'] == 'ready' and rc == 0, text
     assert all(d['roles'][r]['profile']['below_advisory'] for r in ('ad', 'mk', 'tg'))

@@ -11,6 +11,7 @@
   "min_scorings_per_role": 2,
   "confirmation": { "verify_kinds": ["overclaim", "unclear-section", "dead-action", "fabricated-sample"], "unverified_kinds_need_scorings": 2 },
   "advisory_kinds": ["proof-gap", "unread-source", "other"],
+  "below_standard": { "kind": "below-standard", "items": { "A1": 2, "M8": 1 }, "need_scorings": 2 },
   "score_range": [0, 4],
   "explain_score": { "needs_missing_for_4": [3], "needs_evidence_at_or_below": 2, "needs_a_finding": [0] },
   "advisory": { "role_min_percent": 70, "role_avg_min_percent": 75, "item_min": 2 },

@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 
 // 必須の検査の名前と、終了コードの読み方。pass＝走って緑、fail＝走って赤。それ以外（2・起動できない・無い）は未測定。
 export const REQUIRED_RUNS = {
-  'pre-build': { pass: [0, 1], fail: [], what: 'own-web-build の preflight.py（L0。終了コード 1 は警告つきで続行）' },
+  'pre-build': { pass: [0], warn: [1], fail: [], what: 'own-web-build の preflight.py（L0。終了コード 1 は警告つきで続行）' },
   'static-audit': { pass: [0], fail: [1], what: 'own-web-build の audit_html.py' },
   'render-measure': { pass: [0], fail: [1], what: 'own-web-build の measure_render.mjs（LP は profile lp）' },
 };
@@ -29,18 +29,19 @@ export function readReceipts(path) {
 
 // required: 必須の名前の一覧。runs: { 名前: { exit_code, page_sha256? } }。pageSha: 今のページの sha256（古い受け取り証の判定に使う）。
 export function gateOf(required, runs, pageSha) {
-  const passed = [], failed = [], unmeasured = [], detail = {};
+  const passed = [], passedWithWarnings = [], failed = [], unmeasured = [], detail = {};
   for (const name of required) {
     const spec = REQUIRED_RUNS[name] ?? { pass: [0], fail: [1] };
     const r = runs?.[name];
     if (!r || typeof r.exit_code !== 'number') { unmeasured.push(name); detail[name] = '受け取り証が無い（走っていない）'; continue; }
     if (r.page_sha256 && pageSha && r.page_sha256 !== pageSha) { unmeasured.push(name); detail[name] = '古いページを測った受け取り証（ページを直したあとに走っていない）'; continue; }
     if (spec.pass.includes(r.exit_code)) { passed.push(name); detail[name] = `終了コード ${r.exit_code}`; }
+    else if ((spec.warn ?? []).includes(r.exit_code)) { passedWithWarnings.push(name); detail[name] = `終了コード ${r.exit_code}（警告つきで走った。続行してよい）`; }
     else if (spec.fail.includes(r.exit_code)) { failed.push(name); detail[name] = `終了コード ${r.exit_code}（走って赤）`; }
     else { unmeasured.push(name); detail[name] = `終了コード ${r.exit_code}（走れなかった）`; }
   }
   const status = failed.length ? 'failed' : unmeasured.length ? 'unmeasured' : 'passed';
-  return { required, passed, failed, unmeasured, status, detail };
+  return { required, passed, passed_with_warnings: passedWithWarnings, failed, unmeasured, status, detail };
 }
 
 function record(argv) {

@@ -19,6 +19,7 @@ const PLACEHOLDER = /^<.*>$/;
 // URL（https だけ。取りに行かない）／それ以外は repo のパス（散文も「パスとして実在しない」で落ちる）。
 const ID = /^[a-z]{2,4}-(?:(?!0000)[0-9]{4}|[1-9][0-9]{4,})$/;
 const SCHEME = /^[A-Za-z][A-Za-z0-9+.-]+:/;
+export const PROOF_ID_RE = ID; // judging_kit の引き先の種類の判定も、この 1 つの規則を使う
 const PATH_MARK = 'repo:';
 
 function urlProblem(t) {

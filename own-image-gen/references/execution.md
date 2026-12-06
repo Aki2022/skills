@@ -13,7 +13,9 @@ Codex 組み込み `image_gen`（ChatGPT Images 2.5）を安全・決定的に�
 
 ChatGPT サブスクの OAuth を使う。`OPENAI_API_KEY` は不要で、**従量課金は発生しない**。
 消費するのは**シートの画像利用枠**（有限）。枠切れは
-`Your workspace is out of credits` で表れる。
+`Your workspace is out of credits` で表れる。金額も残りの枠も、生成の前にも後にも読めない。
+だから費用の統制は**呼び出し側が渡す画像の上限（枚数）**で行い、上限の内では金額を確かめずに生成してよい（確かめるための試し撃ちをしない）。
+枠切れは exit≠0 で表れるので、再試行せず止まって報告する。
 
 ## コマンド解決
 

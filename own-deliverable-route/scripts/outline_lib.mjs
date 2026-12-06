@@ -8,6 +8,7 @@
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { factCheck } from './gate_lib.mjs';
 
 export class InputError extends Error {}
 const fail = (msg) => { throw new InputError(msg); };
@@ -345,7 +346,7 @@ export function loadTypeSections(type, typesDir = DEFAULT_TYPES_DIR) {
     const omitNeeds = {};
     for (const m of text.matchAll(/<!--\s*outline_check:\s*omit_needs\s*=\s*([a-z0-9-]+):([a-z0-9,\s-]+?)\s*-->/g)) omitNeeds[m[1]] = m[2].split(',').map((x) => x.trim()).filter(Boolean);
     const total = /<!--\s*outline_check:\s*draft_open_total\s*=\s*(\d+)\s*-->/.exec(text);
-    return { omitNeeds, draftOpen: listOf(text, 'draft_when_open'), draftTotal: total ? Number(total[1]) : null, askFirst: listOf(text, 'ask_first'), proofScope: listOf(text, 'proof_scope') };
+    return { omitNeeds, draftOpen: listOf(text, 'draft_when_open'), draftTotal: total ? Number(total[1]) : null, askFirst: listOf(text, 'ask_first'), proofScope: listOf(text, 'proof_scope'), proofScopeDecision: listOf(text, 'proof_scope_decision') };
   };
   // 1) 見出し（##）に `type` を書いている表
   for (const f of files) {
@@ -585,16 +586,21 @@ const MARK_NA = /^対象外[：:]\s*(.*)$/s;
 
 // 型が決めると言う事実（lp の費用・期間・やめ方など）が、outline にそろっているか。
 // 各事実の値は、根拠の場所（grounded）・「提案：オーナーへの質問」（open）・「対象外：理由」（na）のどれか。
-export function checkFacts(required, facts) {
-  const missing = [], open = [], na = [], grounded = [], problems = [];
+export function checkFacts(required, facts, opts = {}) {
+  const missing = [], open = [], na = [], grounded = [], unresolved = [], problems = [];
   for (const id of required) {
     const raw = facts?.[id];
     if (raw === undefined || raw === null || raw === '' || PLACEHOLDER.test(raw)) { missing.push(id); continue; }
     const o = MARK_OPEN.exec(raw), n = MARK_NA.exec(raw);
     if (o) { if (o[1].trim() === '') problems.push(`${id}: 「提案：」の後ろに質問が無い`); open.push(id); }
     else if (n) { if (n[1].trim() === '') problems.push(`${id}: 「対象外：」の後ろに理由が無い`); na.push(id); }
-    else grounded.push(id);
+    else {
+      // --repo があるとき、根拠として書いた場所が実在しなければ落とす（空でない文字列を「根拠あり」にしない）
+      const c = factCheck(raw, opts);
+      if (c.state === 'unresolved') { unresolved.push(id); problems.push(`${id}: 根拠の指す先が無い（${c.why}）`); }
+      else grounded.push(id);
+    }
   }
   const unknown = Object.keys(facts ?? {}).filter((k) => !required.includes(k));
-  return { required: required.length, missing, open, na, grounded, problems, unknown };
+  return { required: required.length, missing, open, na, grounded, unresolved, problems, unknown };
 }

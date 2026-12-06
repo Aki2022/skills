@@ -27,7 +27,7 @@ def pin(root,env):
     return {'schema_version':1,'runtime':json.loads(run.stdout),'clock':'2020-01-01T00:00:00.000Z',
         'locale':'en-US','timezone':'UTC','device_scale_factor':1,'reduced_motion':'reduce',
         'viewports':[{'width':375,'height':812}],'schemes':['light'],
-        'fonts':[{'path':lp.rel('assets','fixture.woff2'),'url_path':'/fixture.woff2','family':'Inter',
+        'fonts':[{'path':lp.rel('assets','fixture.woff2'),'url_path':'/fixture.woff2','family':os.environ.get('DESIGN_TEST_FONT_FAMILY','Inter'),
             'sha256':hashlib.sha256(font.read_bytes()).hexdigest()}]}
 
 

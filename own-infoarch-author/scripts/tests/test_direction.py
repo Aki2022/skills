@@ -837,7 +837,10 @@ def test_the_schema_accepts_a_proof_scope_and_rejects_a_malformed_one():
     sub = {'$defs': schema['$defs'], **schema['properties']['proof_scope']}
     ok = [{'ref': 'prf-1', 'who': '学生', 'n': '30', 'when': '2026-11', 'how': 'アンケート'}]
     jsonschema.validate(ok, sub)
-    for bad in ([{'who': '学生'}], ['prf-1'], [{'ref': 'prf-1', 'n': 30}]):
+    # a decision or definition is not a study: who decided, when, where it is recorded (kind decides which fields the route asks for)
+    jsonschema.validate(ok + [{'ref': 'prf-2', 'kind': 'decision', 'who': '運営責任者', 'when': '2026-11-02', 'where': 'docs/decisions/001.md'}], sub)
+    jsonschema.validate([{'ref': 'prf-1', 'kind': 'measurement', 'who': '学生'}], sub)
+    for bad in ([{'who': '学生'}], ['prf-1'], [{'ref': 'prf-1', 'n': 30}], [{'ref': 'prf-1', 'kind': 'opinion'}], [{'ref': 'prf-1', 'kind': 'decision', 'where': 5}]):
         try:
             jsonschema.validate(bad, sub)
         except jsonschema.ValidationError:

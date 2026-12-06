@@ -17,7 +17,7 @@ import { pathToFileURL } from 'node:url';
 import { InputError, loadOutline, loadTypeSections, expectedSections, scanColours, diffLedgers, checkFacts, DEFAULT_TYPES_DIR } from './outline_lib.mjs';
 import { resolveBrandCore, colourLiterals, normaliseColour } from './brand_source.mjs';
 import { layerPath, layerRel } from '../../own-design-author/scripts/layer_paths.mjs';
-import { draftState, omitNeedsProblems, proofScopeProblems, askFirst, verdictOf } from './gate_lib.mjs';
+import { draftState, omitNeedsProblems, proofScopeProblems, askFirst, verdictOf, factCheck, shipState } from './gate_lib.mjs';
 import { REQUIRED_RUNS, gateOf, readReceipts, sha256File } from './required_runs.mjs';
 import { checkFonts } from './fonts_source.mjs';
 import { loadChromium, PW_HELP } from './pw_loader.mjs';
@@ -273,16 +273,22 @@ async function runCheck(pos, opt) {
     const core = resolveBrandCore(repoDir, dirname(resolve(outlinePath)));
     const defs = scanColours(html, dirname(resolve(pagePath)), basename(pagePath), { definitions: true });
     const bad = [];
+    const used = new Map();   // ページが使った色（そろえた形）→ どこで見つかったか（repo_tokens／core_tokens_file／unresolved）
     for (const d of defs) {
       for (const lit of colourLiterals(d.value)) {
-        if (!core.colours.has(normaliseColour(lit))) bad.push({ file: d.file, line: d.line, prop: d.prop, literal: lit });
+        const n = normaliseColour(lit);
+        if (!core.colours.has(n)) bad.push({ file: d.file, line: d.line, prop: d.prop, literal: lit });
+        used.set(n, core.places.get(n) ?? 'unresolved');
       }
     }
-    brandCore = { source: core.source, core: core.core, tokens_read: core.read, colours_allowed: core.colours.size, page_definitions: defs.length };
+    const colourPlaces = { repo_tokens: 0, core_tokens_file: 0, unresolved: 0 };
+    for (const place of used.values()) colourPlaces[place]++;
+    brandCore = { source: core.source, core: core.core, tokens_read: core.read, colours_allowed: core.colours.size, page_definitions: defs.length,
+      colour_places: colourPlaces, proposal_tokens_file: core.coreTokensFile };
     record('core-order', core.problems.length === 0,
       core.problems.length ? core.problems.join('／') : `核の出どころ: ${{ record: `repo の記録（${layerRel('brand_core')}）`, proposal: `repo の提案（${layerRel('brand_core_proposal')}）`, derived: 'カンプから起こした案（repo に核が無い）', none: '核は無い' }[core.source]}`);
     record('colour-source', bad.length === 0,
-      bad.length ? `token にも核にも無い色が ${bad.length} か所: ${bad.slice(0, 5).map((o) => `${o.file}:${o.line} ${o.prop} ${o.literal}`).join(' / ')}${bad.length > 5 ? ' …' : ''}（色は既にある token から取る。無い色を足すなら核の案と提案値の token として）${core.proposalTokensMissing ? `。repo の提案には token のファイルが無い：提案の token は ${layerRel('brand_core_proposal').replace(/brand-core\.yaml$/, 'brand-core.tokens.json')} に置く。書くのは提案を作る側（own-design-author の提案の書き方。references/brand-core.md）で、ページ側で作らない。無ければ「design への提案」とオーナーの質問に書く` : ''}`
+      bad.length ? `token にも核にも無い色が ${bad.length} か所: ${bad.slice(0, 5).map((o) => `${o.file}:${o.line} ${o.prop} ${o.literal}`).join(' / ')}${bad.length > 5 ? ' …' : ''}（色は既にある token から取る。無い色を足すなら核の案と提案値の token として）${core.proposalTokensMissing ? `。提案の色は、repo の token（${layerRel('design_dir')}/tokens/）に既にあればそこから、無ければ提案の token のファイル ${layerRel('brand_core_proposal').replace(/brand-core\.yaml$/, 'brand-core.tokens.json')} から取る（今、そのファイルは無い）。ファイルを書くのは提案を作る側（own-design-author の提案の書き方。references/brand-core.md）で、ページ側で作らない。無ければ「design への提案」とオーナーの質問に書く` : ''}`
         : `ページの色の定義 ${defs.length} 件はすべて token か核の色（許す色 ${core.colours.size} 色）`);
     if (core.source === 'none') warnings.push('ブランドの核がどこにも無い（記録・提案・作業フォルダの案）。色は token だけで見た');
     if (core.source === 'proposal' || core.source === 'derived') coreBlocker = 1;
@@ -318,7 +324,7 @@ async function runCheck(pos, opt) {
   // 12. 型が決める事実（費用・期間・やめ方など）が、根拠か「提案：質問」か「対象外：理由」でそろっているか
   let facts = null;
   if (type.facts.length) {
-    facts = checkFacts(type.facts, outline.facts);
+    facts = checkFacts(type.facts, outline.facts, { repoDir });
     facts.open = askFirst(facts.open, type.askFirst);   // 先に聞く事実（lp は third-party-data）をオーナーへの質問の先頭に
     const bad = [...facts.missing.map((x) => `${x} が無い`), ...facts.problems, ...omitNeedsProblems(type.omitNeeds, expected.ids, outline.facts)];
     record('decision-facts', bad.length === 0,
@@ -328,14 +334,23 @@ async function runCheck(pos, opt) {
     if (facts.open.length) warnings.push(`オーナーに聞く事実が ${facts.open.length} 件ある（${facts.open.join(', ')}）。ページに「確認中」と書く前に、手順書 3 の門で先に聞く`);
   }
 
-  // 13. 証拠ごとの母集団と条件（who・n・when・how）。型が `proof_scope=` を持つときだけ
+  // 13. 証拠ごとの範囲。測定は who・n・when・how（母集団と条件）、決定・定義は who・when・where（誰が・いつ・どこに記録したか）。型が `proof_scope=` を持つときだけ
   if (type.proofScope.length) {
-    const ps = proofScopeProblems(type.proofScope, outline.message.proofs, outline.proofScope);
-    record('proof-scope', ps.length === 0, ps.length ? `証拠の範囲（${type.proofScope.join('・')}）が足りない: ${ps.join('／')}（元の調査の母集団と条件を outline に書き、ページの文はそれより広く言わない）`
-      : `証拠 ${outline.message.proofs.length} 件すべてに ${type.proofScope.join('・')} がある`);
+    const kinds = { measurement: type.proofScope, decision: type.proofScopeDecision };
+    const ps = proofScopeProblems(kinds, outline.message.proofs, outline.proofScope);
+    const fieldsText = `測定 ${type.proofScope.join('・')}${type.proofScopeDecision.length ? `／決定 ${type.proofScopeDecision.join('・')}` : ''}`;
+    record('proof-scope', ps.length === 0, ps.length ? `証拠の範囲（${fieldsText}）が足りない: ${ps.join('／')}（測定は元の調査の母集団と条件、決定・定義は決めた人・日・記録した場所を outline に書き、ページの文はそれより広く言わない）`
+      : `証拠 ${outline.message.proofs.length} 件すべてに範囲がある（${fieldsText}）`);
     const known = new Set(outline.message.proofs);
     const stray = outline.proofScope.filter((e) => !known.has(e.ref)).map((e) => e.ref);
     if (stray.length) warnings.push(`proof_scope に、message.proofs に無い ref がある: ${stray.join(', ')}`);
+
+    // 13b. ページの data-proof が、outline の持つ ref（message.proofs と、facts の根拠）を指しているか
+    const held = new Set([...outline.message.proofs.map(norm), ...Object.values(outline.facts ?? {}).filter((v) => factCheck(v).state === 'grounded').map(norm)]);
+    const strays = [...new Set(wide.proofs.map((p) => norm(p.source)).filter((x) => x && !held.has(x)))];
+    record('proof-refs', strays.length === 0, strays.length
+      ? `data-proof が、outline に無い ref を指している: ${strays.slice(0, 5).join(', ')}${strays.length > 5 ? ' …' : ''}（message.proofs に足して proof_scope を書くか、marks を outline の ref に直す）`
+      : `data-proof ${wide.proofs.length} 件はすべて outline の ref（message.proofs と facts の根拠 ${held.size} 件）を指す`);
   }
 
   // 14. web フォント：デザインが指すフォントを build folder に自前で置いたか（置けないなら記録した逸脱＋オーナーへの質問）。--repo があるときだけ
@@ -362,8 +377,7 @@ async function runCheck(pos, opt) {
   const dead = deadActions(wide.actions);
   if (dead.length) warnings.push(`どこへもつながっていない行動が ${dead.length} 件（出荷の前に止まる）: ${dead.slice(0, 3).map((d) => `${d.section}「${d.label}」${d.href ?? '(href 無し)'}＝${d.reason}`).join(' / ')}（自分の節に戻る印・フォームもリンクも無い節への印・無い印・約束した先が空の印）`);
   // 約束した出来事（オンラインの説明・確認のメール）に、outline の action-destination の根拠が無い
-  const destRaw = (outline.facts?.['action-destination'] ?? '').trim();
-  const destinationGrounded = destRaw !== '' && !/^(提案|対象外)[：:]/.test(destRaw) && !/^<.*>$/.test(destRaw);
+  const destinationGrounded = factCheck(outline.facts?.['action-destination'], { repoDir }).state === 'grounded';
   const promised = ungroundedPromises(wide.actions, destinationGrounded);
   if (promised.length) warnings.push(`行動の隣が約束している出来事に、outline の facts.action-destination の根拠が無い ${promised.length} 件（出荷の前に止まる）: ${promised.slice(0, 3).map((x) => `${x.section}「${x.promise}」`).join(' / ')}`);
 
@@ -372,6 +386,7 @@ async function runCheck(pos, opt) {
   const failedChecks = Object.entries(checks).filter(([, c]) => !c.ok).map(([k]) => k);
   const verdict = verdictOf({ ok, draft: draft.draft, gateStatus: gate.status, failedChecks });
   const blockers = { sample: wide.samples.length, proposal: wide.proposals.length, core: coreBlocker, dead_action: dead.length, ungrounded_promise: promised.length, open_facts: facts ? facts.open.length : 0 };
+  const ship = shipState(blockers, verdict.verdict);
   const proofSources = [...new Set(wide.proofs.map((p) => norm(p.source)).filter(Boolean))].sort();
   const ledger = {
     id: outline.id, type: outline.type, brand: outline.brand, target: outline.target, tone: outline.tone,
@@ -396,6 +411,7 @@ async function runCheck(pos, opt) {
     samples: wide.samples.map((p) => ({ section: p.section, text: head(p.text) })),
     counts: { sections: wide.sections.length, actions: wide.actions.length, proofs: wide.proofs.length, proposals: wide.proposals.length, samples: wide.samples.length },
     blockers,
+    ship,
     checks, warnings, ok,
   };
 
@@ -410,7 +426,8 @@ async function runCheck(pos, opt) {
     say(`結果: draft — 事実が決まっていない（${draft.reasons.join('／')}）。審査は診断だけ（合否は付けない）`);
   } else if (verdict.unmeasuredOnly) {
     say(`結果: unmeasured — 走っていない必須の検査: ${gate.unmeasured.join(', ')}。合格にしない・審査員を立てない`);
-  } else say(ok ? '結果: 合格' : `結果: 不合格（${nFail} 項目）`);
+  } else say(ok ? '結果: 合格（機械の検査が通っただけ。出荷できるかは、最後の ship の行）' : `結果: 不合格（${nFail} 項目）`);
+  say(ship.line);   // 最後の 1 行：build_status の final は、出荷できる意味ではない
 
   const json = JSON.stringify(ledger, null, 2) + '\n';
   if (opt.ledger) writeFileSync(opt.ledger, json); else process.stdout.write(json);

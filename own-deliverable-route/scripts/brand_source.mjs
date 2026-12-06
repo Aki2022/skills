@@ -147,13 +147,15 @@ export function resolveBrandCore(repoDir, workDir) {
     const workTokens = tokenFilesIn(work).filter((f) => f.endsWith('brand-core.tokens.json'));
     if (workTokens.length) problems.push('repo に核の記録があるのに、作業フォルダに提案値の token（brand-core.tokens.json）がある（新しい色を起こしている）');
   }
+  // 色の出どころ：repo の token（解決済みマニフェストと tokens/）か、核の token のファイル（提案の proposals/brand-core.tokens.json・作業フォルダの案）。
+  // 同じ色が両方にあれば repo の token とする（提案の色が既に repo の token にあるとき、提案の token ファイルは無い）。
   const colours = new Set();
+  const places = new Map();
   const read = [];
-  if (existsSync(manifest)) { coloursOfManifest(manifest).forEach((c) => colours.add(normaliseColour(c))); read.push('解決済みマニフェスト'); }
-  for (const f of [...tokenFiles, ...coreTokens]) {
-    coloursOfTokenFile(f).forEach((c) => colours.add(normaliseColour(c)));
-    read.push(work && f.startsWith(work + '/') ? `（作業フォルダ）${f.slice(work.length + 1)}` : f.slice(repo.length + 1));
-  }
+  const take = (list, place) => list.forEach((c) => { const n = normaliseColour(c); colours.add(n); if (!places.has(n)) places.set(n, place); });
+  if (existsSync(manifest)) { take(coloursOfManifest(manifest), 'repo_tokens'); read.push('解決済みマニフェスト'); }
+  for (const f of tokenFiles) { take(coloursOfTokenFile(f), 'repo_tokens'); read.push(f.slice(repo.length + 1)); }
+  for (const f of coreTokens) { take(coloursOfTokenFile(f), 'core_tokens_file'); read.push(work && f.startsWith(work + '/') ? `（作業フォルダ）${f.slice(work.length + 1)}` : f.slice(repo.length + 1)); }
   const coreLabel = { record: 'brand-core.yaml', proposal: 'proposals/brand-core.yaml', derived: '（作業フォルダ）brand-core.yaml', none: null }[source];
-  return { source, core: coreLabel, read, colours, problems, proposalTokensMissing: source === 'proposal' && coreTokens.length === 0 };
+  return { source, core: coreLabel, read, colours, places, problems, proposalTokensMissing: source === 'proposal' && coreTokens.length === 0, coreTokensFile: coreTokens.length > 0 };
 }

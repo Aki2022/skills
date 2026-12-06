@@ -198,6 +198,7 @@ def run_afm(root,l0,config,pages,afm_pairs,report):
     scheme=config['schemes'][0];width=max(config['viewports'])
     merged={'errors':[],'warnings':[],'uncovered':[],'screened':[],'calls':0,'cached':0,'shrunk':0}
     artifacts=[]
+    unavailable=None  # why the on-device model could not judge; AFM findings are advisory, so this is a warning, never a failure
     for page in pages:
         wanted=[candidates[i] for i,env in afm_pairs if env==page['env']]
         if not wanted:continue
@@ -212,16 +213,23 @@ def run_afm(root,l0,config,pages,afm_pairs,report):
             if run is not chosen[0]:
                 report['report']['skipped'].append({'id':f"AFM:{page['env']}:{run.get('width')}:{run.get('scheme')}",
                     'reason':'AFM judges the widest viewport in the first scheme'})
-        result=judge(wanted,[artifact])
+        try:result=judge(wanted,[artifact])
+        except AfmUnavailable as error:
+            unavailable=str(error).strip() or type(error).__name__;break
         for key in ('errors','warnings','uncovered','screened'):merged[key].extend(result[key])
         for key in ('calls','cached','shrunk'):merged[key]+=result.get(key,0)
-    code=2 if merged['errors'] or merged['uncovered'] else (1 if merged['warnings'] else 0)
+    code=2 if merged['errors'] or merged['uncovered'] else (1 if merged['warnings'] or unavailable else 0)
     report['stages'].append({'stage':'AFM','exit_code':code,'pairs':len(afm_pairs),'artifacts':len(artifacts),
                              'judged':len(merged['screened']),'calls':merged['calls'],'cached':merged['cached'],
-                             'shrunk':merged['shrunk']})
+                             'shrunk':merged['shrunk'],**({'unavailable':True} if unavailable else {})})
     stage(report['report'],'AFM',code,len(artifacts))
     inside(layer_paths.path(root,'resolved'),'afm.json').write_text(json.dumps({'schema_version':1,'pairs':afm_pairs,
-        'artifacts':artifacts,'verdicts':merged['screened'],'uncovered':merged['uncovered']},ensure_ascii=False,indent=1))
+        'artifacts':artifacts,'verdicts':merged['screened'],'uncovered':merged['uncovered'],
+        **({'unavailable':unavailable} if unavailable else {})},ensure_ascii=False,indent=1))
+    if unavailable:
+        # Named, not silent: the unjudged pairs and the reason stay in the report and the warnings.
+        report['report']['skipped'].append({'id':'AFM:unjudged','reason':'on-device model unavailable: '+unavailable})
+        report.setdefault('warnings',[]).append('AFM judgment was not run ('+unavailable+'); AFM findings are advisory, so this is a warning and does not fail the run')
     report['report']['uncovered'].extend({'id':'AFM:'+r['id']+'@'+str(r['artifact']),'reason':r['reason']} for r in merged['uncovered'])
     report['report']['screened'].append({'id':'AFM','judged':len(merged['screened']),'advisory_violations':len(merged['warnings'])})
     report.setdefault('warnings',[]).extend(merged['warnings'])
@@ -392,10 +400,6 @@ def main():
         report['exit_code']=2
         report['errors'].append(str(error))
         report['report']['missing'].append({'id':'layout','reason':'repository layout not readable by this version'})
-    except AfmUnavailable as error:
-        report['exit_code']=2
-        report['errors'].append(str(error)+'; AFM judgment is required and was not run')
-        report['report']['missing'].append({'id':'AFM','reason':'on-device model unavailable'})
     except (ValueError,OSError,KeyError,TypeError):
         report['errors'].append('validation input, runtime dependency or rendering endpoint unavailable')
         report['report']['missing'].append({'id':'validation','reason':'input, runtime dependency or rendering endpoint unavailable'})

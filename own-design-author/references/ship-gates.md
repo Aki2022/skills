@@ -52,7 +52,7 @@ core.hooksPathを変更せず、対応しないdispatcherを自動で書き換�
 - PATHへskillのscriptsを供給し、既存依存を持つPythonをDESIGN_AUTHOR_PYTHONで選ぶ。端末固有のパスをrepoへ保存しない。
 - templates/mise.design.tomlのtaskを既存設定へ統合する。design:shipは検査だけを呼ぶ。
 - hooks/pre-push.d/60-design-shipを既存vibe-guardの拡張ディレクトリへ置く。端末に1つだけ置き、skillの正典を指すsymlinkにする。repoごとの複製は作らない。
-- 拡張は`ux/design/design.yaml`を持つ全repoで動く。repoごとの有効化は要らない。skillを呼ばずに画面を直した変更も、push時に同じ検査を通す。
+- 拡張は`ux/design/design.yaml`を持つ全repoで動く。repoごとの有効化は要らない。skillを呼ばずに画面を直した変更も、push時に同じ検査を通す。設計に触れないpushだけは、下の「pre-pushで検査する変更」のとおり検査を省く。
 - 旧来の.vibe-guard/design-ship.enabledは残してよいが、文字列1以外（壊れた・symlink）は停止する。markerで検査を無効にする経路はない。欠落コマンドも停止する。
 
 vibe-guardがscanner後に保持したpush refsファイルを拡張へ渡す。拡張は
@@ -61,6 +61,39 @@ vibe-guardがscanner後に保持したpush refsファイルを拡張へ渡す。
 元checkoutや別branchの承認・起動済み画面は代用しない。削除refだけのpushは出荷なしとして報告する。
 DESIGN_SHIP_COMMAND / DESIGN_AUTHOR_COMMAND / DESIGN_CHECK_COMMANDは、既存runtimeの単一実行ファイルを指定するための環境変数。
 任意のshell文字列を評価しない。
+
+## pre-pushで検査する変更
+
+`design-ship --pre-push`が検査（L0/L1/L2/ITEMS/AFM）を走らせるのは、pushが基準refへ加える変更に設計の経路が含まれる時だけ。
+含まれなければ検査を省いてexit 0で終わり、省いたことと理由を標準エラーと出力JSONの`skipped`に残す
+（`design gate skipped for <チャネル> (...): the push touches no design path ...`）。削除refだけのpushは、従来どおり出荷なしとして報告する。
+
+設計の経路は次の和。repoのパスはコードに書かず、どちらもゲート自身の読み取り元から得る。
+
+- layer paths: `references/layer-paths.json`の全entry（`scripts/layer_paths.py`が読む）。移行前の配置を示す`foreign_roots`も含める。
+- ゲートが描いて検査する画面のソース: repoの宣言から読む。`validation.json`の`html`（L1の対象）、`pages`の`sources`（git pathspecのglob）と`covered`・`excluded`・`routes`のパス、出荷チャネルの`artifacts`、`tailwind.json`の配置先、`asset-exports.json`の配布先。
+
+判定は、予測マージの木が基準refの木に加える差分（削除を含む）に、上の経路が1つでも入るか。
+pushした枝の上にある設計変更は、基準へ入るまで検査し続ける（安全側）。
+
+画面のソースを機械的に決められないrepoは、従来どおり全検査を走らせ、その理由を出力JSONの`notes`と標準エラーに残す。決められないのは次の時。
+
+- `validation.json`に`pages`（画面の棚卸し）が無い。
+- 棚卸しが不正（`page_inventory.check_pages`が誤りか警告を返す。どのURL環境変数も画面に対応づけられていない場合を含む）。
+- `validation.json`か設計configが読めない。
+
+描画サーバーの`command`は起動の方法を示すだけで、どのファイルがその画面を作るかは示さない。だからURLの画面は、棚卸しがその画面に対応づけた時だけ数える。
+置き場所の移行が済んでいないrepo（`LAYER_LAYOUT_FOREIGN_ROOT`）は、検査を省かず止まる。
+
+限界: 画面のソースに宣言していない共有部品やCSSだけの変更は、設計の経路に入らず検査を省く。検査したい範囲は`pages.sources`に宣言する。
+
+## AFMが使えない時
+
+AFM（端末のモデル）の違反は警告にとどまり、出荷を止める条件にしない。使えないことも同じ扱いで、止めない。
+検査が走るpushでAFMが使えない（`fm models`が`modelNotReady`を返すなど）時は、AFM段を`unavailable: true`・`judged: 0`・exit 1で記録し、
+理由つきの警告（`AFM judgment was not run (<理由>); ...`）を結果の`warnings`と領収に残す。`afm.json`にも`unavailable`の理由を残す。
+未判定の対は`verdicts`に入らず、合格や違反0件とは読まない（`skipped`に`AFM:unjudged`として残る）。
+L0・L1・L2・ITEMSの失格は、これまでどおり止める。
 
 ## 実経路の検証
 

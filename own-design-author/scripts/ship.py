@@ -21,6 +21,7 @@ import layer_paths
 from design_author import git_root, read_data, CATALOG
 from ship_contract import validate_channels, validate_integration_gate, artifact_hashes, validate_web_result, safe_path, l0_target_count
 from web_check import validation_endpoint
+from page_inventory import check_pages
 # Git, refs, bases, predicted merges and the dispatcher check are shared with the IA ship gate.
 from ship_base import hook_free_env, git, read_push_refs, merge_bases, predicted_commit, dispatcher_propagates
 
@@ -202,6 +203,65 @@ def doctor(root,channels,integration=None):
         'scope':'configuration-diagnostic'}
 
 
+class ScopeUndetermined(ValueError):
+    """The repository's own config does not say mechanically which files are its screens."""
+
+
+def _declared_paths(root,key,rows):
+    """Repo-relative paths a design layer file declares (tailwind targets, asset export targets); none when the file is absent."""
+    path=layer_paths.path(root,key)
+    if not path.exists() and not path.is_symlink():return []
+    data=read_data(path)
+    return [value for row in data[rows] for value in (row['targets'] if 'targets' in row else [row['target']])]
+
+
+def design_pathspecs(root,channels):
+    """Git pathspecs of every path that makes a push a design change, read from the checkout `root`.
+
+    The layer paths come from references/layer-paths.json (via layer_paths), so no repository path is spelled here.
+    The screens are the ones the ship gate renders and checks: validation.json `html` (L1) and the page inventory
+    `pages` (sources, covered, excluded, routes), the files the channels ship, tailwind targets and asset export
+    targets. A render server's command says how to start an app, not which files feed it, so a URL counts only when
+    the inventory attributes it to a page (check_pages). When that cannot be decided, ScopeUndetermined is raised
+    and the caller runs the full gate."""
+    layer_paths.guard(root)  # a moved repository stops here; it is never read around
+    specs=[':(top,literal)'+path for path in sorted(set(layer_paths.ENTRIES.values())|set(layer_paths.FOREIGN_ROOTS))]
+    try:
+        config=read_data(layer_paths.path(root,'validation'))
+        pages=config.get('pages')
+        if pages is None:raise ScopeUndetermined('validation.json declares no page inventory (pages), so the files behind each rendered URL are unknown')
+        inventory=check_pages(root,config)
+        if inventory['errors'] or inventory['warnings']:
+            raise ScopeUndetermined('the page inventory is not valid: '+(inventory['errors'] or inventory['warnings'])[0])
+        specs+=[':(top,literal)'+path for path in config['html']]
+        specs+=[':(top,glob)'+pattern for pattern in pages['sources']]
+        specs+=[':(top,literal)'+path for key in ('covered','excluded','routes') for path in pages.get(key,{})]
+        for channel in channels.values():specs+=[':(top,literal)'+path for path in channel['artifacts']]
+        specs+=[':(top,literal)'+path for path in _declared_paths(root,'tailwind','configs')]
+        specs+=[':(top,literal)'+path for path in _declared_paths(root,'asset_exports','exports')]
+    except ScopeUndetermined:raise
+    except (ValueError,OSError,KeyError,TypeError,AttributeError) as exc:
+        raise ScopeUndetermined('the validation config could not be read ('+type(exc).__name__+')') from exc
+    return specs
+
+
+def design_touched(snapshot,base,merged):
+    """(touched, note): whether the push changes a design path, judged on what `merged` adds to `base`.
+
+    `snapshot` is a checkout of the predicted merge. The diff against the base the push merges into (not against the
+    remote branch) is the safe side: a design change earlier on the branch is checked until it is merged.
+    `note` is set when the screen sources could not be decided and the full gate must run."""
+    try:
+        config=read_data(layer_paths.path(snapshot,'design_config'))
+        specs=design_pathspecs(snapshot,validate_channels(config))
+    except ScopeUndetermined as exc:
+        return True,'screen sources cannot be decided from the repository config ('+str(exc)+')'
+    except (ValueError,OSError,KeyError,TypeError) as exc:  # includes a layout the guard stops
+        if isinstance(exc,layer_paths.LayerLayoutError):raise
+        return True,'screen sources cannot be decided from the repository config (design config unreadable: '+type(exc).__name__+')'
+    return bool(git(snapshot,'diff','--name-only','--no-renames','-z',base,merged,'--',*specs)),None
+
+
 def pre_push(root,channels,catalogs,refs_file,integration=None):
     updates,pushed=read_push_refs(root,refs_file)
     sources=[]
@@ -210,7 +270,7 @@ def pre_push(root,channels,catalogs,refs_file,integration=None):
     jobs=[(name,row,False) for name,row in channels.items()]
     if integration is not None:jobs.append(('local-integration',integration,True))
     if not jobs:raise ValueError('no ship:true channels or local integration gate declared')
-    results=[]
+    results=[];skipped=[];notes=[]
     for source in sources:
         for name,channel,local in jobs:
             # The base as it is now, and what this same push sets it to (shared with the IA gate).
@@ -222,6 +282,14 @@ def pre_push(root,channels,catalogs,refs_file,integration=None):
                     snapshot=Path(temporary)/'checkout'
                     git(root,'worktree','add','--detach',str(snapshot),synthetic)
                     try:
+                        # Only a push that changes design is gated; the rest says it skipped and why. The layout guard
+                        # runs first inside, so a moved repository stops instead of being skipped.
+                        touched,note=design_touched(snapshot,base,synthetic)
+                        if note:notes.append('design gate runs in full for '+name+': '+note)
+                        if not touched:
+                            skipped.append('design gate skipped for '+name+' ('+source[:12]+' into '+base[:12]
+                                           +'): the push touches no design path (layer paths and the declared screen sources)')
+                            continue
                         # Config and commands come from the predicted tree itself.
                         config=read_data(layer_paths.path(snapshot,'design_config'))
                         predicted_channels=validate_channels(config)
@@ -240,7 +308,7 @@ def pre_push(root,channels,catalogs,refs_file,integration=None):
                         results.append(result)
                         if result['exit_code']==2:return {'exit_code':2,'errors':['predicted merge ship gate failed'],'checks':results}
                     finally:git(root,'worktree','remove','--force',str(snapshot))
-    return {'exit_code':0,'checks':results,'skipped':[] if sources else ['deleted refs only; no shipment']}
+    return {'exit_code':0,'checks':results,'skipped':skipped if sources else ['deleted refs only; no shipment'],'notes':notes}
 
 
 def probe(repo):
@@ -290,6 +358,8 @@ def main(argv=None):
         result={'exit_code':2,'errors':[str(exc)]}
     except (OSError,KeyError,TypeError,subprocess.SubprocessError):
         result={'exit_code':2,'errors':['ship input or runtime unavailable; shipment stopped']}
+    if args.pre_push:  # a skipped gate is said aloud, with its reason, beside the JSON a hook caller parses
+        for line in result.get('skipped',[])+result.get('notes',[]):print('design-ship: '+line,file=sys.stderr)
     print(json.dumps(result,ensure_ascii=False,sort_keys=True))
     return result['exit_code']
 

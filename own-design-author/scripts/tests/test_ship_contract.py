@@ -119,3 +119,26 @@ def test_ship_stops_l0_before_server_or_deploy(project):
         '--catalog-dir',str(catalogs)],env=dict(os.environ,DESIGN_AUTHOR_PYTHON=sys.executable),capture_output=True,text=True)
     assert run.returncode==2
     assert not (root/'DEPLOYED').exists()
+
+
+def test_unavailable_afm_is_accepted_only_in_the_exact_advisory_shape(tmp_path):
+    # ADR-20261205 (biz_ops): AFM findings are advisory, so an on-device model that could not run is a warning.
+    # web_check records it as stage {'unavailable': True, 'exit_code': 1, 'judged': <n before it went away>} and
+    # afm.json {'unavailable': '<reason>'}; the contract accepts exactly that shape and nothing looser.
+    result=result_fixture(tmp_path)
+    urls={'DESIGN_WEB_URL':'http://127.0.0.1:12345/'}
+    items=json.loads((lp.path(tmp_path, 'resolved', 'items.json')).read_text())
+    pairs=[['dads-000002','DESIGN_WEB_URL']]
+    write(lp.path(tmp_path, 'resolved', 'items.json'),{**items,'afm_pairs':pairs})
+    result['stages'][-1]['afm_pairs']=1
+    record={'schema_version':1,'pairs':pairs,'artifacts':['L2:DESIGN_WEB_URL:375:light'],'verdicts':[],'uncovered':[],
+            'unavailable':'modelNotReady'}
+    write(lp.path(tmp_path, 'resolved', 'afm.json'),record)
+    result['stages'].append({'stage':'AFM','exit_code':1,'judged':0,'unavailable':True})
+    assert validate_web_result(tmp_path,result,urls)
+    for broken in ({'exit_code':2},{'exit_code':0},{'judged':1},{'judged':'0'},{'unavailable':'yes'}):
+        bad=copy.deepcopy(result);bad['stages'][-1].update(broken)
+        with pytest.raises(ValueError,match='AFM'):validate_web_result(tmp_path,bad,urls)
+    for broken in ({'unavailable':None},{'uncovered':[{'id':'dads-000002'}]},{'pairs':[]},{'verdicts':[{'id':'dads-000002'}]}):
+        write(lp.path(tmp_path, 'resolved', 'afm.json'),{**record,**broken})
+        with pytest.raises(ValueError,match='AFM'):validate_web_result(tmp_path,result,urls)

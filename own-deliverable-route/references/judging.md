@@ -4,7 +4,7 @@ title: 審査（説得する成果物）
 
 # 審査
 
-作ったページを、作った本人ではない審査員（AI の agent）に見せ、**示せる証拠のある所見が無くなるまで**直す。ここが持つのは、役・渡すもの・読んでよい所・所見の種類・判定の決め方・基準ページ。項目と点のアンカーは `references/rubric.md`、道具の使い方は `references/judging-kit.md`。
+作ったページを、作った本人ではない審査員（AI の agent）に見せ、**示せる証拠のある所見が無くなるまで**直す。ここが持つのは、役・渡すもの・読んでよい所・所見の種類・判定の決め方・基準ページ。項目と点のアンカーは `references/rubric.md`、何が所見になるか（当たる・当たらない）は `references/finding-criteria.md`、審査員の設定は `assets/judges.json`、道具の使い方は `references/judging-kit.md`。
 
 審査の合格は、オーナーの確定の代わりにならない。見た目は最後にオーナーの目で決める。
 
@@ -20,8 +20,9 @@ title: 審査（説得する成果物）
 | `fabricated-sample` | 作り物、または見本の印が無い見本 | 引用 | `mk`・`tg` |
 | `visual-breakage` | 画像に見える崩れ | 画像の名前 | `ad` |
 
-- **確定**：2 回以上の採点（役を問わない）が同じ所見を挙げた、または調整役が機械で確かめた（引用がページにある。`overclaim` は、引き先の id が指す中に元の言い方がある）。画像の所見は機械で確かめられないので、2 回以上。同じ所見は（kind・引用か節）でまとめ、数えるのは 1 件。
-- **確定した所見が 1 つでもあれば、ready ではない。** 証拠が示せない所見（引用がページに無い・引き先が無い・その役が挙げられない種類）は棄却し、報告に残す。数えない・隠さない。
+- **所見は候補で、確かめ役が崩そうとして崩せなかったときだけ確定する。** 画像の所見（`visual-breakage`）は、2 回以上の採点が同じ所見を挙げたとき（確かめ役は画像を見ない）。それ以外の 4 種類は、確かめ役（`vf`）が `upheld` と返したとき（`overclaim` は、返した `source_quote` がその文の引き先に機械で見つかること）。**引用がページにあるだけでは確定しない。1 回の採点が言っただけでも確定しない**（値は `assets/judging-policy.json` の `confirmation`）。同じ所見は（kind・引用か節）でまとめ、数えるのは 1 件。`r1` の `lost` の節も候補になる。
+- **確かめ役の裁定**：`refuted`（`finding-criteria.md` の「当たらない」に当たる。`rule` が要る。`support_source`・`support_quote` を書いたら、引き先にそのまま見つかること。**作った根拠では所見を消さない**＝見つからなければ棄却を受け取らず未解決）→ 数えず、`refuted_findings` に rule つきで報告。`cannot-tell`・裁定が無い・返事が無効（確認コードが違う）・機械で確かめられない裁定 → `unresolved_findings`（人が確かめる所）。
+- **ready は、確定した所見が 0 件で、候補がすべて確かめられ（棄却か、確定でない）、未解決が 0 件のとき。** 確定が 1 つでもあれば `not-ready`。候補が確かめ待ち（`--verify` なし）か未解決が残れば `unverified`（exit 1。ready と書かない）。証拠が示せない所見（引用がページに無い・引き先が無い・その役が挙げられない種類）は棄却し、報告に残す。数えない・隠さない。覚え書き（`advisories`：`proof-gap`・`unread-source`・`other`）は数えず、判定に影響しない。
 - **点は参考値。** 各項目は採点の中央値、役の合計はその和。参考の線（70%・平均 75%・項目 2 点。`assets/judging-policy.json`）に届かない所は報告に出し、巡ごとに比べる（`decide --prev`）。合否には使わない。
 
 なぜ点で決めないか（3 回の審査・7 ページの観察）：
@@ -36,7 +37,7 @@ title: 審査（説得する成果物）
 - **照合（`calibrate`）**：新しいページの審査が数えられる前に、同じ役・同じ物差し（`rubric.md`）で基準ページを審査する。オーナーが可としたページが、**所見のある not ready 以外の理由**（採点が足りない・無効）で通らない、またはオーナーが不可としたページが ready になったら、**その審査は uncalibrated で、判定は `void`**（報告に書く。隠さない）。可とされたページに確定した所見があるのは、照合を落とさない（オーナーが直した上で可とすることがある）。結果には所見の件数を残す。
 - **結果の行は、較正の状態を必ず書く**：`calibrated (…)`／`uncalibrated: no owner reference`（基準が無い）／`uncalibrated: calibration not run`／`uncalibrated: rubric changed since calibration`。基準が可だけ・不可だけのときは `accepted-only`・`rejected-only` と書く。基準が無いのに通ったふりをしない。
 
-## 審査員の 4 つの役（別々の subagent。毎巡新しく立てる）
+## 審査員の 4 つの役と確かめ役（別々の subagent。毎巡新しく立てる）
 
 **判定に使えるのは、役ごとに別の agent が、それぞれ別に出した採点だけ。** 1 つの agent が役を順に演じた採点は参考値として報告し、判定に使わない（「判定は確かめていない」と書く）。**役ごとに別の agent で 2 回採点する**（2 回に満たない役があれば `incomplete`）。審査員は AI で、人ではない。報告にも、ページや報告の文にも、「人が評価した」と書かない。
 
@@ -47,9 +48,15 @@ title: 審査（説得する成果物）
 | `tg` | 対象の読み手そのもの（outline の `target` を、職種と状況の 2〜3 行に言い直して渡す）。広告や紹介から来て忙しい | `images/`・`nonce/tg.png`・`page/`・項目 T | 無し | 無し | `unclear-section`・`dead-action`・`fabricated-sample` |
 | `r1` | 初見の読者。採点しない。節ごとに分かる・引っかかる・分からない（`clear`・`snag`・`lost`）と素朴な疑問だけ | `images/`・`nonce/r1.png`・`page/` だけ | 無し | 無し | `unclear-section`（`lost` の節） |
 
+| `vf` | 所見の確かめ役。候補を 1 件ずつ、まず崩そうとする。採点しない | `candidates.json`・`page/`・`sources/`・`criteria.md`・`nonce/vf.png` | 直接は読まない。引き先は `sources/` | あり | 所見は挙げない（裁定 `upheld`・`refuted`・`cannot-tell` だけ） |
+
 - **渡さないもの**：outline、棚卸し、カンプ、作った経緯、前の版、この skill の手順書、ほかの役の返事と確認コード。repo の `ux/build/`（outline・棚卸し・カンプがある）と `ux/infoarch/directions/`（outline）は、**どの役にも見せない**（`lookup` も拒む。場所は `assets/judging-policy.json` の `off_limits`）。2 巡目以降は、前の巡の確定した所見（kind と引用だけ）を `ad`・`mk`・`tg` に足してよい（直ったかを見させる。`r1` には渡さない）。
 - **返事の形**は `assets/judge-output.schema.json`。合計・合否・巡の番号は審査員が書かない（`decide` が数える）。`r1` は節ごと（`data-section` の id）に返す。**初見の読者の 2 回の読みは、節ごとに並べる**。1 回でも `lost` なら所見（片方だけが分かった節も落とさない）。`snag` は参考で、報告に節を挙げる。
 - **審査員に描かせない・ローカルのサーバーも立てない**（別のサイトを採点した例がある）。描くのは調整役の `render` の 1 度だけ。
+
+## 審査員の設定
+
+誰を・どのモデルで・何回・何を渡して・どの文で頼むかは、`assets/judges.json`（役ごとの `model`・`runs`・`persona`・`gets`・`prompt`）と `assets/judge-prompts/` が持つ。**調整役は頼む文を自分で書かない。** `judging_kit.mjs brief` が、役ごと・回ごとのフォルダ（渡すものと `prompt.md`）と `jobs.json`（立てる仕事の一覧：`id`・`role`・`model`・`folder`・`prompt`・`answer`）を作る。調整役は `jobs.json` の各行を、そのモデルで、`prompt.md` をそのまま頼む文として立てる。モデルは `sonnet` と `haiku` だけ（`allowed_models`。外れていれば `brief` が止まる）。設定や基準（`finding-criteria.md`）を変えると、基準ページの照合は `uncalibrated: rubric changed since calibration` になる。何が所見になるかは `references/finding-criteria.md`（審査員も確かめ役も同じ文書を読む）。
 
 ## 同じ材料・同じ描画（調整役が 1 度だけ）
 
@@ -57,15 +64,18 @@ title: 審査（説得する成果物）
 node scripts/judging_kit.mjs render auto index.html judge-pack --ledger ledger.json --repo <repo>
 node scripts/judging_kit.mjs handout index.html judge-pack handout --repo <repo>      # mk・tg・r1 に HTML を渡す役がいるとき
 node scripts/judging_kit.mjs verify-handout judge-pack handout/page/index.html
-# 審査員の返事を judging/ に置いてから
-node scripts/judging_kit.mjs verify judge-pack judging
-node scripts/judging_kit.mjs decide judging --pack judge-pack --repo <repo> --calibration calibration.json
+node scripts/judging_kit.mjs brief judge-pack briefing --handout handout --target target.txt [--note <組んでいる間の決まり>] [--prev decision.json]
+# briefing/jobs.json の各行を、そのモデルで立てる（頼む文は prompt.md）。審査員の返事は briefing/answers/ に書かれる
+node scripts/judging_kit.mjs verify judge-pack briefing/answers
+node scripts/judging_kit.mjs candidates briefing/answers --pack judge-pack --out verifier --handout handout --repo <repo>
+# verifier/jobs.json の確かめ役を立てる（候補が 0 件なら要らない）。返事は verifier/answers/vf-1.json
+node scripts/judging_kit.mjs decide briefing/answers --pack judge-pack --repo <repo> --verify verifier --jobs briefing/jobs.json,verifier/jobs.json --calibration calibration.json
 ```
 
 - **確認（identity の写しではない）**：役ごとに、その役だけに渡す画像 `nonce/<役>.png` の 8 文字と、「N 番目の見出し」の文字（N は役ごとに違い、`echo-key.json` の `detail_index`）を、返事の `echo` に写させる。答えは渡した材料の中でだけ見える。**確認コードや見出しの文字を、プロンプトに文字で書かない**（画像のファイルを渡す）。合わない返事は無効で、その返事の所見も数えない。
 - **画像・フォントの読み込みが 1 つでも失敗した描画は無効**（`VOID.json`。画像は渡さない）。宣言されただけで使われない書体のファイルが無いのも失敗にする。
-- **`ad` のフォルダは画像だけ**（`images/`）。調整役のファイル（`identity.json`・`echo-key.json`・`page-text.txt`・`proof-map.json`）は審査員に渡さない。
-- **HTML を渡す役（`mk`・`tg`・`r1`）には、`handout` が作った HTML だけ**を渡す（証拠の印の引き先とコメントを伏せ、`p-001` のような id に置き換える。`verify-handout` が、identity のページから作ったもので、引き先が残っていないことを確かめる）。`mk` には引き先の中身（`sources/`）も渡し、`lookup` で読ませてよい。
+- **`ad` のフォルダは画像・確認コード（`nonce/ad.png`）・点の項目と所見の基準だけ**（HTML も引き先も無い）。「N 番目の見出し」は、どの役も数え違えない先頭の数個から選ぶ（`echo.detail_index_max`。`ad` は 3、ほかは 6。24 番目を頼んだ審査員が 2 回数え違えて無効になった）。調整役のファイル（`identity.json`・`echo-key.json`・`page-text.txt`・`proof-map.json`）は審査員に渡さない。
+- **HTML を渡す役（`mk`・`tg`・`r1`）には、`handout` が作った HTML だけ**を渡す（証拠の印の引き先とコメントを伏せ、`p-001` のような id に置き換える。1 つの印が空白区切りで複数の引き先を持てば、引き先ごとの id を空白で並べる。引き先は `パス#項目` でもよい。`verify-handout` が、identity のページから作ったもので、引き先が残っていないことを確かめる）。`mk` には引き先の中身（`sources/`）も渡し、`lookup` で読ませてよい。
 
 ## 先に通す門（機械）と、診断
 

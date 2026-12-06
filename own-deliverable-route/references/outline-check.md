@@ -37,7 +37,7 @@ repo では `ux/infoarch/directions/<成果物の id>.yaml` に置く（手順�
 - 読めない書き方（anchor・alias・複数行の文字列・タブの字下げ・複数行のリスト項目・重複キー・引用符の無い値の中の `: `）は、推測せず exit 2。
 - `<…>` がテンプレートのまま残っている必須の項目も exit 2。`brand:` が無い古い outline は、警告を出して続ける（控えの `brand` は null）。
 - 節の id と順は、型の表の `id` 列から取る（`references/types/<型>.md`。`flyer.md` の `poster` のように、見出しに `` `型の名前` `` を書いた表も引く）。outline の `sections` の omit・move・add を、書いた順に当てて、ページにあるべき並びを出す。存在しない id への操作は exit 2。型が「省けない」とした節を omit したら警告。
-- 証拠（`message.proofs`）は、positioning の証拠の id・repo の中のパス・`https://` の URL のどれかで書き、ページの `data-proof` も同じ 3 つの書き方で書く。ここでは値が空でないかだけを見て、URL は取りに行かない（置き場所の検査も URL の中身は確かめない）。`[ ]` の中の URL に `,` が入るときは引用符で囲む。
+- 証拠（`message.proofs`）は、positioning の証拠の id・repo の中のパス・`https://` の URL のどれかで書き、ページの `data-proof` も同じ 3 つの書き方で書く。**1 つの `data-proof` は、空白で区切って複数の ref を並べてよい**（`proof-nonempty` と `proof-refs` は、空白で区切った 1 つずつを 1 つの ref として見る。ref の中に空白は書けない）。repo のパスは `パス#項目` と書いてもよい（審査の引き先の読み方は `judging-kit.md`）。ここでは値が空でないかだけを見て、URL は取りに行かない（置き場所の検査も URL の中身は確かめない）。`[ ]` の中の URL に `,` が入るときは引用符で囲む。
 - 主の行動の最小の数は、型ファイルの `<!-- outline_check: min_actions=N -->` から取る（無ければ 3）。
 
 ## 検査（控えの `checks` の名前）
@@ -49,7 +49,7 @@ repo では `ux/infoarch/directions/<成果物の id>.yaml` に置く（手順�
 | `overflow` | 1280px と 375px で、横のはみ出しが 0 |
 | `images` | 画像がすべて読み込める（遅延読み込みの画像も含めて確かめる） |
 | `network` | 外のネットワークへのリクエストが 0（`file:` `data:` `blob:` 以外は止めて数える） |
-| `proof-nonempty` | `data-proof` の値がすべて空でない |
+| `proof-nonempty` | `data-proof` の値がすべて空でない（空白だけも空） |
 | `colour-by-name` | 色の書き直しが、custom property の定義の外に無い（下） |
 | `core-order` | `--repo` があるとき。使った核が、`ux/design/brand-core.yaml`（記録）→ `ux/design/proposals/brand-core.yaml`（提案）→ 作業フォルダの案、の順で決まっている。repo に核があるのに、作業フォルダに内容の違う `brand-core.yaml` か、提案値の token（記録があるとき）がある＝別の核・新しい色を起こしている、と落ちる |
 | `colour-source` | `--repo` があるとき。ページが custom property に定義した色（16 進・`rgb()` など）が、すべて token（`.resolved/web.json`・`tokens/*.tokens.json`）か、決まった核の提案値の token の色にある。無い色（透明度つきを含む）があれば落ちる。**提案の色は 2 か所のどちらからでも取れる**：repo の token（提案の色が既にそこにあれば、`proposals/brand-core.tokens.json` は無い）と、提案の token のファイル。どちらから取ったかは台帳の `brand_core.colour_places`（`repo_tokens`・`core_tokens_file`・`unresolved` の色の数）と `proposal_tokens_file` に残る |
@@ -58,7 +58,7 @@ repo では `ux/infoarch/directions/<成果物の id>.yaml` に置く（手順�
 | `line-break` | 見出し（`h1`〜`h3`）の実際の折り返しが、同じ幅で `word-break: auto-phrase` を当てた折り返しと違う（＝句の途中で折れている）。または、ラベルや表の見出しなど、短い文字が 1 文字ずつ折れている（行の 6 割以上が 1 文字）。1280px と 375px で見る。ブラウザが `auto-phrase` を持たなければ見出しは検査せず警告 |
 | `decision-facts` | 型が `facts=` で決める事実（`lp` は費用・期間・やめ方・データ・他人の個人情報・運営者・行き先・限界・フォント）が、outline の `facts:` に全部ある。各値は根拠の場所・「提案：質問」・「対象外：理由」のどれかで、空やテンプレートのままは落ちる。**`--repo` があるとき、根拠の場所は実在しなければ落ちる**：positioning の id（`prf-0001`。実在は `infoarch-author check` が見る）・`repo:` を付けた repo のパス（付けない値もパスとして読む。散文は「パスとして実在しない」で落ちる。絶対パス・`..`・repo の外へ出る symlink も落ちる）・`https://` の URL（取りに行かない）。`--repo` が無ければ実在は見ない「提案：」は落とさず数える（控えの `facts`・`blockers.open_facts`）。型が `facts=` を持たなければ検査しない。型の `omit_needs=` がある節（lp の `data`）を省いたとき、その事実（`data`・`third-party-data`）が**どちらも「対象外：理由」**でなければ落ちる（他人の個人情報を扱うのに節が無いページを通さない）。`ask_first=` の事実は、聞く事実の並び（`facts.open_ids`）の先頭に置く |
 | `proof-scope` | 型が `proof_scope=` を持つとき、`message.proofs` の各証拠に、outline の `proof_scope` の項目がそろっている。**証拠は `kind` で 2 種類**：`measurement`（既定。調べたこと：`who`・`n`・`when`・`how`）と `decision`（決めた・定義したこと。辞書の項・決定記録：`who`＝決めた人・`when`・`where`＝記録した場所。型の `proof_scope_decision=`）。`- {ref: …, who: …, n: …, when: …, how: …}`／`- {ref: …, kind: decision, who: …, when: …, where: …}`。欠けていれば・知らない `kind` なら落ちる。ページの文が元の範囲より広いかは機械では見えない（審査員が見る） |
-| `proof-refs` | 型が `proof_scope=` を持つとき、ページの `data-proof` の値が、outline の持つ ref（`message.proofs` と、`facts` の根拠の値）のどれかである。無い ref を指す印は落ちる（`message.proofs` に足して `proof_scope` を書くか、印を直す） |
+| `proof-refs` | 型が `proof_scope=` を持つとき、ページの `data-proof` の ref（複数なら空白で区切った 1 つずつ）が、すべて outline の持つ ref（`message.proofs` と、`facts` の根拠の値）のどれかである。無い ref を指す印は落ちる（`message.proofs` に足して `proof_scope` を書くか、印を直す） |
 | `fonts` | `--repo` があるとき。デザインの固定環境（`render-environment.json` の `fonts`・`remote_fonts.families`）が指す web フォントを、build folder に自前で置いている（`@font-face` の読めるファイルがある）。repo にファイルがあるのに置いていなければ落ち（写す元を出す）、repo にファイルが無いホスト指定のフォントは、outline の `facts.fonts` が「提案：…」のときだけ**逸脱として記録**して通る（ledger の `fonts.deviations`、聞く事実に数える）。「提案：」が無ければ落ちる（黙って別の書体にしない）。`file:` のフォントの読み込み失敗があれば落ちる（失敗した読み込みのある描画は無効） |
 | `required-runs` | `--repo` に `ux/design/` があるとき。必須の検査（下）が、`--receipts` の受け取り証ですべて走っている。走っていない・走れなかった・古いページを測ったものは「未測定」（exit 3）、赤は不合格 |
 

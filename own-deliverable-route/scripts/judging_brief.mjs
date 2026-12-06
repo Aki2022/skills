@@ -1,0 +1,210 @@
+// judging_brief.mjs — 審査員ごとの作業フォルダと、頼む文（prompt.md）を、設定（assets/judges.json）から作る。
+//   briefRun        役ごと・回ごとに <out>/<役>-<n>/ を作り、<out>/jobs.json に「立てる仕事」を書く（調整役は頼む文を書かない）。
+//   candidatesRun   審査員の返事から、確かめが要る所見の候補を <out>/vf-1/ に作る（確かめ役 vf に渡す）。
+// 渡すのは、設定の `gets` が挙げたものと、確認コードの画像・schema・prompt.md だけ。調整役のファイル
+// （identity.json・echo-key.json・page-text.txt・proof-map.json・handout.json）は、どこにも写さない。
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, cpSync, rmSync, statSync, copyFileSync } from 'node:fs';
+import { join, resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { InputError } from './outline_lib.mjs';
+import { POLICY, JUDGES_PATH, CRITERIA_PATH, RUBRIC_PATH, readJson, norm, evaluateRun, findingKey, verifyHandout, elementProofIds, readSource } from './judging_lib.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const SKILL = join(HERE, '..');
+const SCHEMA_PATH = join(SKILL, 'assets', 'judge-output.schema.json');
+const DEFAULT_TYPES = join(SKILL, 'references', 'types');
+const isStr = (v) => typeof v === 'string' && v.trim() !== '';
+
+export function loadJudges(path = JUDGES_PATH) {
+  const cfg = readJson(path, '審査員の設定（judges.json）');
+  if (!cfg.judges || typeof cfg.judges !== 'object' || !Array.isArray(cfg.allowed_models)) throw new InputError('審査員の設定（judges.json）に judges と allowed_models が要る');
+  return { cfg, dir: dirname(resolve(path)) };
+}
+
+function checkModels(cfg, roles) {
+  for (const role of roles) {
+    const j = cfg.judges[role];
+    if (!j) throw new InputError(`審査員の設定に ${role} が無い`);
+    if (!cfg.allowed_models.includes(j.model)) throw new InputError(`${role} のモデル「${j.model}」は許可された一覧（${cfg.allowed_models.join('・')}）に無い`);
+    if (!Number.isInteger(j.runs) || j.runs < 1) throw new InputError(`${role} の runs が 1 以上の整数でない`);
+  }
+}
+
+// {{名前}} を 1 回の走査で埋める（埋めた文の中の {{ }} は見ない）。埋める値が無い名前があれば止まる。
+export function fill(template, vars, what) {
+  const missing = new Set();
+  const text = template.replace(/\{\{\s*(\w+)\s*\}\}/g, (_, name) => { if (!Object.hasOwn(vars, name)) { missing.add(name); return ''; } return vars[name]; });
+  if (missing.size) throw new InputError(`${what} に、埋められない {{${[...missing].join('}}・{{')}}} がある`);
+  return text;
+}
+
+function checkPack(pack, { images = true } = {}) {
+  if (existsSync(join(pack, 'VOID.json'))) throw new InputError('この描画は無効（VOID.json がある）。審査員に渡さない');
+  const identPath = join(pack, 'identity.json');
+  if (!existsSync(identPath)) throw new InputError('identity.json が無い（render が成功した pack ではない）');
+  const ident = readJson(identPath, 'identity');
+  if (ident.void) throw new InputError('identity が void（無効な描画）');
+  const key = readJson(join(pack, 'echo-key.json'), 'echo の鍵（echo-key.json）');
+  if (images && !existsSync(join(pack, 'images'))) throw new InputError('pack に images/ が無い');
+  return { ident, key };
+}
+
+function checkHandout(pack, handout) {
+  const page = join(handout, 'page', 'index.html');
+  if (!existsSync(page)) throw new InputError(`handout に page/index.html が無い: ${handout}`);
+  const problems = verifyHandout(pack, page);
+  if (problems.length) throw new InputError(`handout が使えない: ${problems.join(' / ')}`);
+}
+
+function noStaleAnswers(out) {
+  const a = join(out, 'answers');
+  if (existsSync(a) && readdirSync(a).length) throw new InputError(`${a} に前の返事が残っている。新しい出力先を使う（前の返事を今の審査に混ぜない）`);
+}
+
+function copyNonce(pack, folder, role) {
+  const src = join(pack, 'nonce', `${role}.png`);
+  if (!existsSync(src)) throw new InputError(`確認コードの画像 nonce/${role}.png が pack に無い（render し直す）`);
+  mkdirSync(join(folder, 'nonce'), { recursive: true });
+  copyFileSync(src, join(folder, 'nonce', `${role}.png`));
+}
+
+// rubric.md から、その役の節と「点の付け方」だけを取り出す。
+export function rubricFor(role) {
+  const lines = readFileSync(RUBRIC_PATH, 'utf8').split('\n');
+  const sections = [];
+  let cur = null;
+  for (const l of lines) { if (/^## /.test(l)) { cur = { head: l, body: [l] }; sections.push(cur); } else if (cur) cur.body.push(l); }
+  const points = sections.find((s) => /^## 点の付け方/.test(s.head));
+  const mine = sections.find((s) => s.head.includes(`\`${role}\``));
+  if (!points || !mine) throw new InputError(`rubric.md に「点の付け方」か ${role} の節が無い`);
+  return `# 採点の項目とアンカー（${role}）\n\n${points.body.join('\n').trimEnd()}\n\n${mine.body.join('\n').trimEnd()}\n`;
+}
+
+const priorBlock = (role, prev, detail) => {
+  if (!prev || role === 'r1') return '';
+  const kinds = POLICY.roles[role]?.kinds ?? [];
+  const overlap = (t) => detail && t && (norm(t).includes(norm(detail)) || norm(detail).includes(norm(t)));
+  const items = (prev.confirmed_findings ?? []).filter((f) => kinds.includes(f?.kind)).map((f) => {
+    const where = f.quote ? (overlap(f.quote) ? '（見出しの文なので引用を略す）' : `「${f.quote}」`) : f.section ? `節 ${f.section}` : f.image ? `画像 ${f.image}` : '';
+    return where ? `- ${f.kind}: ${where}` : null;
+  }).filter(Boolean);
+  if (!items.length) return '';
+  return `前の巡で確定した所見（直ったかを見る。新しい所見も探す）：\n${items.join('\n')}`;
+};
+
+function copyDir(src, dest) {
+  if (!existsSync(src) || !statSync(src).isDirectory()) throw new InputError(`フォルダが無い: ${src}`);
+  cpSync(src, dest, { recursive: true });
+}
+
+export function briefRun({ pack, out, handout = null, target = null, types = null, note = '', prev = null, judges = null }) {
+  const { key } = checkPack(pack);
+  const { cfg, dir: cfgDir } = loadJudges(judges ?? JUDGES_PATH);
+  const roles = Object.keys(cfg.judges).filter((r) => r !== 'vf');
+  checkModels(cfg, roles);
+  const gets = new Set(roles.flatMap((r) => cfg.judges[r].gets ?? []));
+  const known = new Set(['images', 'nonce', 'page', 'sources', 'types', 'target', 'rubric', 'criteria']);      // nonce はどの役にも必ず渡す（下で別に置く）
+  for (const g of gets) if (!known.has(g)) throw new InputError(`審査員の設定の gets に、知らない「${g}」がある`);
+  if ((gets.has('page') || gets.has('sources')) && !handout) throw new InputError('--handout が要る（page や sources を渡す審査員がいる）');
+  if (gets.has('target') && !target) throw new InputError('--target が要る（対象の読み手を渡す審査員がいる。outline の target を、職種と状況の 2〜3 行に言い直して target.txt に置く）');
+  if (target && !existsSync(target)) throw new InputError(`target を読めない: ${target}`);
+  if (handout) checkHandout(pack, handout);
+  const typesDir = types ? resolve(types) : DEFAULT_TYPES;
+  if (gets.has('types') && !existsSync(typesDir)) throw new InputError(`型のフォルダが無い: ${typesDir}`);
+  const prior = prev ? readJson(prev, '前の巡の判定') : null;
+  const commonTemplate = readFileSync(join(cfgDir, 'judge-prompts', '_common.md'), 'utf8');
+  const outAbs = resolve(out);
+  noStaleAnswers(outAbs);
+
+  // 先に全部の頼む文を組む（埋められないものがあれば、何も書かずに止まる）
+  const plan = [];
+  for (const role of roles) {
+    const j = cfg.judges[role];
+    const template = readFileSync(join(cfgDir, j.prompt), 'utf8');
+    const k = key.roles?.[role];
+    if (!k) throw new InputError(`echo-key.json に ${role} の鍵が無い`);
+    for (let n = 1; n <= j.runs; n++) {
+      const id = `${role}-${n}`;
+      const folder = join(outAbs, id), answer = join(outAbs, 'answers', `${id}.json`);
+      const via = j.gets.includes('page') ? '画像かページ' : '画像';
+      const vars = {
+        persona: j.persona, folder, answer_path: answer, role,
+        detail_instruction: `ページの上から ${k.detail_index} 番目の見出し（h1〜h3）の文字を、${via}から読んで写す`,
+        build_note: isStr(note) ? note.trim() : '', prior_findings: priorBlock(role, prior, k.detail),
+      };
+      vars.common = fill(commonTemplate, vars, 'judge-prompts/_common.md');
+      plan.push({ id, role, j, folder, answer, prompt: fill(template, vars, j.prompt) });
+    }
+  }
+  mkdirSync(join(outAbs, 'answers'), { recursive: true });
+  const jobs = [];
+  for (const p of plan) {
+    rmSync(p.folder, { recursive: true, force: true });
+    mkdirSync(p.folder, { recursive: true });
+    for (const g of p.j.gets) {
+      if (g === 'images') copyDir(join(pack, 'images'), join(p.folder, 'images'));
+      else if (g === 'page') { mkdirSync(join(p.folder, 'page')); copyFileSync(join(handout, 'page', 'index.html'), join(p.folder, 'page', 'index.html')); }
+      else if (g === 'sources') { mkdirSync(join(p.folder, 'sources')); if (existsSync(join(handout, 'sources'))) cpSync(join(handout, 'sources'), join(p.folder, 'sources'), { recursive: true }); }
+      else if (g === 'types') copyDir(typesDir, join(p.folder, 'types'));
+      else if (g === 'target') copyFileSync(target, join(p.folder, 'target.txt'));
+      else if (g === 'rubric') writeFileSync(join(p.folder, 'rubric.md'), rubricFor(p.role));
+      else if (g === 'criteria') copyFileSync(CRITERIA_PATH, join(p.folder, 'criteria.md'));
+    }
+    copyNonce(pack, p.folder, p.role);
+    copyFileSync(SCHEMA_PATH, join(p.folder, 'schema.json'));
+    writeFileSync(join(p.folder, 'prompt.md'), p.prompt);
+    jobs.push({ id: p.id, role: p.role, model: p.j.model, folder: p.folder, prompt: join(p.folder, 'prompt.md'), answer: p.answer });
+  }
+  writeFileSync(join(outAbs, 'jobs.json'), JSON.stringify(jobs, null, 2) + '\n');
+  return { jobs, out: outAbs };
+}
+
+export function candidatesRun({ judging, pack, out, handout = null, repo = null, judges = null }) {
+  const { key } = checkPack(pack, { images: false });
+  if (!key.roles?.vf?.nonce) throw new InputError('echo-key.json に vf の確認コードが無い（render し直す）');
+  const { cfg, dir: cfgDir } = loadJudges(judges ?? JUDGES_PATH);
+  checkModels(cfg, ['vf']);
+  const e = evaluateRun({ dir: judging, pack, repo });
+  const cands = e.candidates;
+  const outAbs = resolve(out);
+  noStaleAnswers(outAbs);
+  mkdirSync(outAbs, { recursive: true });
+  const folder = join(outAbs, 'vf-1');
+  rmSync(folder, { recursive: true, force: true });
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(outAbs, 'candidates-key.json'), JSON.stringify(Object.fromEntries(cands.map((c) => [c.id, findingKey(c.f)])), null, 2) + '\n');
+  const list = cands.map((c) => ({ id: c.id, kind: c.f.kind, quote: c.f.quote, section: c.f.section, source: c.f.source, source_quote: c.f.source_quote, note: c.f.note, reported_by: c.reported_by.length }));
+  writeFileSync(join(folder, 'candidates.json'), JSON.stringify({ candidates: list }, null, 2) + '\n');
+  if (!cands.length) { writeFileSync(join(outAbs, 'jobs.json'), '[]\n'); return { count: 0, jobs: [], notes: e.notes }; }
+
+  const j = cfg.judges.vf;
+  const gets = j.gets ?? [];
+  if ((gets.includes('page') || gets.includes('sources')) && !handout) throw new InputError('--handout が要る（確かめ役に page と sources を渡す）');
+  if (handout) checkHandout(pack, handout);
+  const answer = join(outAbs, 'answers', 'vf-1.json');
+  const vars = { persona: j.persona, folder, answer_path: answer, role: 'vf', detail_instruction: '（確かめ役は見出しを写さない。確認コードだけ）', build_note: '', prior_findings: '' };
+  vars.common = fill(readFileSync(join(cfgDir, 'judge-prompts', '_common.md'), 'utf8'), vars, 'judge-prompts/_common.md');
+  const prompt = fill(readFileSync(join(cfgDir, j.prompt), 'utf8'), vars, j.prompt);
+  for (const g of gets) {
+    if (g === 'page') { mkdirSync(join(folder, 'page')); copyFileSync(join(handout, 'page', 'index.html'), join(folder, 'page', 'index.html')); }
+    else if (g === 'sources') { mkdirSync(join(folder, 'sources')); if (existsSync(join(handout, 'sources'))) cpSync(join(handout, 'sources'), join(folder, 'sources'), { recursive: true }); }
+    else if (g === 'criteria') copyFileSync(CRITERIA_PATH, join(folder, 'criteria.md'));
+    else if (g !== 'candidates' && g !== 'nonce') throw new InputError(`確かめ役の gets に、渡せない「${g}」がある`);
+  }
+  // 候補の文に付いた印の引き先は、審査員向けの上限で切らずに渡す（確かめ役はフォルダの外を読めず、切れた先を確かめられない）。
+  if (repo && gets.includes('sources') && gets.includes('page')) {
+    const html = readFileSync(join(handout, 'page', 'index.html'), 'utf8');
+    const map = readJson(join(pack, 'proof-map.json'), '印の一覧（proof-map.json）').proofs ?? {};
+    const ids = new Set(cands.flatMap((c) => [...(c.f.quote ? elementProofIds(html, c.f.quote) : []), c.f.source].filter(Boolean)));
+    for (const id of ids) {
+      if (!map[id]) continue;
+      try { writeFileSync(join(folder, 'sources', `${id}.txt`), readSource(map[id], repo, { cap: POLICY.verify_source_cap_bytes }).text); } catch { /* 読めない引き先は、handout の写し（読めない旨の文）のまま */ }
+    }
+  }
+  copyNonce(pack, folder, 'vf');
+  writeFileSync(join(folder, 'prompt.md'), prompt);
+  mkdirSync(join(outAbs, 'answers'), { recursive: true });
+  const jobs = [{ id: 'vf-1', role: 'vf', model: j.model, folder, prompt: join(folder, 'prompt.md'), answer }];
+  writeFileSync(join(outAbs, 'jobs.json'), JSON.stringify(jobs, null, 2) + '\n');
+  return { count: cands.length, jobs, notes: e.notes };
+}

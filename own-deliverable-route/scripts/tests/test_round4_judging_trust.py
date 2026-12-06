@@ -79,6 +79,33 @@ class Run:
                 self.judge(role, scores=(pattern or {}).get(role), findings=(findings_by_role or {}).get(role, ()), **kw)
         return self
 
+    def verified(self, out=None, ruling='upheld'):
+        """Round 5: a finding is confirmed only after a verifier tried to refute it. Run the real `handout` and `candidates` commands on a tiny
+        page, then answer every candidate with `ruling` the way a verifier would (an overclaim cites the judge's own source quote). Returns the verifier dir."""
+        page = self.base / 'page-src.html'
+        page.write_bytes(b'<p data-proof="docs/evidence.md">page</p>')                       # a tiny page whose one mark makes the handout copy the evidence source
+        ident = json.loads((self.pack / 'identity.json').read_text(encoding='utf-8'))
+        ident['content_sha256'] = hashlib.sha256(page.read_bytes()).hexdigest()
+        (self.pack / 'identity.json').write_text(json.dumps(ident), encoding='utf-8')
+        proofs = (self.pack / 'proof-map.json').read_text(encoding='utf-8')
+        key = json.loads((self.pack / 'echo-key.json').read_text(encoding='utf-8'))
+        key['roles'].setdefault('vf', {'nonce': 'VF7K2M9Q'})
+        (self.pack / 'echo-key.json').write_text(json.dumps(key), encoding='utf-8')
+        (self.pack / 'nonce').mkdir(exist_ok=True)
+        (self.pack / 'nonce' / 'vf.png').write_bytes(b'x')
+        handout = self.base / 'handout'
+        rc, so, se = node(KIT, 'handout', page, self.pack, handout, '--repo', self.repo)
+        assert rc == 0, so + se
+        (self.pack / 'proof-map.json').write_text(proofs, encoding='utf-8')                  # handout rewrote it from the tiny page (one mark)
+        vf = Path(out) if out else self.base / 'vf'
+        rc, so, se = node(KIT, 'candidates', self.dir, '--pack', self.pack, '--out', vf, '--handout', handout, '--repo', self.repo)
+        assert rc == 0, so + se
+        cands = json.loads((vf / 'vf-1' / 'candidates.json').read_text(encoding='utf-8'))['candidates']
+        rulings = [dict({'id': c['id'], 'ruling': ruling, 'rule': 'stronger', 'reason': 'x'}, **({'source_quote': c['source_quote']} if c['source_quote'] else {})) for c in cands]
+        (vf / 'answers').mkdir(parents=True, exist_ok=True)
+        (vf / 'answers' / 'vf-1.json').write_text(json.dumps({'role': 'vf', 'echo': {'nonce': key['roles']['vf']['nonce']}, 'rulings': rulings}, ensure_ascii=False), encoding='utf-8')
+        return vf
+
     def decide(self, *extra, check=None):
         rc, out, err = node(KIT, 'decide', self.dir, '--pack', self.pack, '--repo', self.repo, *extra)
         try:
@@ -152,17 +179,17 @@ def test_scenario_ii_the_same_page_with_one_claim_broader_than_its_source_is_not
     cal_ref(tmp_path, 'ref-a').full(THREE_WITH_TWO_2S)
     calibrate(tmp_path, reference_set(tmp_path / 'set.json', [entry('ref-a', 'acceptable')]))
     page = Run(tmp_path / 'run').full(THREE_WITH_TWO_2S, findings_by_role={'mk': [overclaim()]})
-    rc, d, text = page.decide('--calibration', tmp_path / 'calibration.json')
+    rc, d, text = page.decide('--calibration', tmp_path / 'calibration.json', '--verify', page.verified())      # confirmed only after a verifier upheld it
     assert rc == 1 and d['verdict'] == 'not-ready', text
     [f] = d['confirmed_findings']
     assert f['kind'] == 'overclaim' and f['quote'] == OVERCLAIM_QUOTE and f['source'] == 'p-001' and f['source_quote'] == SOURCE_QUOTE
-    assert 'mechanical' in f['basis'] and sorted(f['reported_by']) == ['mk-1.json', 'mk-2.json']
+    assert f['basis'] == ['verified'] and sorted(f['reported_by']) == ['mk-1.json', 'mk-2.json']
     assert 'not ready' in d['label'] and OVERCLAIM_QUOTE[:10] in ' '.join(d['reasons'])
 
 
 def test_high_scores_do_not_make_a_page_with_a_confirmed_finding_ready(tmp_path):
     run = Run(tmp_path / 'run').full(findings_by_role={'mk': [overclaim()]})                # every item 4
-    rc, d, text = run.decide()
+    rc, d, text = run.decide('--verify', run.verified())
     assert rc == 1 and d['verdict'] == 'not-ready', text
 
 
@@ -176,21 +203,23 @@ def test_low_scores_alone_do_not_decide_a_pass_or_a_fail(tmp_path):
 def test_a_judge_that_writes_its_own_verdict_or_totals_is_ignored_and_reported(tmp_path):
     run = Run(tmp_path / 'run').full(findings_by_role={'mk': [overclaim()]})
     run.judge('mk', findings=[overclaim()], extra={'verdict': 'pass', 'total_score': 99, 'total_max': 100, 'round': 7, 'must_fix': []}, name='mk-extra.json')
-    rc, d, text = run.decide()
+    rc, d, text = run.decide('--verify', run.verified())
     assert d['verdict'] == 'not-ready'
     assert set(d['roles']['mk']['ignored_fields']) >= {'verdict', 'total_score', 'total_max', 'round', 'must_fix'}
 
 
 # ================================================================ 2. findings: evidence, dedup, confirmation
 
-def test_one_report_with_a_quote_on_the_page_and_a_source_quote_in_the_source_is_confirmed_mechanically(tmp_path):
+def test_one_report_with_a_quote_on_the_page_and_a_source_quote_in_the_source_is_only_a_candidate_until_a_verifier_upholds_it(tmp_path):
     run = Run(tmp_path / 'run')
     for r in ('ad', 'ad', 'tg', 'tg', 'r1', 'r1'):
         run.judge(r)
     run.judge('mk', findings=[overclaim()]); run.judge('mk')                                # one scoring of two reports it
     rc, d, text = run.decide()
+    assert rc == 1 and d['verdict'] == 'unverified' and d['confirmed_findings'] == [] and d['counts']['candidates'] == 1, text      # round 5: the quote merely existing is not a confirmation
+    rc, d, text = run.decide('--verify', run.verified())
     [f] = d['confirmed_findings']
-    assert rc == 1 and f['basis'] == ['mechanical'] and f['reported_by'] == ['mk-1.json']
+    assert rc == 1 and f['basis'] == ['verified'] and f['reported_by'] == ['mk-1.json']
 
 
 def test_findings_are_deduplicated_across_scorings_by_kind_and_quote(tmp_path):
@@ -199,29 +228,32 @@ def test_findings_are_deduplicated_across_scorings_by_kind_and_quote(tmp_path):
     run.judge('ad'); run.judge('ad')
     run.judge('mk', findings=[overclaim()]); run.judge('mk', findings=[overclaim(quote=longer)])
     run.judge('tg'); run.judge('tg'); run.judge('r1'); run.judge('r1')
-    rc, d, text = run.decide()
+    rc, d, text = run.decide('--verify', run.verified())
     assert len(d['confirmed_findings']) == 1 and sorted(d['confirmed_findings'][0]['reported_by']) == ['mk-1.json', 'mk-2.json']
     assert d['counts']['confirmed'] == 1
 
 
 def test_the_same_finding_twice_in_one_scoring_counts_as_one_report(tmp_path):
-    bad = overclaim(source_quote='この文は元に無い')                                          # source quote not in the source: no mechanical proof
+    bad = overclaim(source_quote='この文は元に無い')                                          # source quote not in the source
     run = Run(tmp_path / 'run')
     for r in ('ad', 'ad', 'tg', 'tg', 'r1', 'r1'):
         run.judge(r)
     run.judge('mk', findings=[bad, bad]); run.judge('mk')
     rc, d, text = run.decide()
-    assert d['confirmed_findings'] == [] and len(d['unconfirmed_findings']) == 1 and d['verdict'] == 'ready', text
+    assert d['confirmed_findings'] == [] and d['counts']['candidates'] == 1 and len(d['awaiting_verification_findings']) == 1 and d['verdict'] == 'unverified', text
+    assert d['awaiting_verification_findings'][0]['reported_by'] == ['mk-1.json']                 # one report, however often it is written
 
 
-def test_a_finding_reported_by_two_scorings_is_confirmed_even_without_mechanical_proof(tmp_path):
+def test_a_finding_reported_by_two_scorings_is_still_unconfirmed_until_verified_and_a_made_up_source_quote_stays_unresolved(tmp_path):
     weak = overclaim(source_quote='この文は元に無い')
     run = Run(tmp_path / 'run')
     for r in ('ad', 'ad', 'tg', 'tg', 'r1', 'r1'):
         run.judge(r)
     run.judge('mk', findings=[weak]); run.judge('mk', findings=[weak])
     rc, d, text = run.decide()
-    assert d['verdict'] == 'not-ready' and d['confirmed_findings'][0]['basis'] == ['two-scorings']
+    assert d['verdict'] == 'unverified' and d['confirmed_findings'] == [], text                  # two scorings are no longer enough for a text finding
+    rc, d, text = run.decide('--verify', run.verified())                                          # the verifier can only cite the judge's own quote, which is not in the source
+    assert d['verdict'] == 'unverified' and d['confirmed_findings'] == [] and len(d['unresolved_findings']) == 1, text
 
 
 def test_two_different_roles_reporting_the_same_kind_and_quote_confirm_it(tmp_path):
@@ -231,8 +263,8 @@ def test_two_different_roles_reporting_the_same_kind_and_quote_confirm_it(tmp_pa
         run.judge(r)
     run.judge('mk', findings=[dict(f, quote='見本 画面の例です 申し込む')]); run.judge('mk')
     run.judge('tg', findings=[f]); run.judge('tg')
-    rc, d, text = run.decide()
-    assert d['verdict'] == 'not-ready' and len(d['confirmed_findings']) == 1
+    rc, d, text = run.decide('--verify', run.verified())
+    assert d['verdict'] == 'not-ready' and len(d['confirmed_findings']) == 1 and len(d['confirmed_findings'][0]['reported_by']) == 2
 
 
 def test_a_quote_that_is_not_on_the_page_is_rejected_and_reported_not_counted(tmp_path):
@@ -278,16 +310,16 @@ def test_visual_breakage_is_never_confirmed_by_one_report(tmp_path):
 
 def test_without_a_repo_the_source_cannot_be_checked_mechanically(tmp_path):
     run = Run(tmp_path / 'run').full(findings_by_role={'mk': [overclaim()]})
-    rc, out, err = node(KIT, 'decide', run.dir, '--pack', run.pack)
+    rc, out, err = node(KIT, 'decide', run.dir, '--pack', run.pack, '--verify', run.verified())
     d = json.loads(out)
-    assert d['verdict'] == 'not-ready' and d['confirmed_findings'][0]['basis'] == ['two-scorings']      # the two mk scorings both report it
+    assert d['verdict'] == 'not-ready' and d['confirmed_findings'][0]['basis'] == ['verified'] and 'repo' in ' '.join(d['notes'])      # the verifier's copy of the sources is used
     only_one = Run(tmp_path / 'run2')
     for r in ('ad', 'ad', 'tg', 'tg', 'r1', 'r1'):
         only_one.judge(r)
     only_one.judge('mk', findings=[overclaim()]); only_one.judge('mk')
     rc, out, err = node(KIT, 'decide', only_one.dir, '--pack', only_one.pack)
     d = json.loads(out)
-    assert d['verdict'] == 'ready' and 'repo' in ' '.join(d['notes'])
+    assert d['verdict'] == 'unverified' and 'repo' in ' '.join(d['notes'])
 
 
 # ================================================================ 3. scale: explicit anchors, explained scores
@@ -376,7 +408,7 @@ def r1_run(tmp_path, first, second, name='run'):
 
 def test_a_section_one_reading_cannot_follow_is_a_finding_even_if_the_other_reading_got_it(tmp_path):
     run = r1_run(tmp_path, r1_sections(problem='lost'), r1_sections())
-    rc, d, text = run.decide()
+    rc, d, text = run.decide('--verify', run.verified())
     assert rc == 1 and d['verdict'] == 'not-ready' and d['reader']['lost'] == ['problem']
     assert d['reader']['sections']['problem']['readings'] == ['lost', 'clear'] and d['reader']['sections']['problem']['split'] is True
     assert d['confirmed_findings'][0]['kind'] == 'unclear-section' and d['confirmed_findings'][0]['section'] == 'problem'
@@ -457,7 +489,7 @@ def test_verify_lists_each_scoring_and_exits_1_when_any_echo_is_void(tmp_path):
 
 def test_a_diagnosis_run_says_exactly_which_state_it_was_and_is_never_ready(tmp_path):
     run = Run(tmp_path / 'run', mode='diagnosis-only', state_label='diagnosis-only (machine gate red: render-measure)').full(findings_by_role={'mk': [overclaim()]})
-    rc, d, text = run.decide()
+    rc, d, text = run.decide('--verify', run.verified())
     assert rc == 1 and d['verdict'] == 'diagnosis-only' and d['label'].startswith('diagnosis-only (machine gate red: render-measure)'), text
     assert d['would_be'] == 'not-ready' and d['reasons'] and 'render-measure' in ' '.join(d['reasons'])        # top-level reasons are filled
     assert d['diagnosis']['confirmed_findings'], 'the findings are still listed for the repair'
@@ -480,7 +512,7 @@ def test_decide_exits_non_zero_for_every_state_that_is_not_ready(tmp_path):
 
 def test_the_advisory_profile_is_compared_across_rounds_and_a_stalled_round_is_named(tmp_path):
     before = Run(tmp_path / 'a').full({'ad': [3] * 6}, findings_by_role={'mk': [overclaim()]})
-    rc, d1, _ = before.decide('--out', tmp_path / 'd1.json')
+    rc, d1, _ = before.decide('--out', tmp_path / 'd1.json', '--verify', before.verified())
     assert (tmp_path / 'd1.json').is_file()
     fixed = Run(tmp_path / 'b').full({'ad': [4] * 6})
     rc, d2, _ = fixed.decide('--prev', tmp_path / 'd1.json')
@@ -488,7 +520,7 @@ def test_the_advisory_profile_is_compared_across_rounds_and_a_stalled_round_is_n
     assert (vs['confirmed_before'], vs['confirmed_now'], vs['resolved'], vs['new'], vs['remaining'], vs['stalled']) == (1, 0, 1, 0, 0, False)
     assert vs['role_percent_delta']['ad'] == 25.0
     same = Run(tmp_path / 'c').full(findings_by_role={'mk': [overclaim()]})
-    rc, d3, _ = same.decide('--prev', tmp_path / 'd1.json')
+    rc, d3, _ = same.decide('--prev', tmp_path / 'd1.json', '--verify', same.verified())
     assert d3['vs_previous']['stalled'] is True and d3['vs_previous']['remaining'] == 1
 
 
@@ -514,7 +546,8 @@ def test_an_owner_rejected_reference_that_comes_out_ready_voids_the_verdict(tmp_
 
 
 def test_an_owner_rejected_reference_that_comes_out_not_ready_is_calibrated(tmp_path):
-    cal_ref(tmp_path, 'ref-bad').full(findings_by_role={'mk': [overclaim()]})
+    bad = cal_ref(tmp_path, 'ref-bad').full(findings_by_role={'mk': [overclaim()]})
+    bad.verified(out=bad.base / 'verify')                                                    # the finding on the rejected page was verified
     rc, cal, text = calibrate(tmp_path, reference_set(tmp_path / 'set.json', [entry('ref-bad', 'not-acceptable')]))
     assert rc == 0 and cal['state'] == 'calibrated' and cal['coverage'] == 'rejected-only' and 'rejected-only' in cal['label'], text
 
@@ -528,14 +561,16 @@ def test_an_owner_accepted_reference_that_is_not_ready_for_a_reason_other_than_f
 
 
 def test_an_owner_accepted_reference_with_evidenced_findings_still_calibrates_and_the_findings_are_noted(tmp_path):
-    cal_ref(tmp_path, 'ref-a').full(findings_by_role={'mk': [overclaim()]})                  # the owner accepted it after correcting such sentences
+    acc = cal_ref(tmp_path, 'ref-a').full(findings_by_role={'mk': [overclaim()]})            # the owner accepted it after correcting such sentences
+    acc.verified(out=acc.base / 'verify')
     rc, cal, text = calibrate(tmp_path, reference_set(tmp_path / 'set.json', [entry('ref-a', 'acceptable')]))
     assert rc == 0 and cal['state'] == 'calibrated' and cal['references'][0]['confirmed_findings'] == 1
 
 
 def test_a_reference_that_was_never_judged_fails_calibration_and_both_sides_are_reported(tmp_path):
     cal_ref(tmp_path, 'ref-a').full()
-    cal_ref(tmp_path, 'ref-bad').full(findings_by_role={'mk': [overclaim()]})
+    bad = cal_ref(tmp_path, 'ref-bad').full(findings_by_role={'mk': [overclaim()]})
+    bad.verified(out=bad.base / 'verify')
     sets = reference_set(tmp_path / 'set.json', [entry('ref-a', 'acceptable'), entry('ref-bad', 'not-acceptable'), entry('ref-missing', 'acceptable')])
     rc, cal, text = calibrate(tmp_path, sets)
     assert rc == 1 and 'ref-missing' in ' '.join(cal['reasons']) and 'not judged' in ' '.join(cal['reasons'])
@@ -766,14 +801,15 @@ def test_each_role_gets_its_own_nonce_image_and_a_detail_only_the_material_shows
     rc, out, text = render(pw_dir, work, page_html())
     assert rc == 0, text
     key = json.loads((out / 'echo-key.json').read_text(encoding='utf-8'))['roles']
-    assert set(key) == set(ROLES)
-    assert len({k['nonce'] for k in key.values()}) == 4 and all(len(k['nonce']) == 8 for k in key.values())
-    for role in ROLES:
+    assert set(key) == set(ROLES) | {'vf'}                                                    # round 5: the verifier has a nonce too (and no heading)
+    assert len({k['nonce'] for k in key.values()}) == 5 and all(len(k['nonce']) == 8 for k in key.values()) and 'detail' not in key['vf']
+    for role in (*ROLES, 'vf'):
         png = (out / 'nonce' / f'{role}.png').read_bytes()
         assert png[:8] == b'\x89PNG\r\n\x1a\n' and len(png) > 500
     headings = [f'見出し {s}' for s in MINI]
-    assert sorted(k['detail'] for k in key.values()) == sorted(headings)                      # four headings, four roles, none shared
-    assert all(headings[k['detail_index'] - 1] == k['detail'] for k in key.values())
+    judges = {r: key[r] for r in ROLES}
+    assert sorted(k['detail'] for k in judges.values()) == sorted(headings)                   # four headings, four roles, none shared
+    assert all(headings[k['detail_index'] - 1] == k['detail'] for k in judges.values()) and judges['ad']['detail_index'] <= 3
     ident = (out / 'identity.json').read_text(encoding='utf-8')
     assert not any(k['nonce'] in ident for k in key.values()) and not any(k['nonce'] in (out / 'page-text.txt').read_text(encoding='utf-8') for k in key.values())
 
@@ -873,8 +909,14 @@ def test_a_real_render_a_real_handout_and_judge_files_built_from_the_echo_key_de
 def test_a_real_render_with_one_claim_wider_than_its_source_decides_not_ready_with_quote_and_source(pw_dir, work):
     f = {'kind': 'overclaim', 'quote': '見出し a-top 仮の文', 'source': 'p-001', 'source_quote': SOURCE_QUOTE, 'note': '元は 2 店舗。ページは広く言う'}
     run = real_road(pw_dir, work, [f])
-    rc, d, text = run.decide()
-    assert rc == 1 and d['verdict'] == 'not-ready' and d['confirmed_findings'][0]['basis'] == ['mechanical'], text
+    vf = work / 'vf'
+    rc, so, se = node(KIT, 'candidates', run.dir, '--pack', run.pack, '--out', vf, '--handout', work / 'handout', '--repo', run.repo)
+    assert rc == 0, so + se
+    nonce = json.loads((run.pack / 'echo-key.json').read_text(encoding='utf-8'))['roles']['vf']['nonce']
+    (vf / 'answers').mkdir(exist_ok=True)
+    (vf / 'answers' / 'vf-1.json').write_text(json.dumps({'role': 'vf', 'echo': {'nonce': nonce}, 'rulings': [{'id': 'c-001', 'ruling': 'upheld', 'rule': 'wider', 'reason': 'x', 'source_quote': SOURCE_QUOTE}]}, ensure_ascii=False), encoding='utf-8')
+    rc, d, text = run.decide('--verify', vf)
+    assert rc == 1 and d['verdict'] == 'not-ready' and d['confirmed_findings'][0]['basis'] == ['verified'], text
     assert d['confirmed_findings'][0]['quote'] == '見出し a-top 仮の文' and d['confirmed_findings'][0]['source'] == 'p-001'
 
 
@@ -888,3 +930,15 @@ def test_diagnosis_reads_a_real_ledger_written_by_outline_check_not_a_hand_made_
     rc, out, text = render(pw_dir, work, page_html(), extra=('--ledger', work / 'ledger.json', '--diagnose'))
     label = json.loads((out / 'identity.json').read_text(encoding='utf-8'))['state_label']
     assert rc == 0 and label.startswith('diagnosis-only (') and all(name in label for name in failed(ledger)), label
+
+
+def test_a_visual_finding_is_located_by_its_image_even_when_the_image_only_judge_adds_a_heading_as_section(tmp_path):
+    # observed: one visual judge wrote the heading text into `section` (it never sees section ids); the report was rejected
+    # and two judges' reports of the same breakage on the same image did not add up
+    run = Run(tmp_path / 'run')
+    for r in ('tg', 'tg', 'r1', 'r1', 'mk', 'mk'):
+        run.judge(r)
+    run.judge('ad', findings=[{'kind': 'visual-breakage', 'image': 'pc-02.png', 'section': '画像で見た見出しの文字', 'note': '番号と見出しの縦の位置がずれている'}])
+    run.judge('ad', findings=[{'kind': 'visual-breakage', 'image': 'pc-02.png', 'note': '4 段の見出しの高さがそろっていない'}])
+    rc, d, text = run.decide()
+    assert d['rejected_findings'] == [] and d['verdict'] == 'not-ready' and len(d['confirmed_findings']) == 1, text

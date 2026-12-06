@@ -475,7 +475,16 @@ grep で旧名が 0 件であることを別に確かめる。
 ### lint
 
 `scripts/skill_lint.sh` の S9 が3点を検査する — 接頭辞が `own-` か、語数が所属と一致するか、
-末尾が動詞か。第三者ミラー（`cloudflare-*` `google-*` 等）は対象外。
+末尾が動詞か。
+
+**自前か第三者かは接頭辞ではなく台帳（`mirrors.yaml`）で決める。** 正典 root では `mirrors:` に
+載る第三者（`cloudflare-*` `google-*` 等）と `retired:` の退役名だけが対象外で、**残りの skill は
+接頭辞に関わらず全て自前として検査する**。接頭辞なしで作った skill は S9 で赤くなる。直し方は
+自前なら `own-<対象>-<動作>` へ改名、第三者なら `mirror_skill.py` で台帳に載せる。台帳の状態を
+機械で判定できないとき（`mirrors:` と `retired:` の両方に載る名前、台帳が読めない・解析できない）は
+自前として扱い（fail closed）、解析エラーは `FAIL S9 mirrors.yaml:` として出す。台帳の読み取りは
+`scripts/skill_catalog.py` の `parse_manifest` を使い、lint 側に別の解析器を持たない。台帳を持たない
+root（リポジトリ固有）は従来どおり `own-*` `origin-*` だけを検査する。
 
 規則の根拠と却下案は biz_ops の `ADR-20260915-unify-skill-naming-to-object-action`。
 

@@ -41,8 +41,8 @@
 7. **自分で見る。** 画面の画像を撮り、カンプと並べて見る。見るのは 4 つ：LP に見えるか（社内の資料に見えないか）／節ごとに主役が 1 つあるか（とくに後半）／カンプの絵の役が埋まっているか／狭い画面で主役が見えているか。足りなければ 6 に戻る。次に、読み手になって上から読み、日本語として不自然な文、長すぎる文、意味の取りにくい語を直す。
 8. **審査に通す。** `references/judging.md` のとおり、次の順：
    - **機械の門**：必須の 3 つ（pre-build＝`preflight.py`・static-audit＝`audit_html.py`・render-measure＝`measure_render.mjs`、LP は profile `lp`。`.resolved/web.json` が無ければ L0 で作る）を `required_runs.mjs record` で包んで流し、`outline_check.mjs auto outline.yaml index.html --repo <repo> --receipts receipts.json --ledger ledger.json` を通す（コマンドは `outline-check.md`）。落ちた検査は直してから進む。**走っていない必須の検査は未測定（exit 3）**で、合格にしない。`ux/design/` が無い repo だけ必須の対象外で、「確かめていない」と報告する。落ちた `design-palette` の色がすべて核（提案）の token の色なら、核が採られるまでの既知の赤として控えに書く。
-   - **draft**：台帳の `verdict` が `draft`（決まっていない事実が `lp.md` の線を超えた）なら、審査は診断のためだけ。結果の行も報告の先頭も `draft` と書き、合格・不合格にしない。
-   - **審査員 3 人と初見の読者 1 人**（別々の agent。`judging.md`。調整役が `judging_kit.mjs` で 1 度だけ描いて、同じ画像を渡す。台帳の `judging` が `blocked` の間は立てない）：`own-output-eval` の器で、合格の線に届くまで直す（上限 3 巡）。作った本人は採点しない。巡ごとの直しは、ページのミスと表記だけ。型や手順書に及ぶ指摘は保留の一覧に、オーナーにしか埋められないものは質問に積む。
+   - **draft・赤・未測定**：審査は診断だけ。台帳は書き換えず `render --diagnose`。結果の行は `diagnosis-only (…)`（合否なし）。
+   - **審査員**（`ad`・`mk`・`tg`・`r1`。役ごとに別の agent で 2 回。`judging.md`・`judging-kit.md`）：調整役が 1 度だけ描き、役ごとの材料だけを渡す。`judging` が `blocked` の間は立てない。**判定は `decide` が、確定した所見で出す。点は参考値**。基準ページ（`ux/judging/`）があれば先に `calibrate`。所見が無くなるまで直す（上限 3 巡）。直しはページのミスと表記だけ。型や手順書に及ぶ指摘は保留に、オーナーにしか埋められないものは質問に積む。
    - 問いごとの「このページで答えられるか」の判定（Jev）は、道具が無い間は飛ばし、飛ばしたと報告する。
    - 外の基準（広告審査・法務・SEO・計測・a11y）は `playbooks/check.md` の順で当てる。**1 で規制のある分野と決めた題材では必須**（`own-website-audit` の外部基準。指摘は直すか保留に積む）。
 9. **控えをそろえる。** 8 の `ledger.json` が、節の一覧（outline と合っているか）、事実の文と引き先の一覧、提案・見本の一覧、行動の一覧を書き出している。`direction.md` の控えは、これを写す。outline と違う節があれば、outline を直すか、ページを直す。

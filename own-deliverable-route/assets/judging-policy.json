@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "comment": "審査の決まりの数と名前の置き場（references/judging.md が文章で、ここが道具の読む値）。ここを変えたら rubric.md・judge-output.schema.json と合わせる（テストが 3 つの一致を見る）。",
+  "kinds": ["overclaim", "unclear-section", "dead-action", "fabricated-sample", "visual-breakage"],
+  "roles": {
+    "ad": { "scored": true, "items": ["A1", "A2", "A3", "A4", "A5", "A6"], "kinds": ["visual-breakage"] },
+    "mk": { "scored": true, "items": ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9"], "kinds": ["overclaim", "dead-action", "fabricated-sample"] },
+    "tg": { "scored": true, "items": ["T1", "T2", "T3", "T4", "T5", "T6"], "kinds": ["unclear-section", "dead-action", "fabricated-sample"] },
+    "r1": { "scored": false, "kinds": ["unclear-section"] }
+  },
+  "min_scorings_per_role": 2,
+  "confirm_by_scorings": 2,
+  "mechanical_kinds": ["overclaim", "unclear-section", "dead-action", "fabricated-sample"],
+  "score_range": [0, 4],
+  "explain_score": { "needs_missing_for_4": [3], "needs_evidence_at_or_below": 2, "needs_a_finding": [0] },
+  "advisory": { "role_min_percent": 70, "role_avg_min_percent": 75, "item_min": 2 },
+  "echo": { "nonce_alphabet": "ABCDEFGHJKMNPQRSTUVWXYZ23456789", "nonce_length": 8, "detail_similarity_min": 0.8 },
+  "source_cap_bytes": 24000,
+  "off_limits": [
+    { "entry": "build" },
+    { "entry": "infoarch", "sub": ["directions"] }
+  ],
+  "reference_set": { "entry": "layers", "sub": ["judging", "reference-set.json"] }
+}

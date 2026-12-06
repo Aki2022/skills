@@ -364,11 +364,11 @@ async function runCheck(pos, opt) {
 
   // 15. 必須の検査が実際に走ったか（pre-build・static-audit・render-measure の受け取り証）。ux/design/ のある repo だけ必須
   let gate;
-  if (!repoDir) gate = { required: [], passed: [], failed: [], unmeasured: [], status: 'unchecked', detail: {} };
-  else if (!existsSync(layerPath(repoDir, 'design_dir'))) gate = { required: [], passed: [], failed: [], unmeasured: [], status: 'not_required', detail: {} };
+  if (!repoDir) gate = { required: [], passed: [], passed_with_warnings: [], failed: [], unmeasured: [], status: 'unchecked', detail: {} };
+  else if (!existsSync(layerPath(repoDir, 'design_dir'))) gate = { required: [], passed: [], passed_with_warnings: [], failed: [], unmeasured: [], status: 'not_required', detail: {} };
   else {
     gate = gateOf(Object.keys(REQUIRED_RUNS), readReceipts(opt.receipts ? resolve(opt.receipts) : null), sha256File(resolve(pagePath)));
-    record('required-runs', gate.status === 'passed', gate.status === 'passed' ? `必須の検査 ${gate.required.length} 件が走った: ${gate.passed.join(', ')}`
+    record('required-runs', gate.status === 'passed', gate.status === 'passed' ? `必須の検査 ${gate.required.length} 件が走った: ${gate.passed.join(', ')}${gate.passed_with_warnings.length ? `（警告つき: ${gate.passed_with_warnings.join(', ')}）` : ''}`
       : `${gate.status === 'failed' ? '赤' : '未測定'}の必須の検査: ${[...gate.failed, ...gate.unmeasured].map((n) => `${n}（${gate.detail[n]}）`).join('／')}。`
         + `${gate.unmeasured.length ? '走っていない検査は「確かめていない」で、合格にしない。理由を ledger に残し、引き渡しの先頭にそう書き、審査員を立てない（playbooks/persuade.md の 8）。' : ''}`);
   }

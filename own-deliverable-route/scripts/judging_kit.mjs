@@ -1,30 +1,52 @@
 #!/usr/bin/env node
-// judging_kit.mjs — 審査を同じ材料で回すための道具（references/judging.md）。
+// judging_kit.mjs — 審査を同じ材料で回し、所見から判定する道具（references/judging.md・judging-kit.md）。
 //
-//   node judging_kit.mjs render <playwright の dir か auto> <page.html> <out-dir> [--ledger ledger.json] [--repo <repo>] [--slice <px>]
-//       調整役が 1 度だけ、この skill の描画（file: の URL。サーバーは立てない＝ポートがぶつかって別のサイトを採点することが無い）で、
-//       1280px と 375px のスクリーンショットを縦に切って out-dir に置く（pc-01.png … sp-01.png …）。あわせて identity.json（題名・最初の見出し・
-//       ページの sha256 と、それをつないだ 1 行 `line`）を書く。審査員全員に同じ画像と同じ `line` を渡し、返事に `identity_line` で写させる。
-//       画像・フォントの読み込みが 1 つでも失敗した描画は無効（VOID.json を書き、画像は出さない。exit 2）。
-//       --ledger の judging が blocked（不合格・未測定）なら始めない（exit 2）。diagnosis-only（draft）なら mode に残す。
-//   node judging_kit.mjs verify <identity.json> <返事.json>...
-//       各審査員の返事の identity_line が identity.json の line と同じか。違えば、その審査は無効（exit 1）。
-//   node judging_kit.mjs decide <scores.json>
-//       役ごとの採点から合否を決める。合格には、役ごとに 2 回の採点が 1 点（総得点）以内で並ぶこと。離れていれば 3 回目を求め、3 回の中央値で決める。
-//       線は assets/thresholds.json。mode が diagnosis-only（draft）なら、結果の行は draft（合格・不合格を付けない）。
-// 終了コード：0 続けてよい（render 成功・echo 一致・合格か draft）／1 無効・不合格・採点が足りない／2 入力エラー・描画が無効・審査を始められない。
+//   render <playwright の dir か auto> <page.html> <out-dir> [--ledger ledger.json] [--diagnose] [--repo <repo>] [--slice <px>]
+//       調整役が 1 度だけ、file: の URL（サーバーは立てない）で 1280px と 375px を縦に切って out-dir/images/ に置く。
+//       審査員に渡すのは images/ と、役ごとの nonce/<役>.png。調整役のファイル（identity.json・echo-key.json・page-text.txt）は
+//       out-dir の直下に置き、審査員には渡さない。画像・フォントの読み込みが 1 つでも失敗した描画は無効（VOID.json。exit 2）。
+//       --ledger の judging が blocked なら始めない（exit 2）。--diagnose を付けると、控えを書き換えずに診断として描く。
+//   handout <page.html> <pack-dir> <out-dir> [--repo <repo>]
+//       証拠の印（data-proof）の引き先とコメントを伏せた HTML（out-dir/page/index.html）と、引き先の中身（out-dir/sources/<id>.txt）を作る。
+//   verify-handout <pack-dir> <handout.html>      渡す HTML が、identity のページから作ったもので、引き先を漏らしていないか。
+//   lookup <pack-dir> <proof-id> --repo <repo>    印の id から引き先の中身を出す（審査員に見せない場所は拒む）。
+//   verify <pack-dir> <judging-dir>               返事ごとの echo（その役の画像の確認コードと見出し）が合うか。
+//   decide <judging-dir> --pack <pack-dir> [--repo <repo>] [--calibration <calibration.json>] [--prev <decision.json>] [--out <decision.json>]
+//       審査員の返事（1 ファイル＝1 回の採点）から、所見を数えて判定する。点は参考値。
+//   calibrate <reference-set.json> <calibration-dir> [--repo <repo>] [--out <calibration.json>]   （--repo だけでも可：置き場は policy）
+//   reference add <reference-set.json> --id <id> --page <repo の中のパス> --judgement acceptable|not-acceptable --owner-words <言葉> --judged-on YYYY-MM-DD
+// 終了コード：0 続けてよい（render 成功・echo 一致・ready・calibrated か基準なし）／1 無効・ready でない・照合に失敗／2 入力エラー・描画が無効・審査を始められない。
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs';
-import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { InputError } from './outline_lib.mjs';
 import { loadChromium, PW_HELP } from './pw_loader.mjs';
+import {
+  POLICY, ROLE_IDS, sha256, readJson, buildEchoKey, scoringEchoes, decideRun, calibrateRefs, addReference, referenceSetPath, makeHandout, verifyHandout, lookupSource,
+} from './judging_lib.mjs';
 
 const say = (s = '') => process.stderr.write(s + '\n');
 const out = (s = '') => process.stdout.write(s + '\n');
-const HERE = dirname(fileURLToPath(import.meta.url));
-const norm = (s) => (s ?? '').replace(/\s+/g, ' ').trim();
-const readJson = (p, what) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch (e) { throw new InputError(`${what}を読めない: ${basename(p)}（${e.code ?? 'JSON ではない'}）`); } };
+
+// ------------------------------------------------------------------ the ledger state → mode and a label that says exactly which state
+
+const arr = (v) => (Array.isArray(v) ? v : []);
+const collapse = (s) => (s ?? '').replace(/\s+/g, ' ').trim();
+
+export function stateOf(ledger) {
+  if (!ledger) return { mode: 'allowed' };
+  const draft = ledger.verdict === 'draft' || ledger.build_status === 'draft';
+  const red = [...new Set([...arr(ledger.machine_gate?.failed), ...arr(ledger.machine_gate?.unmeasured),
+    ...Object.entries(ledger.checks ?? {}).filter(([k, v]) => v && v.ok === false && k !== 'required-runs').map(([k]) => k)])];
+  if (ledger.judging === 'blocked' || red.length || draft) {
+    const parts = [];
+    if (draft) parts.push('draft');
+    if (ledger.judging === 'blocked' || red.length) parts.push(`machine gate red: ${red.length ? red.join(', ') : 'ledger blocked'}`);
+    return { mode: 'diagnosis-only', blocked: ledger.judging === 'blocked', label: `diagnosis-only (${parts.join('; ')})`, red };
+  }
+  if (ledger.judging === 'diagnosis-only') return { mode: 'diagnosis-only', blocked: false, label: 'diagnosis-only (draft)', red: [] };
+  return { mode: 'allowed' };
+}
 
 // ------------------------------------------------------------------ render
 
@@ -44,9 +66,15 @@ async function drawOnce(browser, url, width, height, sliceH, files, prefix) {
   const probe = await page.evaluate(async () => {
     await Promise.all([...document.images].map((i) => { i.loading = 'eager'; return i.decode().then(() => 1, () => 0); }));
     await document.fonts.ready;
+    // 宣言されただけで使われていない書体は "unloaded" のまま残り、ファイルが無くても error にならない。読み込みを 1 度試させて見つける。
+    await Promise.all([...document.fonts].filter((f) => f.status === 'unloaded').map((f) => f.load().catch(() => null)));
+    await document.fonts.ready;
     return {
       title: document.title ?? '',
       h1: (document.querySelector('h1')?.textContent ?? document.querySelector('h2')?.textContent ?? '').trim(),
+      headings: [...document.querySelectorAll('h1,h2,h3')].map((h) => (h.innerText ?? h.textContent ?? '').trim()).filter(Boolean),
+      sections: [...new Set([...document.querySelectorAll('[data-section]')].map((e) => e.getAttribute('data-section')))],
+      text: document.body?.innerText ?? '',
       badImages: [...document.images].filter((i) => !(i.complete && i.naturalWidth > 0)).map((i) => (i.getAttribute('src') ?? '').slice(0, 60)),
       badFonts: [...document.fonts].filter((f) => f.status === 'error').map((f) => f.family),
       height: Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0),
@@ -61,137 +89,163 @@ async function drawOnce(browser, url, width, height, sliceH, files, prefix) {
       n++;
       const h = Math.min(sliceH, probe.height - y);
       const png = await page.screenshot({ fullPage: true, clip: { x: 0, y, width, height: h } });
-      files.push([`${prefix}-${String(n).padStart(2, '0')}.png`, png]);
+      files.push([`images/${prefix}-${String(n).padStart(2, '0')}.png`, png]);
     }
   }
   await page.close();
   return { probe, failed: [...new Set(failed)], slices: n };
 }
 
+// 役ごとの確認コードの画像。文字列でプロンプトに書かせず、画像のファイルとして渡す。
+async function nonceImage(browser, code) {
+  const page = await browser.newPage({ viewport: { width: 520, height: 150 } });
+  await page.setContent(`<body style="margin:0;background:#fff;color:#111"><div style="font:700 64px/150px ui-monospace,Menlo,monospace;text-align:center;letter-spacing:.08em">${code}</div></body>`);
+  const png = await page.screenshot();
+  await page.close();
+  return png;
+}
+
+const PACK_FILES = /^(pc|sp)-\d+\.png$|^(identity|echo-key|proof-map|handout|VOID)\.json$|^page-text\.txt$/;
+
 async function runRender(pos, opt) {
-  if (pos.length !== 3) throw new InputError('使い方: node judging_kit.mjs render <playwright の dir か auto> <page.html> <out-dir> [--ledger ledger.json] [--repo <repo>] [--slice <px>]');
+  if (pos.length !== 3) throw new InputError('使い方: node judging_kit.mjs render <playwright の dir か auto> <page.html> <out-dir> [--ledger ledger.json] [--diagnose] [--repo <repo>] [--slice <px>]');
   const [pwDir, pagePath, outDir] = pos;
   if (!existsSync(pagePath)) throw new InputError(`ページを読めない: ${basename(pagePath)}`);
   const sliceH = opt.slice ? Number(opt.slice) : 1600;
   if (!Number.isInteger(sliceH) || sliceH < 200) throw new InputError('--slice は 200 以上の整数（px）');
-  let mode = 'allowed';
-  if (opt.ledger) {
-    const l = readJson(opt.ledger, '控え');
-    if (l.judging === 'blocked') {
-      say(`審査を始めない: 控えの judging が blocked（verdict ${l.verdict ?? '?'}）。${l.machine_gate?.unmeasured?.length ? `走っていない必須の検査: ${l.machine_gate.unmeasured.join(', ')}。` : ''}機械の門を緑にしてから（playbooks/persuade.md の 8）`);
-      return 2;
-    }
-    if (l.judging === 'diagnosis-only') mode = 'diagnosis-only';
+  const ledger = opt.ledger ? readJson(opt.ledger, '控え') : null;
+  const st = stateOf(ledger);
+  if (st.blocked && !opt.diagnose) {
+    say(`審査を始めない: 控えの judging が blocked（verdict ${ledger.verdict ?? '?'}）。${st.red?.length ? `赤か走っていない検査: ${st.red.join(', ')}。` : ''}機械の門を緑にしてから（playbooks/persuade.md の 8）。直す前の診断だけ回すなら --diagnose（控えは書き換えない）`);
+    return 2;
   }
+  let mode = st.mode, stateLabel = st.label;
+  if (opt.diagnose && mode === 'allowed') { mode = 'diagnosis-only'; stateLabel = `diagnosis-only (requested; ${ledger ? 'the ledger allows judging' : 'no ledger'})`; }
   mkdirSync(outDir, { recursive: true });
-  for (const f of readdirSync(outDir)) if (/^(pc|sp)-\d+\.png$|^identity\.json$|^VOID\.json$/.test(f)) unlinkSync(join(outDir, f));
+  for (const sub of ['', 'images', 'nonce']) {
+    const d = join(outDir, sub);
+    if (existsSync(d)) for (const f of readdirSync(d)) if (sub ? /\.png$/.test(f) : PACK_FILES.test(f)) unlinkSync(join(d, f));
+  }
   const bytes = readFileSync(pagePath);
   const chromium = await loadChromium(pwDir, opt.repo ? resolve(opt.repo) : null);
   let browser;
   try { browser = await chromium.launch(); } catch (e) { throw new InputError(`ブラウザを起動できない: ${String(e.message).split('\n')[0]}。${PW_HELP}`); }
   const url = pathToFileURL(resolve(pagePath)).href;
   const files = [];
-  let pc, sp;
-  try { pc = await drawOnce(browser, url, 1280, 800, sliceH, files, 'pc'); sp = await drawOnce(browser, url, 375, 700, sliceH, files, 'sp'); }
-  finally { await browser.close(); }
+  let pc, sp, echoKey, nonces = [];
+  try {
+    pc = await drawOnce(browser, url, 1280, 800, sliceH, files, 'pc');
+    sp = await drawOnce(browser, url, 375, 700, sliceH, files, 'sp');
+    const reasons0 = [...pc.failed, ...sp.failed];
+    if (!reasons0.length) {
+      echoKey = buildEchoKey(pc.probe.headings);
+      for (const role of ROLE_IDS) nonces.push([`nonce/${role}.png`, await nonceImage(browser, echoKey.roles[role].nonce)]);
+    }
+  } finally { await browser.close(); }
   const reasons = [...pc.failed.map((x) => `1280px: ${x}`), ...sp.failed.map((x) => `375px: ${x}`)];
   if (reasons.length) {
     writeFileSync(join(outDir, 'VOID.json'), JSON.stringify({ void: true, reasons }, null, 2) + '\n');
     say(`VOID: 画像・フォントの読み込みに失敗した描画は無効（審査員に渡さない）: ${reasons.slice(0, 4).join(' / ')}`);
     return 2;
   }
-  for (const [name, png] of files) writeFileSync(join(outDir, name), png);
-  const sha = createHash('sha256').update(bytes).digest('hex');
-  const title = norm(pc.probe.title), h1 = norm(pc.probe.h1);
-  const identity = { void: false, page: basename(pagePath), title, h1, content_sha256: sha, line: `${title} | ${h1} | ${sha.slice(0, 12)}`, slices: { pc: pc.slices, sp: sp.slices }, mode };
+  mkdirSync(join(outDir, 'images'), { recursive: true });
+  mkdirSync(join(outDir, 'nonce'), { recursive: true });
+  for (const [name, png] of [...files, ...nonces]) writeFileSync(join(outDir, name), png);
+  const sha = sha256(bytes);
+  const title = collapse(pc.probe.title), h1 = collapse(pc.probe.h1);
+  const identity = {
+    void: false, page: basename(pagePath), title, h1, content_sha256: sha, line: `${title} | ${h1} | ${sha.slice(0, 12)}`,
+    slices: { pc: pc.slices, sp: sp.slices }, sections: pc.probe.sections, images: files.map(([n]) => n.replace(/^images\//, '')), mode,
+    ...(mode === 'diagnosis-only' ? { state_label: stateLabel } : {}),
+  };
   writeFileSync(join(outDir, 'identity.json'), JSON.stringify(identity, null, 2) + '\n');
-  say(`描画 1 回：pc ${pc.slices} 枚・sp ${sp.slices} 枚（${sliceH}px ずつ）。identity: ${identity.line}`);
-  say(`全員に同じ画像と、この identity を渡し、返事の identity_line に写させる（node judging_kit.mjs verify）。${mode === 'diagnosis-only' ? '\nmode: diagnosis-only（draft）。結果の行は draft と書く（合否は付けない）。' : ''}`);
+  writeFileSync(join(outDir, 'echo-key.json'), JSON.stringify(echoKey, null, 2) + '\n');
+  writeFileSync(join(outDir, 'page-text.txt'), pc.probe.text);
+  say(`描画 1 回：pc ${pc.slices} 枚・sp ${sp.slices} 枚（${sliceH}px ずつ）。審査員に渡すのは images/ と、役ごとの nonce/<役>.png（identity.json・echo-key.json・page-text.txt は調整役のもの。渡さない）`);
+  say(`nonce の確認コードと「N 番目の見出し」は文字列でプロンプトに書かない。N は echo-key.json の detail_index（役ごと）。HTML を渡す役は、次に handout を作る`);
+  if (mode === 'diagnosis-only') say(`mode: ${stateLabel}。結果の行にそう書く（合否は付けない）。`);
   return 0;
 }
 
-// ------------------------------------------------------------------ verify
+// ------------------------------------------------------------------ the rest
+
+function runHandout(pos, opt) {
+  if (pos.length !== 3) throw new InputError('使い方: node judging_kit.mjs handout <page.html> <pack-dir> <out-dir> [--repo <repo>]');
+  const r = makeHandout(pos[0], pos[1], pos[2], opt.repo ? resolve(opt.repo) : null);
+  say(`handout: ${join(pos[2], 'page', 'index.html')}（引き先の印 ${r.proofs} 件を p-NNN に置き換え、コメント ${r.comments} 件を除いた）。mk には ${join(pos[2], 'sources')}/ も渡す`);
+  for (const n of r.notes) say(`注意: ${n}`);
+  return 0;
+}
+
+function runVerifyHandout(pos) {
+  if (pos.length !== 2) throw new InputError('使い方: node judging_kit.mjs verify-handout <pack-dir> <handout.html>');
+  const problems = verifyHandout(pos[0], pos[1]);
+  for (const p of problems) out(`VOID ${basename(pos[1])}: ${p}`);
+  if (!problems.length) out(`OK ${basename(pos[1])}: identity のページから作った handout で、引き先は伏せられている`);
+  return problems.length ? 1 : 0;
+}
+
+function runLookup(pos, opt) {
+  if (pos.length !== 2) throw new InputError('使い方: node judging_kit.mjs lookup <pack-dir> <proof-id> --repo <repo>');
+  out(lookupSource(pos[0], pos[1], opt.repo ?? null));
+  return 0;
+}
 
 function runVerify(pos) {
-  if (pos.length < 2) throw new InputError('使い方: node judging_kit.mjs verify <identity.json> <返事.json>...');
-  const ident = readJson(pos[0], 'identity');
-  const want = norm(ident.line);
-  if (!want) throw new InputError('identity.json に line が無い');
+  if (pos.length !== 2) throw new InputError('使い方: node judging_kit.mjs verify <pack-dir> <judging-dir>');
   let bad = 0;
-  for (const f of pos.slice(1)) {
-    let got = '';
-    try { const j = JSON.parse(readFileSync(f, 'utf8')); got = norm(j.identity_line ?? j.identity?.line ?? ''); } catch { got = norm((readFileSync(f, 'utf8').split('\n')[0] ?? '')); }
-    if (got === want) out(`OK ${basename(f)}: identity が一致`);
-    else { bad++; out(`VOID ${basename(f)}: identity が違う（${got ? `返ってきたのは「${got.slice(0, 80)}」` : 'identity_line が無い'}）。この審査は無効：別のページを見ている`); }
+  for (const e of scoringEchoes(pos[1], pos[0])) {
+    if (e.void) { bad++; out(`VOID ${e.file}: ${e.void}。この採点は無効（渡した材料を見ていない）`); } else out(`OK ${e.file}: echo が一致`);
   }
   return bad ? 1 : 0;
 }
 
-// ------------------------------------------------------------------ decide
-
-const pct = (s) => (100 * s.total) / s.max;
-const median = (xs) => { const a = [...xs].sort((x, y) => x - y); return a[Math.floor(a.length / 2)]; };
-
-export function decideRole(scorings, th) {
-  const n = scorings.length;
-  if (n === 0) return { need: 'two scorings', total: null };
-  if (n === 1) return { need: 'second scoring', total: scorings[0].total, max: scorings[0].max };
-  const [a, b] = scorings;
-  let used, rule, total;
-  if (n === 2 && Math.abs(a.total - b.total) > 1) return { need: 'third scoring', total: null, max: a.max, scorings: [a.total, b.total] };
-  if (n === 2) { used = scorings; rule = 'two-within-one-point'; total = (a.total + b.total) / 2; }
-  else {
-    // 3 回以上：中央値（総得点）。2 回が 1 点以内に並んでいても、3 回目まで取ったなら中央値で決める
-    used = scorings; rule = n === 3 ? 'median-of-three' : `median-of-${n}`; total = median(scorings.map((x) => x.total));
-  }
-  const max = a.max;
-  const percent = (100 * total) / max;
-  const mustFix = used.reduce((m, x) => m + (x.must_fix ?? 0), 0);
-  const minItem = Math.min(...used.map((x) => x.min_item ?? 4));
-  const problems = [];
-  if (percent < th.judgeMinEach) problems.push(`${percent.toFixed(1)}% が線 ${th.judgeMinEach}% に届かない`);
-  if (mustFix > th.criticalMustFixMax) problems.push(`must_fix ${mustFix} 件`);
-  if (minItem < 4 * th.itemMinEach / 100) problems.push(`項目の最低 ${minItem} 点が線（${4 * th.itemMinEach / 100} 点）に届かない`);
-  return { rule, total, max, percent, must_fix: mustFix, min_item: minItem, ok: problems.length === 0, problems };
+function runDecide(pos, opt) {
+  if (pos.length !== 1 || !opt.pack) throw new InputError('使い方: node judging_kit.mjs decide <judging-dir> --pack <pack-dir> [--repo <repo>] [--calibration <calibration.json>] [--prev <decision.json>] [--out <decision.json>]');
+  const d = decideRun({
+    dir: pos[0], pack: opt.pack, repo: opt.repo ?? null,
+    calibration: opt.calibration ? readJson(opt.calibration, '基準ページの照合の結果') : null,
+    prev: opt.prev ? readJson(opt.prev, '前の巡の判定') : null,
+  });
+  const json = JSON.stringify(d, null, 2) + '\n';
+  if (opt.out) writeFileSync(opt.out, json);
+  out(json.trimEnd());
+  say(`結果: ${d.label}${d.reasons.length ? `\n  ${d.reasons.slice(0, 8).join('\n  ')}` : ''}`);
+  return d.verdict === 'ready' ? 0 : 1;
 }
 
-function runDecide(pos) {
-  if (pos.length !== 1) throw new InputError('使い方: node judging_kit.mjs decide <scores.json>');
-  const scores = readJson(pos[0], '採点');
-  const th = readJson(join(HERE, '..', 'assets', 'thresholds.json'), '合格の線');
-  const roles = {};
-  for (const [role, list] of Object.entries(scores.roles ?? {})) {
-    if (!Array.isArray(list) || list.some((x) => typeof x?.total !== 'number' || typeof x?.max !== 'number' || x.max <= 0)) throw new InputError(`役 ${role} の採点は {total, max} のリストでなければならない`);
-    roles[role] = decideRole(list, th);
-  }
-  const names = Object.keys(roles);
-  if (names.length === 0) throw new InputError('採点が 1 役も無い');
-  const incomplete = names.filter((r) => roles[r].need);
-  let verdict, reasons = [];
-  if (incomplete.length) { verdict = 'incomplete'; reasons = incomplete.map((r) => `${r}: ${roles[r].need}が要る`); }
-  else {
-    const avg = names.reduce((s, r) => s + roles[r].percent, 0) / names.length;
-    for (const r of names) if (!roles[r].ok) reasons.push(`${r}: ${roles[r].problems.join('・')}`);
-    if (avg < th.judgeAvgMin) reasons.push(`平均 ${avg.toFixed(1)}% が線 ${th.judgeAvgMin}% に届かない`);
-    const unclear = scores.reader?.unclear;
-    if (typeof unclear === 'number' && unclear > th.freshReaderUnclearMax) reasons.push(`初見の読者の「分からない」が ${unclear} 節`);
-    verdict = reasons.length ? 'fail' : 'pass';
-  }
-  const mode = scores.mode ?? 'allowed';
-  // draft（事実が決まっていない）の間は、合否を付けない。診断として理由は残す。
-  const shown = mode === 'diagnosis-only' && verdict !== 'incomplete' ? 'draft' : verdict;
-  out(JSON.stringify({ verdict: shown, diagnosis: mode === 'diagnosis-only' ? { would_be: verdict, reasons } : undefined, roles, reasons: mode === 'diagnosis-only' ? [] : reasons }, null, 2));
-  say(`結果: ${shown}${reasons.length ? `（${reasons.join('／')}）` : ''}`);
-  return shown === 'pass' || shown === 'draft' ? 0 : 1;
+function runCalibrate(pos, opt) {
+  let setPath, calDir;
+  if (pos.length === 2) [setPath, calDir] = pos;
+  else if (pos.length === 1 && opt.repo) { setPath = referenceSetPath(opt.repo); calDir = pos[0]; }
+  else throw new InputError('使い方: node judging_kit.mjs calibrate <reference-set.json> <calibration-dir> [--repo <repo>] [--out <calibration.json>]（--repo だけなら一覧は policy の置き場）');
+  const r = calibrateRefs({ setPath, calDir, repo: opt.repo ?? null });
+  const json = JSON.stringify(r, null, 2) + '\n';
+  if (opt.out) writeFileSync(opt.out, json);
+  out(json.trimEnd());
+  say(`基準ページの照合: ${r.label}`);
+  return r.state === 'failed' ? 1 : 0;
+}
+
+function runReference(pos, opt) {
+  if (pos[0] !== 'add' || pos.length !== 2) throw new InputError('使い方: node judging_kit.mjs reference add <reference-set.json> --id … --page … --judgement acceptable|not-acceptable --owner-words … --judged-on YYYY-MM-DD');
+  const trailer = addReference(pos[1], { id: opt.id, page: opt.page, judgement: opt.judgement, owner_words: opt['owner-words'], judged_on: opt['judged-on'] }, opt.repo ?? null);
+  say(`記録した。オーナーの言葉と日付を、commit メッセージか PR 本文にも書く:`);
+  out(trailer);
+  return 0;
 }
 
 // ------------------------------------------------------------------ main
 
-function parseArgs(argv) {
+const VALUE_OPTS = new Set(['ledger', 'repo', 'slice', 'pack', 'calibration', 'prev', 'out', 'id', 'page', 'judgement', 'owner-words', 'judged-on']);
+const FLAG_OPTS = new Set(['diagnose']);
+
+export function parseArgs(argv) {
   const pos = [], opt = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--ledger' || a === '--repo' || a === '--slice') { if (i + 1 >= argv.length) throw new InputError(`${a} に値が要る`); opt[a.slice(2)] = argv[++i]; }
+    if (a.startsWith('--') && VALUE_OPTS.has(a.slice(2))) { if (i + 1 >= argv.length) throw new InputError(`${a} に値が要る`); opt[a.slice(2)] = argv[++i]; }
+    else if (a.startsWith('--') && FLAG_OPTS.has(a.slice(2))) opt[a.slice(2)] = true;
     else if (a.startsWith('--')) throw new InputError(`知らないオプション ${a}`);
     else pos.push(a);
   }
@@ -202,10 +256,9 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
     const [sub, ...rest] = process.argv.slice(2);
     const { pos, opt } = parseArgs(rest);
-    if (sub === 'render') process.exitCode = await runRender(pos, opt);
-    else if (sub === 'verify') process.exitCode = runVerify(pos);
-    else if (sub === 'decide') process.exitCode = runDecide(pos);
-    else throw new InputError('使い方: node judging_kit.mjs render|verify|decide …（先頭のコメント）');
+    const run = { render: runRender, handout: runHandout, 'verify-handout': runVerifyHandout, lookup: runLookup, verify: runVerify, decide: runDecide, calibrate: runCalibrate, reference: runReference }[sub];
+    if (!run) throw new InputError('使い方: node judging_kit.mjs render|handout|verify-handout|lookup|verify|decide|calibrate|reference …（先頭のコメント）');
+    process.exitCode = await run(pos, opt);
   } catch (e) {
     if (e instanceof InputError) { say(`入力エラー: ${e.message}`); process.exitCode = 2; }
     else { say(`想定外のエラー: ${e.stack ?? e}`); process.exitCode = 2; }

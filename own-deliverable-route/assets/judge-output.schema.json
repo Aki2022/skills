@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "審査員の返事（1 回の採点につき 1 ファイル）",
+  "$comment": "合計・合否・巡の番号は審査員が書かない（`judging_kit.mjs decide` が数える）。1 ファイル＝別の agent の 1 回の採点。ad・mk・tg は scores、r1 は sections を返す。どの役も echo と findings を返す。",
+  "type": "object",
+  "required": ["role", "echo"],
+  "properties": {
+    "role": { "type": "string", "enum": ["ad", "mk", "tg", "r1"] },
+    "echo": {
+      "type": "object",
+      "$comment": "渡された材料の中でだけ見えるもの。nonce は、その役に渡した画像 nonce/<役>.png に写っている 8 文字。detail は、渡された「N 番目の見出し」の文字（画像かページから読む）。調整役が文字列としてプロンプトに書いてはならない。",
+      "required": ["nonce", "detail"],
+      "properties": { "nonce": { "type": "string" }, "detail": { "type": "string" } }
+    },
+    "scores": {
+      "type": "array",
+      "$comment": "ad・mk・tg。その役の項目すべてを 1 回ずつ（references/rubric.md）。",
+      "items": {
+        "type": "object",
+        "required": ["item", "score", "reason"],
+        "properties": {
+          "item": { "type": "string", "pattern": "^[AMT][0-9]+$" },
+          "score": { "type": "integer", "minimum": 0, "maximum": 4 },
+          "reason": { "type": "string", "$comment": "どのアンカーに当たったか。" },
+          "missing_for_4": { "type": "string", "$comment": "score が 3 のとき必須。4 に足りないもの。" },
+          "evidence": { "type": "string", "$comment": "score が 2 以下のとき必須。条件に当たる場所（引用・節の id・画像の名前）。" }
+        }
+      }
+    },
+    "sections": {
+      "type": "array",
+      "$comment": "r1。ページの節（data-section の id）をすべて覆う。",
+      "items": {
+        "type": "object",
+        "required": ["id", "verdict"],
+        "properties": {
+          "id": { "type": "string" },
+          "verdict": { "type": "string", "enum": ["clear", "snag", "lost"] },
+          "note": { "type": "string" }
+        }
+      }
+    },
+    "questions": { "type": "array", "items": { "type": "string" }, "maxItems": 7 },
+    "findings": {
+      "type": "array",
+      "$comment": "示せる証拠のある所見だけ。不安・好みは書かない。",
+      "items": {
+        "type": "object",
+        "required": ["kind", "note"],
+        "properties": {
+          "kind": { "type": "string", "enum": ["overclaim", "unclear-section", "dead-action", "fabricated-sample", "visual-breakage"] },
+          "quote": { "type": "string", "$comment": "ページの文の、そのままの連続した引用。" },
+          "section": { "type": "string", "$comment": "節の id。" },
+          "image": { "type": "string", "$comment": "画像の名前（visual-breakage）。" },
+          "source": { "type": "string", "$comment": "overclaim：ページの印が指す引き先の id（p-001 など）。" },
+          "source_quote": { "type": "string", "$comment": "overclaim：引き先の中の、元の言い方（いちばん近い箇所のそのままの引用）。" },
+          "note": { "type": "string", "$comment": "何が、どう、言い過ぎ・分からない・つながっていない・作り物・崩れか。" }
+        }
+      }
+    }
+  }
+}

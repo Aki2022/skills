@@ -75,7 +75,7 @@ outline はこの型を名前（`lp`）で引き、この成果物で違う所�
 
 ## 決まっていない事実が多いとき（draft）
 
-次のどれかに当たる間、そのページは「draft — 合否を付けられない」（線は冒頭の `draft_when_open`・`draft_open_total`）：`cost-after-trial`・`operator`・`action-destination` のどれかが決まっていない（「提案：」のまま、または書いていない）／決まっていない事実が合計 3 件以上。控え（ledger）の `build_status` が `draft`、`verdict` が `draft`、`judging` が `diagnosis-only` になる。審査は診断のために回してよいが、結果の行は合格・不合格でなく `draft` と書く。「決まり次第載せます」の 1 文にまとめ直しても draft のまま。
+次のどれかに当たる間、そのページは「draft — 合否を付けられない」（線は冒頭の `draft_when_open`・`draft_open_total`）：`cost-after-trial`・`operator`・`action-destination` のどれかが決まっていない（「提案：」のまま、または書いていない）／決まっていない事実が合計 3 件以上。控え（ledger）の `build_status` が `draft`、`verdict` が `draft`、`judging` が `diagnosis-only` になる。審査は診断のために回してよいが、結果の行は合格・不合格でなく `diagnosis-only (draft)` と書く。「決まり次第載せます」の 1 文にまとめ直しても draft のまま。
 
 ## 実績が無いとき（`trust-strip` と `proof` に置けるもの）
 

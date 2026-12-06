@@ -5,6 +5,7 @@ import json
 import math
 from pathlib import Path
 import re
+import sys
 
 EXTENSION = 'org.own.design'
 SCHEMA_PATH = Path(__file__).resolve().parents[1] / 'references/schema/dtcg-2025.10.json'
@@ -15,12 +16,18 @@ def value_hash(value):
                                     separators=(',', ':'), allow_nan=False).encode()).hexdigest()
 
 
+def missing_dependency(need, package):
+    """The message for a dependency this interpreter lacks: which interpreter ran, and how to choose another."""
+    return (f'{need} requires an existing Python environment with {package}, but the interpreter in use ({sys.executable}) '
+            f'does not have it. Set DESIGN_AUTHOR_PYTHON to an interpreter that has {package}.')
+
+
 def _validate(document):
     try:
         from jsonschema import Draft7Validator
         from referencing import Registry, Resource
     except ImportError as exc:
-        raise ValueError('DTCG schema validation requires an existing Python environment with jsonschema') from exc
+        raise ValueError(missing_dependency('DTCG schema validation', 'jsonschema')) from exc
     schema = json.loads(SCHEMA_PATH.read_text())
     resources = [(schema['$id'], Resource.from_contents(schema))]
     resources += [(v['$id'], Resource.from_contents(v)) for v in schema['definitions'].values()

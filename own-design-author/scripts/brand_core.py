@@ -23,7 +23,7 @@ import subprocess
 from pathlib import Path
 
 import layer_paths
-from dtcg import value_hash
+from dtcg import missing_dependency, value_hash
 
 SKILL = Path(__file__).resolve().parents[1]
 SCHEMA = SKILL / 'references' / 'brand-core.schema.json'
@@ -101,7 +101,7 @@ def _schema_errors(record):
     try:
         from jsonschema import Draft7Validator
     except ImportError as exc:
-        raise ValueError('brand core schema validation requires an existing Python environment with jsonschema') from exc
+        raise ValueError(missing_dependency('brand core schema validation', 'jsonschema')) from exc
     validator = Draft7Validator(json.loads(SCHEMA.read_text()))
     out = []
     for error in sorted(validator.iter_errors(record), key=lambda e: [str(p) for p in e.absolute_path]):

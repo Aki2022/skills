@@ -14,7 +14,7 @@ import subprocess
 import sys
 import unicodedata
 
-from dtcg import resolve_tokens, value_hash
+from dtcg import missing_dependency, resolve_tokens, value_hash
 from classify import ClassificationError, classify_response, load_policy
 from approvals import SCHEME,verify_rows
 from jcs import media_hashes
@@ -34,6 +34,24 @@ SKILL = Path(__file__).resolve().parents[1]
 CATALOG = SKILL / 'catalog'
 
 
+def _exc_text(exc):
+    """An exception's message, or its type when the message is empty, so an error line is never blank."""
+    return str(exc).strip() and str(exc) or type(exc).__name__
+
+
+def exit_reasons(exit_code, errors, warnings, counts):
+    """Why L0 exited non-zero, as a non-empty list. Exit 2 is its errors; exit 1 is the warnings that are not advisory
+    (`errors` is empty then, so it never explained the exit). An exit nothing explains still names itself as a defect."""
+    if exit_code == 0:
+        return []
+    reasons = list(errors) if exit_code == 2 else [w for w in warnings if not w.startswith(ADVISORY_WARNINGS)]
+    reasons = [r for r in reasons if isinstance(r, str) and r.strip()]
+    if not reasons:
+        reasons = [f'L0 exit {exit_code} with no recorded cause (checker defect; counts: '
+                   f'items={counts.get("items")}, deferred={counts.get("deferred")}, fulfillment={counts.get("fulfillment")})']
+    return reasons
+
+
 def _unique(pairs):
     result = {}
     for key, value in pairs:
@@ -51,7 +69,7 @@ def read_data(path):
         try:
             import yaml
         except ImportError as exc:
-            raise ValueError('YAML requires an existing Python environment with PyYAML') from exc
+            raise ValueError(missing_dependency('YAML', 'PyYAML')) from exc
         class UniqueLoader(yaml.SafeLoader):
             pass
         def construct(loader, node):
@@ -996,10 +1014,10 @@ def check_design(root, *, catalog_dir=CATALOG, ship=False):
                 layer_paths.path(root,'resolved',f'{medium}.css').write_text(css)
     except layer_paths.LayerLayoutError as exc:
         # A repository this version does not read: report and touch nothing (no cleanup, no generated files).
-        errors.append(str(exc))
+        errors.append(_exc_text(exc))
         result['exit_code'] = 2
     except (ClassificationError, ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
-        errors.append(str(exc).replace(str(Path(root).resolve()), '<repo>'))
+        errors.append(_exc_text(exc).replace(str(Path(root).resolve()), '<repo>'))
         if design.is_dir() and not design.is_symlink():
             try:
                 for kept in _clear_manifests(root):
@@ -1009,6 +1027,7 @@ def check_design(root, *, catalog_dir=CATALOG, ship=False):
         result['exit_code'] = 2
     stage(report,'L0',result['exit_code'],l0_targets_final(result,counts))
     for manifest in result['manifest'].values():manifest['report']=copy.deepcopy(report)
+    result['reasons'] = exit_reasons(result['exit_code'], errors, warnings, counts)
     return result
 
 
@@ -1263,7 +1282,7 @@ def main(argv=None):
         print(json.dumps(result,ensure_ascii=False,sort_keys=True))
         return 0
     except (ValueError,OSError,KeyError,TypeError) as exc:
-        print(json.dumps({'exit_code':2,'errors':[str(exc)]},ensure_ascii=False))
+        print(json.dumps({'exit_code':2,'errors':[_exc_text(exc)],'reasons':[_exc_text(exc)]},ensure_ascii=False))
         return 2
 
 

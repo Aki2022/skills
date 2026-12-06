@@ -876,3 +876,15 @@ def test_a_real_render_with_one_claim_wider_than_its_source_decides_not_ready_wi
     rc, d, text = run.decide()
     assert rc == 1 and d['verdict'] == 'not-ready' and d['confirmed_findings'][0]['basis'] == ['mechanical'], text
     assert d['confirmed_findings'][0]['quote'] == '見出し a-top 仮の文' and d['confirmed_findings'][0]['source'] == 'p-001'
+
+
+def test_diagnosis_reads_a_real_ledger_written_by_outline_check_not_a_hand_made_one(pw_dir, work):
+    from test_outline_check import run_check, failed
+    wrong_order = ['b-mid', 'a-top', 'c-more', 'd-end']                                         # the sections are not in the outline's order
+    rc, ledger, text = run_check(pw_dir, work, page_html(order=wrong_order, section_extra={'a-top': '<img src="p.png" alt="" width="40" height="40">'}))
+    assert rc != 0 and ledger['judging'] == 'blocked' and failed(ledger), text
+    rc, out, text = render(pw_dir, work, page_html(), extra=('--ledger', work / 'ledger.json'))
+    assert rc == 2 and '--diagnose' in text                                                      # refused without the flag
+    rc, out, text = render(pw_dir, work, page_html(), extra=('--ledger', work / 'ledger.json', '--diagnose'))
+    label = json.loads((out / 'identity.json').read_text(encoding='utf-8'))['state_label']
+    assert rc == 0 and label.startswith('diagnosis-only (') and all(name in label for name in failed(ledger)), label

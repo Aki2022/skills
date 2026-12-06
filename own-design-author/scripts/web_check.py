@@ -215,7 +215,7 @@ def run_afm(root,l0,config,pages,afm_pairs,report):
                     'reason':'AFM judges the widest viewport in the first scheme'})
         try:result=judge(wanted,[artifact])
         except AfmUnavailable as error:
-            unavailable=str(error);break
+            unavailable=str(error).strip() or type(error).__name__;break
         for key in ('errors','warnings','uncovered','screened'):merged[key].extend(result[key])
         for key in ('calls','cached','shrunk'):merged[key]+=result.get(key,0)
     code=2 if merged['errors'] or merged['uncovered'] else (1 if merged['warnings'] or unavailable else 0)

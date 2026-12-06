@@ -192,7 +192,16 @@ def validate_web_result(root,result,urls):
         raise ValueError('partial or failed adopted item verification')
     if pairs:
         afm=stages[-1];record=read_json(layer_paths.path(root,'resolved','afm.json'))
-        if (afm.get('exit_code') not in (0,1) or record.get('pairs')!=pairs or record.get('uncovered')
+        if 'unavailable' in afm or 'unavailable' in record:
+            # The on-device model could not run. AFM findings are advisory, so this ships with a warning, but only in
+            # the exact shape web_check writes: a stage marked unavailable, fewer pages judged than pairs, a reason.
+            judged=afm.get('judged')
+            if (afm.get('unavailable') is not True or afm.get('exit_code')!=1 or type(judged) is not int
+                    or not 0<=judged<len(pairs) or len(record.get('verdicts',[]))!=judged
+                    or record.get('pairs')!=pairs or record.get('uncovered')
+                    or not isinstance(record.get('unavailable'),str) or not record['unavailable'].strip()):
+                raise ValueError('partial or failed AFM stage')
+        elif (afm.get('exit_code') not in (0,1) or record.get('pairs')!=pairs or record.get('uncovered')
                 or afm.get('judged')!=len(pairs) or len(record.get('verdicts',[]))!=len(pairs)):
             raise ValueError('partial or failed AFM stage')
     thin=validate_thin_layer(root,items,expected,stages[0].get('counts',{}))

@@ -15,6 +15,7 @@
 #   S7: skill 間の機械的な重複候補を warn-only で報告する
 #   S8: 各 skill の scripts/tests/test_*.py を pytest で実行する
 #   S9: 自前 skill の名前が own-<対象>-<動作>（末尾は動詞）で、語数が所属と一致する
+#       自前か第三者かは mirrors.yaml の台帳で決める（正典 root。台帳に無い名前は自前）
 #       3語=グローバル正典 $HOME/.agents/skills / 4語=リポジトリ固有 <repo>/.agents/skills
 set -u
 
@@ -70,8 +71,38 @@ for root in "${roots[@]}"; do
   # 判定は**内在的な印**で行う — mirrors.yaml（第三者 skill のミラー台帳）は正典だけが持つ。
   # パス一致（$HOME/.agents/skills）で判定すると、正典を別チェックアウト（worktree・CI・
   # レビュアーの作業コピー）で lint したとき全 skill が誤判定されて赤くなる。実測 25件。
+  #
+  # 「自前か第三者か」も同じ台帳で決める（接頭辞という外形では決めない）。接頭辞なしで作った
+  # skill が規則の対象外になる穴があったため（ISSUE-20260921-improve-loop-s9-skips-unprefixed-skills）。
+  # 台帳（skill_catalog.parse_manifest。mirrors.yaml の唯一の解析器）に載る第三者と、退役名だけを
+  # 対象外にし、残り全部を自前として検査する。台帳の状態を判定できない名前（mirrors と retired の
+  # 両方に載る）と、台帳が読めない場合は、自前として扱う（fail closed）。
+  naming_ledger=0
+  ledger_skip=" "
   if [ -f "$root/mirrors.yaml" ]; then
     naming_want=3; naming_where="グローバル正典"
+    naming_ledger=1
+    if ! ledger_out=$(python3 -I -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+from pathlib import Path
+from skill_catalog import parse_manifest
+mirrors, retired, errors = parse_manifest(Path(sys.argv[2]))
+for e in errors:
+    print("ERR " + e)
+# 両方に載る名前は状態を判定できないので除外しない（自前として検査する）
+for n in sorted((set(mirrors) | set(retired)) - (set(mirrors) & set(retired))):
+    print("SKIP " + n)
+' "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" "$root/mirrors.yaml" 2>&1); then
+      fail "S9: mirrors.yaml を解析できない（台帳が読めないので第三者の除外を行えない）: $ledger_out"
+      ledger_out=""
+    fi
+    while IFS= read -r ledger_line; do
+      case "$ledger_line" in
+        "ERR "*) fail "S9 mirrors.yaml: ${ledger_line#ERR }" ;;
+        "SKIP "*) ledger_skip="$ledger_skip${ledger_line#SKIP } " ;;
+      esac
+    done <<< "$ledger_out"
   else
     naming_want=4; naming_where="リポジトリ固有"
   fi
@@ -105,30 +136,39 @@ for root in "${roots[@]}"; do
       fail "S3 $name: frontmatter name '$fm_name' がディレクトリ名と不一致"
     fi
 
-    # S9: 自前 skill の命名規則。第三者ミラー（cloudflare-* 等）は対象外。
-    case "$name" in
-      own-*|origin-*)
-        case "$naming_exceptions" in
-          *" $name "*) : ;;   # burn-down リスト掲載。改名時に1行消す
-          *)
-            case "$name" in
-              origin-*)
-                fail "S9 $name: 接頭辞は own-（origin- は移行対象。references/naming-exceptions.txt 参照）"
-                ;;
-              *)
-                naming_last="${name##*-}"
-                naming_segments=$(( $(printf '%s' "$name" | tr -cd '-' | wc -c) + 1 ))
-                if [ "$naming_segments" -ne "$naming_want" ]; then
-                  fail "S9 $name: ${naming_where}は${naming_want}語（現在 ${naming_segments}語）。語数が所属を表す"
-                elif case "$naming_verbs" in *" $naming_last "*) false ;; *) true ;; esac; then
-                  fail "S9 $name: 末尾 '$naming_last' が動詞リストに無い（references/naming-verbs.txt）"
-                fi
-                ;;
-            esac
-            ;;
-        esac
-        ;;
-    esac
+    # S9: 自前 skill の命名規則。台帳を持つ正典 root では、mirrors.yaml に載る第三者と
+    # retired の名前だけを対象外にし、残りは接頭辞に関わらず全て検査する。
+    # 台帳の無い root（リポジトリ固有）は台帳で決められないため従来どおり own-*|origin-* のみ。
+    naming_checked=0
+    if [ "$naming_ledger" = 1 ]; then
+      case "$ledger_skip" in *" $name "*) : ;; *) naming_checked=1 ;; esac
+    else
+      case "$name" in own-*|origin-*) naming_checked=1 ;; esac
+    fi
+    if [ "$naming_checked" = 1 ]; then
+      case "$naming_exceptions" in
+        *" $name "*) : ;;   # burn-down リスト掲載。改名時に1行消す
+        *)
+          case "$name" in
+            origin-*)
+              fail "S9 $name: 接頭辞は own-（origin- は移行対象。references/naming-exceptions.txt 参照）"
+              ;;
+            own-*)
+              naming_last="${name##*-}"
+              naming_segments=$(( $(printf '%s' "$name" | tr -cd '-' | wc -c) + 1 ))
+              if [ "$naming_segments" -ne "$naming_want" ]; then
+                fail "S9 $name: ${naming_where}は${naming_want}語（現在 ${naming_segments}語）。語数が所属を表す"
+              elif case "$naming_verbs" in *" $naming_last "*) false ;; *) true ;; esac; then
+                fail "S9 $name: 末尾 '$naming_last' が動詞リストに無い（references/naming-verbs.txt）"
+              fi
+              ;;
+            *)
+              fail "S9 $name: 接頭辞が own- ではなく mirrors.yaml にも無い（自前とみなす）。自前なら own-<対象>-<動作> に改名、第三者なら mirror_skill.py で台帳に載せる"
+              ;;
+          esac
+          ;;
+      esac
+    fi
 
     if [ -n "$fm_name" ]; then
       previous=$(awk -F '\t' -v key="$fm_name" '$1 == key {print $2; exit}' "$names_file")

@@ -4,20 +4,27 @@ title: 審査の道具（judging_kit.mjs）
 
 # 審査の道具
 
-`scripts/judging_kit.mjs`（コマンド）と `scripts/judging_lib.mjs`（判定の部分）。方針・役・判定の決め方は `references/judging.md`。値（役・所見の種類・線・禁止の置き場・基準ページの置き場）は `assets/judging-policy.json`。終了コード：**0** 続けてよい（render 成功・echo 一致・`ready`・`calibrated` か基準なし）／**1** 無効・`ready` でない・照合に失敗／**2** 入力エラー・描画が無効・審査を始められない。
+`scripts/judging_kit.mjs`（コマンド）と `scripts/judging_lib.mjs`（判定の部分）。方針・役・判定の決め方は `references/judging.md`。値（役・所見の種類・線・禁止の置き場・基準ページの置き場）は `assets/judging-policy.json`。終了コード：**0** 続けてよい（render 成功・echo 一致・`ready`・`calibrated` か基準なし）／**1** 無効・`ready` でない（`unverified` を含む）・照合に失敗／**2** 入力エラー・描画が無効・審査を始められない。
 
 ## 置き場の並び
 
 ```
 judge-pack/                  render の出力
   images/pc-NN.png sp-NN.png   ← 審査員に渡す（ad にはこれと nonce/ad.png だけ）
-  nonce/ad.png mk.png tg.png r1.png   ← 役ごとに 1 枚。その役にだけ渡す
+  nonce/ad.png mk.png tg.png r1.png vf.png   ← 役ごとに 1 枚。その役にだけ渡す（vf は確かめ役）
   identity.json echo-key.json page-text.txt   ← 調整役のもの。渡さない
   proof-map.json handout.json                  ← handout が足す（調整役のもの）
 handout/                     handout の出力
   page/index.html              ← mk・tg・r1 に渡す
   sources/p-001.txt …          ← mk にだけ渡す
-judging/<役>-<n>.json        審査員の返事（1 ファイル＝別の agent の 1 回の採点）
+briefing/                    brief の出力
+  jobs.json                    ← 立てる仕事の一覧（id・role・model・folder・prompt・answer）
+  <役>-<n>/                    ← 審査員 1 人の作業フォルダ（渡すものと prompt.md。下の「brief」）
+  answers/<役>-<n>.json        審査員の返事（1 ファイル＝別の agent の 1 回の採点。decide に渡すフォルダ）
+verifier/                    candidates の出力
+  vf-1/                        ← 確かめ役の作業フォルダ（candidates.json・page/・sources/・criteria.md・nonce/vf.png・prompt.md）
+  candidates-key.json jobs.json   ← 調整役のもの（確かめ役に渡さない）
+  answers/vf-1.json            確かめ役の返事
 calibration/<基準の id>/pack/ と judging/   基準ページごとの、上と同じ並び
 ```
 
@@ -27,35 +34,67 @@ calibration/<基準の id>/pack/ と judging/   基準ページごとの、上�
 
 - file: の URL で、1280px と 375px を縦に切って `images/` に置く。外へのリクエスト・読めない画像・読めないフォント（**宣言されただけで使われない書体も、読み込みを試して**）があれば `VOID.json` を書いて exit 2。
 - `identity.json`：題名・最初の見出し・ページの sha256・節の id（`sections`）・画像の名前（`images`）・`mode`・`state_label`。
-- `echo-key.json`：役ごとの確認コード（`nonce`）と、「N 番目の見出し」（`detail_index`・`detail`）。見出しは役ごとに別（見出しが 4 つ以上あるとき）。確認コードの画像が `nonce/<役>.png`。
+- `echo-key.json`：役ごとの確認コード（`nonce`）と、「N 番目の見出し」（`detail_index`・`detail`）。見出しは役ごとに別（見出しが足りるとき）。どの役も、数え違えない先頭の数個（policy の `echo.detail_index_max`。`ad` は 3、ほかは 6）から選ぶ。確かめ役 `vf` は確認コードだけ（見出しは無い）。確認コードの画像が `nonce/<役>.png`（`vf.png` を含む）。
 - 台帳が `blocked` なら始めない（exit 2）。`--diagnose` を付けると、台帳を書き換えず、`mode: diagnosis-only`・`state_label` に状態を書いて描く。`state_label` は台帳から：`diagnosis-only (machine gate red: <失敗した検査・未測定・落ちた check>)`／`diagnosis-only (draft)`／両方なら `diagnosis-only (draft; machine gate red: …)`。
 
 ## handout・verify-handout・lookup
 
-- `handout <page.html> <pack-dir> <out-dir> [--repo <repo>]`：ページが `identity.json` のページと同じ sha256 でなければ拒む。`data-proof` の値（repo のパス・positioning の id・URL）を、**引き先ごとに** `p-001`… に置き換え、HTML コメントを除く。対応表は `pack/proof-map.json`（調整役のもの）、作った HTML の sha256 は `pack/handout.json`。`--repo` を付けると、`sources/<id>.txt` に引き先の中身（上限 `source_cap_bytes`）を置く（URL は名前だけ。取りに行かない）。
+- `handout <page.html> <pack-dir> <out-dir> [--repo <repo>]`：ページが `identity.json` のページと同じ sha256 でなければ拒む。`data-proof` の値（repo のパス・positioning の id・URL）を、**引き先ごとに** `p-001`… に置き換え、HTML コメントを除く。**1 つの印は、空白で区切って複数の引き先を持てる**（`docs/a.md docs/b.md#sec`）。引き先ごとに id を振り（同じ引き先は同じ id）、空白で区切って並べる（`p-001 p-002`）。**引き先は `パス#項目` でもよい**（下の「`パス#項目` の引き先」）。対応表は `pack/proof-map.json`（調整役のもの）、作った HTML の sha256 は `pack/handout.json`。`--repo` を付けると、`sources/<id>.txt` に引き先の中身（上限 `source_cap_bytes`）を置く（URL は名前だけ。取りに行かない）。
 - `verify-handout <pack-dir> <handout.html>`：作ったときの sha256 と一致するか、`identity.json` のページから作ったものか、repo のパス・id の引き先が HTML に残っていないか。全部を報告し、1 つでも悪ければ exit 1。
-- `lookup <pack-dir> <proof-id> --repo <repo>`：引き先の中身を出す。拒む：絶対パス・`~`・`..`・repo の外を指す symlink・`off_limits`（`ux/build/`・`ux/infoarch/directions/`。置き場は `layer-paths.json` から取る）。positioning の id は、その項目だけを出す。
+- `lookup <pack-dir> <proof-id> --repo <repo> [--find <text>]`：引き先の中身（上限 `source_cap_bytes` で切る）を出す。切ったときは、末尾に「バイトで切った・元は N バイト・切れた先に無いと決めつけない」と書く（`handout` の `sources/` も同じ）。**`--find` は、上限で切らない全文から** `<text>` を、空白・記号・大文字小文字を無視して探し、当たった所を前後 300 字ほどで出す（無ければ `無い（全文 N バイトを探した）`）。審査員が「引き先に無い」と言う前に使う。拒む：絶対パス・`~`・`..`・repo の外を指す symlink・`off_limits`（`ux/build/`・`ux/infoarch/directions/`。置き場は `layer-paths.json` から取る）。positioning の id は、その項目だけを出す。
+
+### `パス#項目` の引き先
+
+`path#fragment` は、最初の `#` でパスと項目に分ける。パスには、上の拒む決まり（絶対パス・`..`・symlink・`off_limits`）をそのまま当てる。項目は拡張子で決める：`.json`＝`id` がその値のオブジェクト（入れ子も探す。整形して出す）／`.yaml`・`.yml`＝`id:` がその値のリストの項目か mapping のブロック、または項目の id をキーにしたブロック（`<id>:` の行と、それより深い行）／`.md`＝見出しの文字か slug が合う節（同じか上の階層の次の見出しまで。コードの囲みの中は見出しとみなさない）／`.html`＝`id="…"` のタグから、同じ名前のタグの開閉を数えて閉じるところまで（限界：コメントや script の中のタグ、閉じない要素は数えない。閉じが見つからなければ 4000 字で切る）。**ほかの拡張子は読めない。項目が見つからなければ `この引き先は読めない: <file> に <項目> が無い` で止まり、ファイル全体に黙って戻らない。**
 
 ## 審査員の返事と decide
 
-返事の形は `assets/judge-output.schema.json`。`decide <judging-dir> --pack <pack-dir> [--repo] [--calibration] [--prev] [--out]` は、次の順で数える。
+返事の形は `assets/judge-output.schema.json`。`decide <judging-dir> --pack <pack-dir> [--repo] [--calibration] [--prev] [--verify <vf-dir>] [--jobs <jobs.json>] [--out]` は、次の順で数える。
 
 1. **echo**：返事の `echo` が、その役の確認コード（大文字小文字・空白・`-` は無視。1 文字違えば無効）と見出し（Dice 係数 0.8 以上。画像から読んだ小さな読み違いは許す）に合うか。合わなければ `void_scorings`。その返事の所見は数えない。
 2. **形と点の説明**（ad・mk・tg）：項目がそろい、0〜4 の整数、3 に `missing_for_4`、2 以下に `evidence`、0 に所見。**r1** は、ページの節（`identity.sections`）をすべて覆い、知らない節を含まない。足りなければ `invalid_scorings`（点は数えない。所見は証拠があれば数える）。審査員が書いた `verdict`・合計・`round` などは `ignored_fields` に出して無視する。
 3. **所見の検査**：種類がその役に許されているか、場所（`quote`・`section`・`image`）があるか、`quote` がページ（`page-text.txt`）にそのままあるか、節・画像・引き先の id が実在するか。`overclaim` は `quote`・`source`・`source_quote` が要る。通らなければ `rejected_findings`（理由つき）。
-4. **まとめる**：所見は（kind・引用か節）で重複をまとめる（引用は一方が他方を含めば同じ。8 文字以上）。`basis`：`two-scorings`（2 回以上の採点が報告）／`mechanical`（引用がページにある。`overclaim` は、`--repo` の引き先の中に `source_quote` がある）。どちらかあれば `confirmed_findings`、無ければ `unconfirmed_findings`。画像の所見に `mechanical` は無い。`r1` の `lost` の節は `unclear-section` の所見になり、節がページにあるので `mechanical`。`--repo` が無ければ `overclaim` は機械で確かめられない（`notes` に書く）。
-5. **参考値**（`roles.<役>.profile`）：項目ごとに有効な採点の**中央値**、`total` はその和、`min_item` は中央値の最小、`spread` は採点どうしの合計の幅。参考の線を割ると `below_advisory` に理由が出る。`reader.sections.<節>` は読みごとの `readings` と `split`（読みが割れたか）。
-6. **判定**：`not-ready`（確定した所見あり）→ `incomplete`（有効な採点が 2 回に満たない役がある）→ `ready`。`--pack` の `mode` が `diagnosis-only` なら `verdict: diagnosis-only`（`would_be` に上の判定）。較正が `failed` なら `verdict: void`。`--prev` を渡すと、`vs_previous`（解消・新規・残った所見の件数、役ごとの参考値の差、`stalled`）が付く。
+4. **まとめる**：所見は（kind・引用か節）で重複をまとめる（引用は一方が他方を含めば同じ。8 文字以上）。`r1` の `lost` の節は `unclear-section` の所見になる。まとめた所見は 2 つに分かれる。
+   - 画像の所見（`visual-breakage`。`policy.confirmation` の `verify_kinds` に無い種類）：2 回以上の採点が報告したら `confirmed_findings`（`basis: two-scorings`）、1 回なら `unconfirmed_findings`。
+   - それ以外（`overclaim`・`unclear-section`・`dead-action`・`fabricated-sample`）は**候補**（`c-001`…）。引用がページにあることは受け取る条件であって、確定の根拠ではない。`--verify` が無ければ、すべて確かめ待ち（`awaiting_verification_findings`。`counts.awaiting_verification`）。
+   - **`--verify <vf-dir>`**（`candidates` の出力。`<vf-dir>/answers/vf-*.json` を読み、`candidates-key.json` で候補に結ぶ）：確かめ役の返事は、`role` が `vf` で `echo.nonce`（`nonce/vf.png` の 8 文字）が合うものだけ有効。合わない・読めない返事は `notes` に書いて数えず、その候補は未解決。裁定ごと：
+     - `upheld`：`confirmed_findings`（`basis: verified`）。`overclaim` は、返した `source_quote` が、その文の引き先（ページの該当のかたまりの印の全部と、候補の `source`）の全文に見つかること（`--repo` があれば上限なしで読む。無ければ確かめ役に渡した写し）。無い・確かめられない → 未解決（理由を書く）。
+     - `refuted`：`rule` が要る。`support_source` と `support_quote` は両方か、どちらも無しか。両方あれば、`support_quote` が `support_source` の全文に見つかること。**見つからない・片方だけ・`rule` が無い棄却は受け取らず、未解決**（作った根拠で所見を消さない）。受け取れた棄却は `refuted_findings`（rule つき。数えない）。
+     - `cannot-tell`・裁定が無い・知らない裁定・返事が割れた → `unresolved_findings`（人が確かめる所）。
+5. **水準に届かない項目**：採点のある役（`ad`・`mk`・`tg`）のpolicy の `below_standard.items` にある項目（A1 は 2 点、M8 は 1 点）ごとに、有効な採点のうち線以下を付けた回数を数える。ほかの項目は数えない。`need_scorings`（2 回）以上なら `confirmed_findings` に `kind: below-standard`（`role`・`item`・`scores`・`evidence`・`reported_by`・`basis: two-scorings`）、1 回なら `unconfirmed_findings`。無効（echo 違い・形の不備）の採点は数えない。
+6. **参考値**（`roles.<役>.profile`）：項目ごとに有効な採点の**中央値**、`total` はその和、`min_item` は中央値の最小、`spread` は採点どうしの合計の幅。参考の線を割ると `below_advisory` に理由が出る。`reader.sections.<節>` は読みごとの `readings` と `split`（読みが割れたか）。
+7. **覚え書き**：返事の `advisories`（`proof-gap`・`unread-source`・`other`。`quote` か `source` か `note` を持つ）を、kind と引用（引用が無ければ source か note）で重複をまとめて `advisories` に並べる。数えない・判定に影響しない。確認コードが合わない返事の覚え書きは拾わない。
+8. **判定**：`not-ready`（確定した所見あり）→ `unverified`（候補が確かめ待ちか、未解決が 1 件でもある。`ready` と書かない。exit 1）→ `incomplete`（有効な採点が 2 回に満たない役がある）→ `ready`（確定 0・未解決 0）。`--pack` の `mode` が `diagnosis-only` なら `verdict: diagnosis-only`（`would_be` に上の判定）。較正が `failed` なら `verdict: void`。`--prev` を渡すと、`vs_previous`（解消・新規・残った所見の件数、役ごとの参考値の差、`stalled`）が付く。
 
-結果の行（`label`）：`ready — calibrated (…)`／`not ready: 確定した所見 N 件 — uncalibrated: …`／`void: uncalibrated: …`／`diagnosis-only (…): would be …`。exit 0 は `ready` だけ。`ready — uncalibrated: no owner reference` も exit 0 だが、行にそう書く。
+結果の行（`label`）：`ready — calibrated (…)`／`not ready: 確定した所見 N 件 — uncalibrated: …`／`unverified: 確かめ待ち N 件`・`unverified: 未解決 N 件（人が確かめる所）`／`void: uncalibrated: …`／`diagnosis-only (…): would be …`。exit 0 は `ready` だけ。`ready — uncalibrated: no owner reference` も exit 0 だが、行にそう書く。
+
+### decide の出力に増えたもの
+
+`refuted_findings`（確かめ役に棄却された所見と、その `rule`）／`unresolved_findings`（人が確かめる所と、その理由）／`awaiting_verification_findings`／`advisories`／`counts.candidates`・`refuted`・`unresolved`・`awaiting_verification`／`judges`・`judges_unlisted`・`judges_recorded`（下）。`diagnosis-only`・`void` のときの `would_be` にも `unverified` が入る。`--prev` の比べ方（`confirmed_findings` の増減）は変わらない。
+
+**`--jobs <jobs.json>`**（何度書いても、`a.json,b.json` と並べてもよい。`brief` と `candidates` が書いた jobs.json）：返事のファイルごとに、設定が立てるはずだったモデルを `judges`（`file`・`job`・`role`・`model`）に並べる。対応する仕事が無い返事、またはモデルが `allowed_models` の外の仕事は `judges_unlisted` に入れ、`notes` に書く。`--jobs` が無ければ `judges_recorded: false`（どのモデルかを記録していない）。
+
+## brief・candidates
+
+- `brief <pack-dir> <out-dir> [--handout <handout-dir>] [--target <target.txt>] [--types <dir>] [--note <text>] [--prev <decision.json>] [--judges <judges.json>]`：`assets/judges.json` の `ad`・`mk`・`tg`・`r1` を、`runs` の数だけ `<out-dir>/<役>-<n>/` に作る。入るものは、その役の `gets`（`images/`＝pack の画像の写し、`page/index.html` と `sources/`＝handout から、`types/`＝`--types`（既定は `references/types/`）の写し、`target.txt`、`rubric.md`＝**その役の節と「点の付け方」だけ**、`criteria.md`＝`references/finding-criteria.md` の写し）と、`nonce/<役>.png`・`schema.json`・`prompt.md`。**調整役のファイル（`identity.json`・`echo-key.json`・`page-text.txt`・`proof-map.json`・`handout.json`）は、どの folder にも写さない**。`ad` には HTML も引き先も入らない。`jobs.json`（`id`・`role`・`model`・`folder`・`prompt`・`answer`）と `answers/` も作る。
+- `prompt.md` は、役の頼む文の雛形（`assets/judge-prompts/`）の `{{persona}}`・`{{folder}}`（その folder の絶対パス）・`{{answer_path}}`（`<out-dir>/answers/<役>-<n>.json`）・`{{role}}`・`{{common}}`（`_common.md` を埋めたもの）・`{{detail_instruction}}`（「ページの上から N 番目の見出し」。N は `echo-key.json`。**見出しの文字も確認コードも書かない**）・`{{build_note}}`（`--note`。無ければ空）・`{{prior_findings}}`（`--prev` の確定した所見の kind と引用か節だけ。その役が挙げられる種類だけ。`r1` には渡さない。見出しと重なる引用は略す）を埋めたもの。埋められない `{{…}}` が 1 つでもあれば何も書かずに止まる。
+- 止まる（exit 2）：`VOID.json` がある・`identity.json` が無い・`--target` が要るのに無い・`--handout` が要るのに無い・handout が `verify-handout` に通らない・モデルが `allowed_models` の外・`<out-dir>/answers/` に前の返事が残っている。`--judges` は別の設定ファイルを使う（頼む文の雛形は、その隣の `judge-prompts/`）。
+- `candidates <judging-dir> --pack <pack-dir> --out <vf-dir> [--handout <handout-dir>] [--repo <repo>] [--judges <judges.json>]`：`decide` と同じ読み込み・まとめ（echo・形・証拠・重複）で、残った**画像以外の所見のまとまり**を候補 `c-001`… にして `<vf-dir>/vf-1/` に置く。`candidates.json`（`id`・`kind`・`quote`・`section`・`source`・`source_quote`・`note`・`reported_by`＝件数。**どの審査員が言ったかは書かない**）・`page/`・`sources/`・`criteria.md`・`nonce/vf.png`・`prompt.md`（返事の置き場は `<vf-dir>/answers/vf-1.json`）。調整役の `<vf-dir>/candidates-key.json`（候補の id → 所見の鍵）と `<vf-dir>/jobs.json` は確かめ役に渡さない。**候補が 0 件なら、空の `candidates.json` と空の jobs.json を書き、「確かめ役は要らない」と言って exit 0**。
 
 ## calibrate・reference add
 
-- `calibrate <reference-set.json> <calibration-dir> [--repo <repo>] [--out calibration.json]`（`--repo` だけなら一覧は `<repo>/ux/judging/reference-set.json`）。基準ページごとに `<calibration-dir>/<id>/pack` と `judging` を、`decide` と同じ関数で判定する。一覧が無い・空なら `state: no-reference`（exit 0。行は `uncalibrated: no owner reference`）。審査されていない基準があれば `failed`（`not judged`）。`--repo` があれば、審査したページが記録したページと同じかも見る。結果に `rubric_sha` を残し、`decide` は物差しが変わっていたら `uncalibrated: rubric changed since calibration`（`stale`）と書く。
+- `calibrate <reference-set.json> <calibration-dir> [--repo <repo>] [--out calibration.json]`（`--repo` だけなら一覧は `<repo>/ux/judging/reference-set.json`）。基準ページごとに `<calibration-dir>/<id>/pack` と `judging`（あれば `verify`＝`candidates` の出力と確かめ役の返事）を、`decide` と同じ関数で判定する。オーナーが不可とした基準ページが `unverified`（所見が確かめられていない）になったら、示せていないので照合は失敗。一覧が無い・空なら `state: no-reference`（exit 0。行は `uncalibrated: no owner reference`）。審査されていない基準があれば `failed`（`not judged`）。`--repo` があれば、審査したページが記録したページと同じかも見る。結果に `rubric_sha`（`rubric.md`・policy・`finding-criteria.md`・`judges.json`・`judge-prompts/` の全部から作る）を残し、`decide` は物差しが変わっていたら `uncalibrated: rubric changed since calibration`（`stale`）と書く。
 - `reference add <reference-set.json> --id <id> --page <repo の中のパス> --judgement acceptable|not-acceptable --owner-words <オーナーの言葉> --judged-on YYYY-MM-DD [--repo <repo>]`：言葉・日付・判断のどれかが欠ければ記録しない（exit 2）。同じ id は拒む。`Owner-reference: <id> <judgement> <日付>` の 1 行を出す（commit メッセージか PR 本文に書く）。
+
+## 実物のページで見つけて足した決まり
+
+- **確かめ役に渡す引き先は、候補の文の印の分だけ切らない**（`candidates --repo`。上限は policy の `verify_source_cap_bytes`）。審査員向けの写しは `source_cap_bytes` で切れていて、確かめ役はフォルダの外を読めないので、切れたままだと `cannot-tell` で止まる。
+- **画像の所見（`visual-breakage`）の場所は画像の名前だけ**。`ad` が `section` や `quote` を添えても場所には使わない（節の id を知らない役が見出しの文字を書き、棄却された）。同じ画像の所見は 1 件にまとまる。
+- 印の無い事実の文は、`mk` が `advisories`（`other`）に書く。所見にはならない（引き先を示せないため）。数えないので、報告で読む。
 
 ## 確かめていないこと（この道具が見ないもの）
 
-- 所見が本当に言い過ぎか（`quote` がページにあることと、`source_quote` が引き先にあることは見る。言い過ぎかどうかは審査員の判断）。
+- 所見が本当に言い過ぎか（`quote` がページにあること、確かめ役の `source_quote`・`support_quote` が引き先にあることは見る。言い過ぎかどうかは確かめ役（AI）の判断で、機械は裏づけの引用が実在するかしか見ない）。
+- **どのモデルで実際に動いたかは確かめられない。** `judges` が記録するのは、調整役が立てるよう渡された設定（`jobs.json`）で、実際に動いたモデルの証拠ではない。
 - 審査員が別の agent か（返事の `echo` は、渡した材料を見たことを示すが、役ごとに別の agent かは示さない）。
 - 基準ページの HTML が、審査のあとに変わっていないか（`--repo` を渡したときだけ）。

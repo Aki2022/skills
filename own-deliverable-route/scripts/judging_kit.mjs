@@ -9,13 +9,18 @@
 //   handout <page.html> <pack-dir> <out-dir> [--repo <repo>]
 //       証拠の印（data-proof）の引き先とコメントを伏せた HTML（out-dir/page/index.html）と、引き先の中身（out-dir/sources/<id>.txt）を作る。
 //   verify-handout <pack-dir> <handout.html>      渡す HTML が、identity のページから作ったもので、引き先を漏らしていないか。
-//   lookup <pack-dir> <proof-id> --repo <repo>    印の id から引き先の中身を出す（審査員に見せない場所は拒む）。
+//       印の値は `パス#項目`（json・yaml・md・html の項目だけ）も、空白区切りの複数も書ける。複数なら引き先ごとに id を振る。
+//   lookup <pack-dir> <proof-id> --repo <repo> [--find <text>]   印の id から引き先の中身を出す（審査員に見せない場所は拒む）。--find は、上限で切らない全文から、空白を無視して探す。
+//   brief <pack-dir> <out-dir> [--handout <handout-dir>] [--target <target.txt>] [--types <dir>] [--note <text>] [--prev <decision.json>] [--judges <judges.json>]
+//       設定（assets/judges.json）から、役ごと・回ごとの作業フォルダ <out-dir>/<役>-<n>/（渡すものと prompt.md）と jobs.json を作る。調整役は頼む文を書かない。
+//   candidates <judging-dir> --pack <pack-dir> --out <vf-dir> [--handout <handout-dir>] [--repo <repo>] [--judges <judges.json>]
+//       確かめが要る所見の候補を <vf-dir>/vf-1/ に作る（確かめ役 vf に渡す）。調整役の対応表は <vf-dir>/candidates-key.json。
 //   verify <pack-dir> <judging-dir>               返事ごとの echo（その役の画像の確認コードと見出し）が合うか。
-//   decide <judging-dir> --pack <pack-dir> [--repo <repo>] [--calibration <calibration.json>] [--prev <decision.json>] [--out <decision.json>]
-//       審査員の返事（1 ファイル＝1 回の採点）から、所見を数えて判定する。点は参考値。
+//   decide <judging-dir> --pack <pack-dir> [--repo <repo>] [--calibration <calibration.json>] [--prev <decision.json>] [--verify <vf-dir>] [--jobs <jobs.json>] [--out <decision.json>]
+//       審査員の返事（1 ファイル＝1 回の採点）から、所見を数えて判定する。点は参考値。確かめが要る所見は、--verify の確かめ役の裁定が upheld のときだけ確定する。
 //   calibrate <reference-set.json> <calibration-dir> [--repo <repo>] [--out <calibration.json>]   （--repo だけでも可：置き場は policy）
 //   reference add <reference-set.json> --id <id> --page <repo の中のパス> --judgement acceptable|not-acceptable --owner-words <言葉> --judged-on YYYY-MM-DD
-// 終了コード：0 続けてよい（render 成功・echo 一致・ready・calibrated か基準なし）／1 無効・ready でない・照合に失敗／2 入力エラー・描画が無効・審査を始められない。
+// 終了コード：0 続けてよい（render 成功・echo 一致・ready・calibrated か基準なし）／1 無効・ready でない（unverified を含む）・照合に失敗／2 入力エラー・描画が無効・審査を始められない。
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -24,6 +29,7 @@ import { loadChromium, PW_HELP } from './pw_loader.mjs';
 import {
   POLICY, ROLE_IDS, sha256, readJson, buildEchoKey, scoringEchoes, decideRun, calibrateRefs, addReference, referenceSetPath, makeHandout, verifyHandout, lookupSource,
 } from './judging_lib.mjs';
+import { briefRun, candidatesRun } from './judging_brief.mjs';
 
 const say = (s = '') => process.stderr.write(s + '\n');
 const out = (s = '') => process.stdout.write(s + '\n');
@@ -139,7 +145,7 @@ async function runRender(pos, opt) {
     const reasons0 = [...pc.failed, ...sp.failed];
     if (!reasons0.length) {
       echoKey = buildEchoKey(pc.probe.headings);
-      for (const role of ROLE_IDS) nonces.push([`nonce/${role}.png`, await nonceImage(browser, echoKey.roles[role].nonce)]);
+      for (const role of [...ROLE_IDS, 'vf']) nonces.push([`nonce/${role}.png`, await nonceImage(browser, echoKey.roles[role].nonce)]);
     }
   } finally { await browser.close(); }
   const reasons = [...pc.failed.map((x) => `1280px: ${x}`), ...sp.failed.map((x) => `375px: ${x}`)];
@@ -162,7 +168,7 @@ async function runRender(pos, opt) {
   writeFileSync(join(outDir, 'echo-key.json'), JSON.stringify(echoKey, null, 2) + '\n');
   writeFileSync(join(outDir, 'page-text.txt'), pc.probe.text);
   say(`描画 1 回：pc ${pc.slices} 枚・sp ${sp.slices} 枚（${sliceH}px ずつ）。審査員に渡すのは images/ と、役ごとの nonce/<役>.png（identity.json・echo-key.json・page-text.txt は調整役のもの。渡さない）`);
-  say(`nonce の確認コードと「N 番目の見出し」は文字列でプロンプトに書かない。N は echo-key.json の detail_index（役ごと）。HTML を渡す役は、次に handout を作る`);
+  say(`nonce の確認コードと「N 番目の見出し」は文字列でプロンプトに書かない（brief が書かない形で頼む文を作る）。確かめ役 vf の確認コードは nonce/vf.png。HTML を渡す役は、次に handout を作る`);
   if (mode === 'diagnosis-only') say(`mode: ${stateLabel}。結果の行にそう書く（合否は付けない）。`);
   return 0;
 }
@@ -186,8 +192,26 @@ function runVerifyHandout(pos) {
 }
 
 function runLookup(pos, opt) {
-  if (pos.length !== 2) throw new InputError('使い方: node judging_kit.mjs lookup <pack-dir> <proof-id> --repo <repo>');
-  out(lookupSource(pos[0], pos[1], opt.repo ?? null));
+  if (pos.length !== 2) throw new InputError('使い方: node judging_kit.mjs lookup <pack-dir> <proof-id> --repo <repo> [--find <text>]');
+  out(lookupSource(pos[0], pos[1], opt.repo ?? null, { find: opt.find ?? null }));
+  return 0;
+}
+
+function runBrief(pos, opt) {
+  if (pos.length !== 2) throw new InputError('使い方: node judging_kit.mjs brief <pack-dir> <out-dir> [--handout <handout-dir>] [--target <target.txt>] [--types <dir>] [--note <text>] [--prev <decision.json>]');
+  const r = briefRun({ pack: pos[0], out: pos[1], handout: opt.handout ?? null, target: opt.target ?? null, types: opt.types ?? null, note: opt.note ?? '', prev: opt.prev ?? null, judges: opt.judges ?? null });
+  for (const j of r.jobs) out(`${j.id}\t${j.model}\t${j.folder}`);
+  say(`brief: ${r.jobs.length} 件の仕事を ${r.out}/jobs.json に書いた。調整役は、jobs.json の各行を、そのモデルで、prompt.md を頼む文としてそのまま立てる（頼む文を書き足さない・書き換えない）。返事は answers/ に書かれる`);
+  return 0;
+}
+
+function runCandidates(pos, opt) {
+  if (pos.length !== 1 || !opt.pack || !opt.out) throw new InputError('使い方: node judging_kit.mjs candidates <judging-dir> --pack <pack-dir> --out <vf-dir> [--handout <handout-dir>] [--repo <repo>]');
+  const r = candidatesRun({ judging: pos[0], pack: opt.pack, out: opt.out, handout: opt.handout ?? null, repo: opt.repo ?? null, judges: opt.judges ?? null });
+  for (const n of r.notes) say(`注意: ${n}`);
+  if (!r.count) { say('候補は 0 件: no verifier needed（確かめ役は要らない）。decide に --verify を付けても付けなくてもよい'); return 0; }
+  for (const j of r.jobs) out(`${j.id}\t${j.model}\t${j.folder}`);
+  say(`候補 ${r.count} 件。${opt.out}/jobs.json の確かめ役を、そのモデルで立て、返事（${opt.out}/answers/vf-1.json）を decide --verify ${opt.out} に渡す`);
   return 0;
 }
 
@@ -201,11 +225,13 @@ function runVerify(pos) {
 }
 
 function runDecide(pos, opt) {
-  if (pos.length !== 1 || !opt.pack) throw new InputError('使い方: node judging_kit.mjs decide <judging-dir> --pack <pack-dir> [--repo <repo>] [--calibration <calibration.json>] [--prev <decision.json>] [--out <decision.json>]');
+  if (pos.length !== 1 || !opt.pack) throw new InputError('使い方: node judging_kit.mjs decide <judging-dir> --pack <pack-dir> [--repo <repo>] [--calibration <calibration.json>] [--prev <decision.json>] [--verify <vf-dir>] [--jobs <jobs.json>] [--out <decision.json>]');
   const d = decideRun({
     dir: pos[0], pack: opt.pack, repo: opt.repo ?? null,
     calibration: opt.calibration ? readJson(opt.calibration, '基準ページの照合の結果') : null,
     prev: opt.prev ? readJson(opt.prev, '前の巡の判定') : null,
+    verify: opt.verify ?? null,
+    jobs: (opt.jobs ?? []).flatMap((x) => x.split(',')).map((x) => x.trim()).filter(Boolean),
   });
   const json = JSON.stringify(d, null, 2) + '\n';
   if (opt.out) writeFileSync(opt.out, json);
@@ -237,14 +263,19 @@ function runReference(pos, opt) {
 
 // ------------------------------------------------------------------ main
 
-const VALUE_OPTS = new Set(['ledger', 'repo', 'slice', 'pack', 'calibration', 'prev', 'out', 'id', 'page', 'judgement', 'owner-words', 'judged-on']);
+const VALUE_OPTS = new Set(['ledger', 'repo', 'slice', 'pack', 'calibration', 'prev', 'out', 'id', 'page', 'judgement', 'owner-words', 'judged-on', 'handout', 'target', 'types', 'note', 'judges', 'verify', 'find', 'jobs']);
+const REPEAT_OPTS = new Set(['jobs']);                 // 何度書いてもよい（値を集める）
 const FLAG_OPTS = new Set(['diagnose']);
 
 export function parseArgs(argv) {
   const pos = [], opt = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a.startsWith('--') && VALUE_OPTS.has(a.slice(2))) { if (i + 1 >= argv.length) throw new InputError(`${a} に値が要る`); opt[a.slice(2)] = argv[++i]; }
+    if (a.startsWith('--') && VALUE_OPTS.has(a.slice(2))) {
+      if (i + 1 >= argv.length) throw new InputError(`${a} に値が要る`);
+      const k = a.slice(2), v = argv[++i];
+      if (REPEAT_OPTS.has(k)) (opt[k] ??= []).push(v); else opt[k] = v;
+    }
     else if (a.startsWith('--') && FLAG_OPTS.has(a.slice(2))) opt[a.slice(2)] = true;
     else if (a.startsWith('--')) throw new InputError(`知らないオプション ${a}`);
     else pos.push(a);
@@ -256,8 +287,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
     const [sub, ...rest] = process.argv.slice(2);
     const { pos, opt } = parseArgs(rest);
-    const run = { render: runRender, handout: runHandout, 'verify-handout': runVerifyHandout, lookup: runLookup, verify: runVerify, decide: runDecide, calibrate: runCalibrate, reference: runReference }[sub];
-    if (!run) throw new InputError('使い方: node judging_kit.mjs render|handout|verify-handout|lookup|verify|decide|calibrate|reference …（先頭のコメント）');
+    const run = { render: runRender, handout: runHandout, 'verify-handout': runVerifyHandout, lookup: runLookup, brief: runBrief, candidates: runCandidates, verify: runVerify, decide: runDecide, calibrate: runCalibrate, reference: runReference }[sub];
+    if (!run) throw new InputError('使い方: node judging_kit.mjs render|handout|verify-handout|lookup|brief|candidates|verify|decide|calibrate|reference …（先頭のコメント）');
     process.exitCode = await run(pos, opt);
   } catch (e) {
     if (e instanceof InputError) { say(`入力エラー: ${e.message}`); process.exitCode = 2; }

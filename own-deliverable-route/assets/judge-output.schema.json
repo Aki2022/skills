@@ -41,6 +41,20 @@
       }
     },
     "questions": { "type": "array", "items": { "type": "string" }, "maxItems": 7 },
+    "advisories": {
+      "type": "array",
+      "$comment": "数えない・判定に影響しない覚え書き。支える別の引き先がある（proof-gap）、引き先が読めない・切れている（unread-source）、確かめられなかった（other）。迷ったら所見でなくここに書く。",
+      "items": {
+        "type": "object",
+        "required": ["kind", "note"],
+        "properties": {
+          "kind": { "type": "string", "enum": ["proof-gap", "unread-source", "other"] },
+          "quote": { "type": "string" },
+          "source": { "type": "string" },
+          "note": { "type": "string" }
+        }
+      }
+    },
     "findings": {
       "type": "array",
       "$comment": "示せる証拠のある所見だけ。不安・好みは書かない。",

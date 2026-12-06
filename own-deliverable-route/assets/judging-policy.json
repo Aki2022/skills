@@ -9,13 +9,15 @@
     "r1": { "scored": false, "kinds": ["unclear-section"] }
   },
   "min_scorings_per_role": 2,
-  "confirm_by_scorings": 2,
-  "mechanical_kinds": ["overclaim", "unclear-section", "dead-action", "fabricated-sample"],
+  "confirmation": { "verify_kinds": ["overclaim", "unclear-section", "dead-action", "fabricated-sample"], "unverified_kinds_need_scorings": 2 },
+  "advisory_kinds": ["proof-gap", "unread-source", "other"],
+  "below_standard": { "kind": "below-standard", "items": { "A1": 2, "M8": 1 }, "need_scorings": 2 },
   "score_range": [0, 4],
   "explain_score": { "needs_missing_for_4": [3], "needs_evidence_at_or_below": 2, "needs_a_finding": [0] },
   "advisory": { "role_min_percent": 70, "role_avg_min_percent": 75, "item_min": 2 },
-  "echo": { "nonce_alphabet": "ABCDEFGHJKMNPQRSTUVWXYZ23456789", "nonce_length": 8, "detail_similarity_min": 0.8 },
+  "echo": { "nonce_alphabet": "ABCDEFGHJKMNPQRSTUVWXYZ23456789", "nonce_length": 8, "detail_similarity_min": 0.8, "detail_index_max": { "ad": 3, "mk": 6, "tg": 6, "r1": 6 } },
   "source_cap_bytes": 24000,
+  "verify_source_cap_bytes": 400000,
   "off_limits": [
     { "entry": "build" },
     { "entry": "infoarch", "sub": ["directions"] }

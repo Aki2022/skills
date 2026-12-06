@@ -1,14 +1,15 @@
 // judging_lib.mjs — 審査の判定の部分（ブラウザを使わない）。使い方は judging_kit.mjs と references/judging.md・judging-kit.md。
 //   decideRun        審査員の返事（1 ファイル＝1 回の採点）から、所見を数えて判定する。点は参考値として並べるだけで、合否には使わない。
 //   calibrateRefs    オーナーが可否を言った基準ページを同じ審査員に採点させた結果が、オーナーの言葉と合うかを見る。
-//   makeHandout / verifyHandout / lookupSource   証拠の印の引き先を伏せた HTML を渡し、引き先を読ませる。
+//   makeHandout / verifyHandout / lookupSource   証拠の印の引き先を伏せた HTML を渡し、引き先を読ませる（印は `パス#項目` も、空白区切りの複数も書ける）。
+//   候補の確かめ（vf）   所見は確かめ役が崩そうとして崩せなかったときだけ確定する（evaluateRun の verify）。
 // 値（役・所見の種類・線・禁止の置き場）は assets/judging-policy.json が持つ。ここに数や名前を書かない。
 import { readFileSync, writeFileSync, existsSync, readdirSync, realpathSync, statSync, mkdirSync } from 'node:fs';
 import { createHash, randomInt } from 'node:crypto';
 import { join, resolve, dirname, basename, relative, sep, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { InputError } from './outline_lib.mjs';
-import { PROOF_ID_RE } from './gate_lib.mjs';
+import { PROOF_ID_RE, proofRefs } from './gate_lib.mjs';
 import { layerRel } from '../../own-design-author/scripts/layer_paths.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -20,8 +21,16 @@ export const ROLE_IDS = Object.keys(POLICY.roles);
 
 export const readJson = (p, what) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch (e) { throw new InputError(`${what}を読めない: ${basename(p)}（${e.code ?? 'JSON ではない'}）`); } };
 export const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
-// 採点の物差しの版。rubric.md か policy が変わったら変わる（基準ページの照合の後に物差しを変えていないかを見る）。
-export const rubricSha = () => sha256(Buffer.concat([readFileSync(RUBRIC_PATH), readFileSync(POLICY_PATH)])).slice(0, 12);
+export const CRITERIA_PATH = join(HERE, '..', 'references', 'finding-criteria.md');
+export const JUDGES_PATH = join(ASSETS, 'judges.json');
+export const PROMPTS_DIR = join(ASSETS, 'judge-prompts');
+// 採点の物差しの版。rubric.md・policy・所見の基準・審査員の設定・頼む文のどれかが変わったら変わる（基準ページの照合の後に物差しを変えていないかを見る）。
+export const rubricSha = () => {
+  const parts = [RUBRIC_PATH, POLICY_PATH, CRITERIA_PATH, JUDGES_PATH].map((p) => readFileSync(p));
+  const prompts = existsSync(PROMPTS_DIR) ? readdirSync(PROMPTS_DIR).sort() : [];
+  for (const f of prompts) parts.push(Buffer.from(`\n--${f}--\n`), readFileSync(join(PROMPTS_DIR, f)));
+  return sha256(Buffer.concat(parts)).slice(0, 12);
+};
 
 export const norm = (s) => String(s ?? '').normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
 const normNonce = (s) => String(s ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -72,41 +81,152 @@ export function proofKind(source) {
   return 'repo-path';
 }
 
-function positioningEntry(repo, id) {
-  const file = join(repo, ...layerRel('positioning_file').split('/'));
-  if (!existsSync(file)) throw new InputError('positioning の記録が repo に無い');
-  const lines = readFileSync(file, 'utf8').split('\n');
-  const at = lines.findIndex((l) => new RegExp(`^\\s*(?:-\\s+)?id:\\s*${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`).test(l));
-  if (at < 0) throw new InputError(`positioning に ${id} が無い`);
-  const indent = (l) => l.length - l.trimStart().length;
-  let start = at;
-  if (!/^\s*-\s/.test(lines[at])) { while (start > 0 && !(/^\s*-\s/.test(lines[start]) && indent(lines[start]) < indent(lines[at]))) start--; }
-  const base = indent(lines[start]);
+const escRe = (x) => String(x).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const indentOf = (l) => l.length - l.trimStart().length;
+
+// yaml の中で `id: <id>` を持つ項目（リストの要素か、id を持つ mapping）か、id をキーにした項目（`<id>:`）のブロック。無ければ null。
+function yamlBlock(text, id) {
+  const lines = text.split('\n');
+  const at = lines.findIndex((l) => new RegExp(`^\\s*(?:-\\s+)?id:\\s*["']?${escRe(id)}["']?\\s*(?:#.*)?$`).test(l));
+  if (at < 0) {
+    // `id: <id>` の欄が無い書き方：id をキーにした項目（`<id>:` の行と、それより深い行）
+    const k = lines.findIndex((l) => new RegExp(`^\\s*["']?${escRe(id)}["']?:\\s*(?:#.*)?$`).test(l));
+    if (k < 0) return null;
+    let e = k + 1;
+    while (e < lines.length && (lines[e].trim() === '' || indentOf(lines[e]) > indentOf(lines[k]))) e++;
+    return lines.slice(k, e).join('\n').trimEnd();
+  }
+  let start = at, base = indentOf(lines[at]);
+  if (!/^\s*-\s/.test(lines[at])) {
+    // id が項目の先頭の行でない：1 段浅い親の行（`- name: …` か `key:`）まで戻る。親が無い（トップの id）ときはファイル全体
+    const parent = (() => { for (let i = at - 1; i >= 0; i--) if (lines[i].trim() !== '' && indentOf(lines[i]) < indentOf(lines[at])) return i; return -1; })();
+    start = Math.max(parent, 0);
+    base = parent < 0 ? -1 : indentOf(lines[parent]);
+  }
   let end = start + 1;
-  while (end < lines.length && (lines[end].trim() === '' || indent(lines[end]) > base)) end++;
+  while (end < lines.length && (lines[end].trim() === '' || indentOf(lines[end]) > base)) end++;
   return lines.slice(start, end).join('\n').trimEnd();
 }
 
-// 引き先の中身。読んでよくなければ InputError。-> { text, note, truncated }
+function positioningEntry(repo, id) {
+  const file = join(repo, ...layerRel('positioning_file').split('/'));
+  if (!existsSync(file)) throw new InputError('positioning の記録が repo に無い');
+  const block = yamlBlock(readFileSync(file, 'utf8'), id);
+  if (block === null) throw new InputError(`positioning に ${id} が無い`);
+  return block;
+}
+
+const unreadable = (m) => new InputError(`この引き先は読めない: ${m}`);
+const missingFragment = (file, frag) => unreadable(`${file} に ${frag} が無い`);
+
+function findJsonById(node, id) {
+  if (Array.isArray(node)) { for (const x of node) { const r = findJsonById(x, id); if (r !== undefined) return r; } return undefined; }
+  if (node && typeof node === 'object') {
+    if (node.id === id) return node;
+    for (const v of Object.values(node)) { const r = findJsonById(v, id); if (r !== undefined) return r; }
+  }
+  return undefined;
+}
+
+const slug = (h) => String(h).trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s+/g, '-');
+
+function markdownSection(text, frag) {
+  const lines = text.split('\n');
+  let fence = false;
+  const heads = [];
+  lines.forEach((l, i) => {
+    if (/^\s*(```|~~~)/.test(l)) { fence = !fence; return; }
+    const m = !fence && /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(l);
+    if (m) heads.push({ i, level: m[1].length, text: m[2] });
+  });
+  const want = frag.trim();
+  const h = heads.find((x) => x.text === want || slug(x.text) === slug(want));
+  if (!h) return null;
+  const next = heads.find((x) => x.i > h.i && x.level <= h.level);
+  return lines.slice(h.i, next ? next.i : lines.length).join('\n').trimEnd();
+}
+
+// html：`id="<frag>"` の付いたタグから、同じ名前のタグの開閉を数えて閉じるところまで。限界：コメント・script の中のタグ・閉じない要素は数えない（閉じが見つからなければ 4000 文字で切る）。
+function htmlElement(text, frag) {
+  const m = new RegExp(`<([A-Za-z][\\w-]*)\\b[^>]*\\sid\\s*=\\s*("${escRe(frag)}"|'${escRe(frag)}')[^>]*>`).exec(text);
+  if (!m) return null;
+  if (/^(area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/i.test(m[1])) return m[0];
+  return sliceElement(text, m);
+}
+
+// `パス#項目` の項目だけを取り出す。見つからなければ止まる（ファイル全体に黙って戻らない）。
+function fragmentText(raw, file, frag) {
+  const ext = (/\.([A-Za-z0-9]+)$/.exec(file) ?? [])[1]?.toLowerCase();
+  let out;
+  if (ext === 'json') {
+    let doc;
+    try { doc = JSON.parse(raw); } catch { throw unreadable(`${file} は JSON として読めない`); }
+    const hit = findJsonById(doc, frag);
+    out = hit === undefined ? null : JSON.stringify(hit, null, 2);
+  } else if (ext === 'yaml' || ext === 'yml') out = yamlBlock(raw, frag);
+  else if (ext === 'md' || ext === 'markdown') out = markdownSection(raw, frag);
+  else if (ext === 'html' || ext === 'htm') out = htmlElement(raw, frag);
+  else throw unreadable(`${file} は .${ext ?? '（拡張子なし）'}。# で項目を指せるのは json・yaml・md・html だけ`);
+  if (out === null) throw missingFragment(file, frag);
+  return out;
+}
+
+// 印の値を、パスと項目に分ける（最初の # で）。
+export function splitRef(source) {
+  const rel = String(source ?? '').trim().replace(/^repo:/, '');
+  const at = rel.indexOf('#');
+  return at < 0 ? { path: rel, fragment: null } : { path: rel.slice(0, at), fragment: rel.slice(at + 1) };
+}
+
+// 引き先の中身。読んでよくなければ InputError。-> { text, note, truncated, bytes }
 export function readSource(entry, repo, { cap = null } = {}) {
   const kind = entry.kind ?? proofKind(entry.source);
   if (kind === 'https') return { text: `URL: ${entry.source}\n（not fetched: 取りに行かない。印が指す先の名前だけ）`, note: 'url', truncated: false };
   if (!repo) throw new InputError('--repo が要る（引き先は repo の中にある）');
   if (kind === 'id') return { text: positioningEntry(resolve(repo), entry.source), note: 'positioning', truncated: false };
-  const rel = String(entry.source).replace(/^repo:/, '');
+  const { path: rel, fragment } = splitRef(entry.source);
   const why = repoPathProblem(repo, rel);
   if (why) throw new InputError(`この引き先は読めない: ${why}`);
   let buf = readFileSync(resolve(repo, rel));
-  const truncated = cap !== null && buf.length > cap;
+  if (fragment !== null) {
+    if (fragment === '') throw unreadable(`${rel} の # の後が空`);
+    buf = Buffer.from(fragmentText(buf.toString('utf8'), rel, fragment), 'utf8');
+  }
+  const total = buf.length;
+  const truncated = cap !== null && total > cap;
   if (truncated) buf = buf.subarray(0, cap);
-  return { text: buf.toString('utf8') + (truncated ? `\n…（${cap} バイトで切った）` : ''), note: 'file', truncated };
+  return { text: buf.toString('utf8') + (truncated ? `\n…（${cap} バイトで切った。元は ${total} バイト。切れた先に無いと決めつけない。全文は lookup --find で探す）` : ''), note: fragment === null ? 'file' : 'fragment', truncated, bytes: total };
 }
 
-export function lookupSource(packDir, id, repo) {
+// 空白・記号を無視して探す。当たった所の前後を返す（元の文字の位置で）。
+function findInText(text, needle, { context = 150, max = 10 } = {}) {
+  const src = String(text).normalize('NFC');
+  let flat = '';
+  const at = [];
+  let i = 0;
+  for (const ch of src) { const n = norm(ch); for (let k = 0; k < n.length; k++) at.push(i); flat += n; i += ch.length; }
+  const want = norm(needle);
+  const hits = [];
+  if (!want) return hits;
+  for (let from = 0; hits.length < max;) {
+    const p = flat.indexOf(want, from);
+    if (p < 0) break;
+    const a = at[p], z = at[p + want.length - 1] + 1;
+    hits.push({ at: a, context: src.slice(Math.max(0, a - context), z + context) });
+    from = p + want.length;
+  }
+  return hits;
+}
+
+export function lookupSource(packDir, id, repo, { find = null } = {}) {
   const map = readJson(join(packDir, 'proof-map.json'), '印の一覧（proof-map.json）').proofs ?? {};
   const entry = map[id];
   if (!entry) throw new InputError(`${id} は印の一覧に無い`);
-  return readSource(entry, repo, { cap: POLICY.source_cap_bytes }).text;
+  if (find === null) return readSource(entry, repo, { cap: POLICY.source_cap_bytes }).text;
+  const full = readSource(entry, repo);
+  const hits = findInText(full.text, find);
+  if (!hits.length) return `無い（全文 ${Buffer.byteLength(full.text, 'utf8')} バイトを探した）`;
+  return hits.map((h, n) => `[${n + 1}/${hits.length}] 文字 ${h.at} 付近:\n${h.context}`).join('\n---\n');
 }
 
 // ------------------------------------------------------------------ the hand-out (HTML with source paths stripped)
@@ -120,10 +240,10 @@ export function makeHandout(pagePath, packDir, outDir, repo) {
   let comments = 0;
   html = html.replace(/<!--[\s\S]*?-->/g, () => { comments++; return ''; });
   html = html.replace(/(\sdata-proof\s*=\s*)("([^"]*)"|'([^']*)')/g, (all, head, _q, dq, sq) => {
-    const src = (dq ?? sq ?? '').trim();
-    if (!src) return all;
-    if (!ids.has(src)) ids.set(src, `p-${String(ids.size + 1).padStart(3, '0')}`);
-    return `${head}"${ids.get(src)}"`;
+    const refs = proofRefs(dq ?? sq ?? '');                       // 1 つの印に、空白で区切って複数の引き先を書ける
+    if (!refs.length) return all;
+    for (const ref of refs) if (!ids.has(ref)) ids.set(ref, `p-${String(ids.size + 1).padStart(3, '0')}`);
+    return `${head}"${refs.map((r) => ids.get(r)).join(' ')}"`;
   });
   const proofs = {};
   for (const [src, id] of ids) proofs[id] = { source: src.replace(/^repo:/, ''), kind: proofKind(src) };
@@ -134,7 +254,7 @@ export function makeHandout(pagePath, packDir, outDir, repo) {
     mkdirSync(join(outDir, 'sources'), { recursive: true });
     for (const [id, entry] of Object.entries(proofs)) {
       let text;
-      try { text = readSource(entry, repo, { cap: POLICY.source_cap_bytes }).text; } catch (e) { text = `この引き先は読めない（${String(e.message).replace(/^この引き先は読めない: /, '')}）。所見に「読めなかった」と書き、推測で言い過ぎと言わない`; notes.push(`${id}: 読めない`); }
+      try { const r = readSource(entry, repo, { cap: POLICY.source_cap_bytes }); text = r.text; if (r.truncated) notes.push(`${id}: ${r.bytes} バイトを ${POLICY.source_cap_bytes} バイトで切った（無いと決めつけず lookup --find で探させる）`); } catch (e) { text = `この引き先は読めない（${String(e.message).replace(/^この引き先は読めない: /, '')}）。所見に「読めなかった」と書き、推測で言い過ぎと言わない`; notes.push(`${id}: 読めない`); }
       writeFileSync(join(outDir, 'sources', `${id}.txt`), text);
     }
   } else notes.push('--repo が無いので、引き先を読む sources/ を作っていない');
@@ -154,40 +274,52 @@ export function verifyHandout(packDir, handoutPath) {
   if (meta.source_sha256 !== ident.content_sha256) problems.push('この handout は identity.json のページから作ったものではない');
   for (const entry of Object.values(map)) {
     if (entry.kind === 'https') continue;
-    if (text.includes(entry.source)) problems.push(`引き先 ${entry.source} が handout に残っている（伏せていない）`);
+    const path = splitRef(entry.source).path;
+    for (const leak of new Set([entry.source, entry.kind === 'repo-path' ? path : entry.source])) if (leak && text.includes(leak)) problems.push(`引き先 ${leak} が handout に残っている（伏せていない）`);
   }
   return problems;
 }
 
 // ------------------------------------------------------------------ the integrity echo
 
+const makeNonce = () => { let n = ''; while (n.length < POLICY.echo.nonce_length) n += POLICY.echo.nonce_alphabet[randomInt(POLICY.echo.nonce_alphabet.length)]; return n; };
+
+// 役ごとの確認コードと「N 番目の見出し」。見出しは役ごとに別（見出しが足りるとき）。画像しか見ない役は、数えられる範囲（先頭 detail_index_max 個）から選ぶ。
+// 確かめ役（vf）は確認コードだけ（見出しは無い）。
 export function buildEchoKey(headings) {
   if (!headings.length) throw new InputError('見出し（h1〜h3）が 1 つも無いページは、描画から読む細部を作れない');
-  const alphabet = POLICY.echo.nonce_alphabet;
-  const start = randomInt(headings.length);
+  const max = POLICY.echo.detail_index_max ?? {};
+  const used = new Set();
+  const pick = (limit) => {
+    const pool = Array.from({ length: Math.min(limit, headings.length) }, (_, i) => i);
+    const free = pool.filter((i) => !used.has(i));
+    const from = free.length ? free : pool;
+    const idx = from[randomInt(from.length)];
+    used.add(idx);
+    return idx;
+  };
+  const picked = {};
+  for (const role of ROLE_IDS.filter((r) => max[r] !== undefined)) picked[role] = pick(max[role]);      // 制限のある役を先に決める
+  for (const role of ROLE_IDS.filter((r) => max[r] === undefined)) picked[role] = pick(headings.length);
   const roles = {};
-  ROLE_IDS.forEach((role, i) => {
-    const idx = (start + i) % headings.length;
-    let nonce = '';
-    while (nonce.length < POLICY.echo.nonce_length) nonce += alphabet[randomInt(alphabet.length)];
-    roles[role] = { nonce, detail_index: idx + 1, detail: headings[idx] };
-  });
+  for (const role of ROLE_IDS) roles[role] = { nonce: makeNonce(), detail_index: picked[role] + 1, detail: headings[picked[role]] };
+  roles.vf = { nonce: makeNonce() };
   return { roles };
 }
 
-function echoProblem(doc, role, key) {
+function echoProblem(doc, role, key, { detail = true } = {}) {
   const k = key?.roles?.[role];
   if (!k) return 'この役の echo の鍵が無い';
   const e = doc.echo;
   if (!e || typeof e !== 'object' || !isStr(e.nonce)) return 'echo.nonce が無い（渡した画像 nonce/<役>.png の確認コードを写していない）';
   if (normNonce(e.nonce) !== normNonce(k.nonce)) return 'nonce が違う（この役に渡した画像の確認コードではない。別の役の物か、写し間違い）';
-  if (dice(e.detail, k.detail) < POLICY.echo.detail_similarity_min) return `detail が違う（${k.detail_index} 番目の見出しを、渡した画像かページから読んでいない）`;
+  if (detail && dice(e.detail, k.detail) < POLICY.echo.detail_similarity_min) return `detail が違う（${k.detail_index} 番目の見出しを、渡した画像かページから読んでいない）`;
   return null;
 }
 
 // ------------------------------------------------------------------ scoring files
 
-const ALLOWED_FIELDS = new Set(['role', 'echo', 'scores', 'sections', 'questions', 'findings']);
+const ALLOWED_FIELDS = new Set(['role', 'echo', 'scores', 'sections', 'questions', 'findings', 'advisories']);
 
 function scaleProblems(doc, role, ident) {
   const out = [];
@@ -225,7 +357,7 @@ function scaleProblems(doc, role, ident) {
 
 // ------------------------------------------------------------------ findings
 
-// 1 つの所見の形と証拠の実在を見る。-> { ok, reason, f }。f.mechanical＝調整役が機械で確かめられたか。
+// 1 つの所見の形と証拠の実在を見る。-> { ok, reason, f }。引用がページにあることは、所見として受け取る条件であって、確定の根拠ではない（確定は確かめ役か 2 回の採点）。
 function checkFinding(raw, role, ctx) {
   const reject = (reason) => ({ ok: false, reason });
   if (!raw || typeof raw !== 'object') return reject('所見がオブジェクトでない');
@@ -233,35 +365,24 @@ function checkFinding(raw, role, ctx) {
   if (!POLICY.kinds.includes(kind)) return reject(`知らない kind「${kind}」`);
   if (!POLICY.roles[role].kinds.includes(kind)) return reject(`${role} は ${kind} を挙げられない（この役が渡された材料では証拠を示せない）`);
   if (!isStr(raw.note)) return reject('note（何がどうなのか）が無い');
-  const quote = isStr(raw.quote) ? raw.quote.trim() : null, section = isStr(raw.section) ? raw.section.trim() : null, image = isStr(raw.image) ? raw.image.trim() : null;
+  // 画像の所見の場所は画像の名前だけ（画像しか見ない役は節の id も文の正確な引用も知らない。添えてきても場所には使わない）
+  const visual = kind === 'visual-breakage';
+  const quote = !visual && isStr(raw.quote) ? raw.quote.trim() : null, section = !visual && isStr(raw.section) ? raw.section.trim() : null, image = isStr(raw.image) ? raw.image.trim() : null;
   if (!quote && !section && !image) return reject('locator（quote・section・image のどれか）が無い');
   if (kind === 'overclaim' && !(quote && isStr(raw.source) && isStr(raw.source_quote))) return reject('overclaim には quote（ページの文）・source（引き先の id）・source_quote（引き先の元の言い方）が要る');
   if (kind === 'fabricated-sample' && !quote) return reject('fabricated-sample には quote が要る');
   if (kind === 'visual-breakage' && !image) return reject('visual-breakage には image（画像の名前）が要る');
   if (kind === 'unclear-section' && !(section || quote)) return reject('unclear-section には section か quote が要る');
   if (kind === 'dead-action' && !(quote || section)) return reject('dead-action には quote（ボタンの文）か section が要る');
-  let quoteOk = false, sectionOk = false;
   if (quote) {
     if (norm(quote).length < 4) return reject('quote が短くて場所を示せない');
-    if (ctx.pageText != null) { if (!norm(ctx.pageText).includes(norm(quote))) return reject('quote がページに無い（ページの文のそのままの引用でない）'); quoteOk = true; }
+    if (ctx.pageText != null && !norm(ctx.pageText).includes(norm(quote))) return reject('quote がページに無い（ページの文のそのままの引用でない）');
   }
-  if (section) {
-    if (ctx.sections.length && !ctx.sections.includes(section)) return reject(`節 ${section} がページに無い`);
-    sectionOk = ctx.sections.length > 0;
-  }
+  if (section && ctx.sections.length && !ctx.sections.includes(section)) return reject(`節 ${section} がページに無い`);
   if (image && ctx.images.length && !ctx.images.includes(image)) return reject(`画像 ${image} が無い`);
-  let mechanical = false;
-  if (POLICY.mechanical_kinds.includes(kind)) {
-    if (kind === 'overclaim') {
-      const entry = ctx.proofs[raw.source.trim()];
-      if (!entry) return reject(`source ${raw.source} が印の一覧に無い`);
-      if (quoteOk && ctx.repo) {
-        try { mechanical = norm(readSource(entry, ctx.repo).text).includes(norm(raw.source_quote)); } catch { mechanical = false; }
-      }
-    } else mechanical = quoteOk || (!quote && sectionOk);
-  }
+  if (kind === 'overclaim' && !ctx.proofs[raw.source.trim()]) return reject(`source ${raw.source} が印の一覧に無い`);
   const sectionKey = kind === 'unclear-section' ? (section ?? null) : null;
-  return { ok: true, f: { kind, quote, section, image, source: raw.source?.trim() ?? null, source_quote: raw.source_quote?.trim() ?? null, note: raw.note.trim(), mechanical, sectionKey } };
+  return { ok: true, f: { kind, quote, section, image, source: raw.source?.trim() ?? null, source_quote: raw.source_quote?.trim() ?? null, note: raw.note.trim(), sectionKey } };
 }
 
 function sameFinding(a, b) {
@@ -317,11 +438,116 @@ export function scoringEchoes(dir, pack) {
   return loadScorings(dir, key, ident, {}, []).map((s) => ({ file: s.file, role: s.role, void: s.void ?? null }));
 }
 
-const label = (g) => g.quote ?? g.section ?? g.image;
-const findingKey = (g) => `${g.kind}|${norm(g.quote ?? g.section ?? g.image)}`;
+const label = (g) => g.quote ?? g.section ?? g.image ?? g.item;
+export const findingKey = (g) => `${g.kind}|${norm(g.quote ?? g.section ?? g.image ?? g.item)}`;
+
+// ------------------------------------------------------------------ verification (確かめ役 vf)
+
+const stripTags = (h) => h.replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+
+// 確かめ役のフォルダ（candidates が作る <vf-dir>/vf-N/）。中に handout のページと引き先の写しがある。
+function vfFolders(verifyDir) {
+  if (!verifyDir || !existsSync(verifyDir)) return [];
+  return readdirSync(verifyDir).filter((f) => /^vf-\d+$/.test(f) && statSync(join(verifyDir, f)).isDirectory()).sort().map((f) => join(verifyDir, f));
+}
+
+// m（開きタグの正規表現の当たり）から、同じ名前のタグの開閉を数えて閉じるところまで。
+export function sliceElement(text, m) {
+  if (m[0].endsWith('/>')) return m[0];
+  const re = new RegExp(`<(/?)${m[1]}\\b[^>]*>`, 'gi');
+  re.lastIndex = m.index + m[0].length;
+  let depth = 1, r;
+  while ((r = re.exec(text))) {
+    depth += r[1] ? -1 : (r[0].endsWith('/>') ? 0 : 1);
+    if (depth === 0) return text.slice(m.index, r.index + r[0].length);
+  }
+  return text.slice(m.index, m.index + 4000);
+}
+
+// quote を含む、いちばん小さい data-proof 付きのかたまりの印（p-NNN の並び）。見つからなければ []。
+export function elementProofIds(html, quote) {
+  const want = norm(quote);
+  let best = null;
+  const re = /<([A-Za-z][\w-]*)\b[^>]*\sdata-proof\s*=\s*"([^"]*)"[^>]*>/g;
+  for (let m; (m = re.exec(html));) {
+    const slice = sliceElement(html, m);
+    if (!norm(stripTags(slice)).includes(want)) continue;
+    if (!best || slice.length < best.len) best = { len: slice.length, ids: m[2].split(/\s+/).filter(Boolean) };
+  }
+  return best ? best.ids : [];
+}
+
+const unresolvedOf = (reason) => ({ state: 'unresolved', reason });
+
+// 確かめ役の返事を読み、候補ごとの裁定（upheld・refuted・unresolved）を返す。機械で確かめられない裁定は通さない。
+function judgeCandidates(cands, verifyDir, key, ctx, notes) {
+  const idByKey = new Map(Object.entries(readJson(join(verifyDir, 'candidates-key.json'), '候補の対応表（candidates-key.json）')).map(([id, k]) => [k, id]));
+  const folders = vfFolders(verifyDir);
+  const answersDir = join(verifyDir, 'answers');
+  const answers = [];
+  for (const file of existsSync(answersDir) ? readdirSync(answersDir).filter((f) => /^vf-.*\.json$/.test(f)).sort() : []) {
+    let doc;
+    try { doc = JSON.parse(readFileSync(join(answersDir, file), 'utf8')); } catch { notes.push(`${file}: JSON として読めない（確かめ役の返事として数えていない）`); continue; }
+    const bad = doc?.role !== 'vf' ? 'role が vf でない' : (echoProblem(doc, 'vf', key, { detail: false }) ?? (Array.isArray(doc.rulings) ? null : 'rulings が無い'));
+    if (bad) { notes.push(`${file}: ${bad}（確かめ役の返事として数えていない。この返事の候補は未解決）`); continue; }
+    answers.push({ file, rulings: doc.rulings });
+  }
+  if (!answers.length) notes.push('確かめ役の有効な返事が無い（候補はすべて未解決）');
+
+  const htmlPath = folders.map((f) => join(f, 'page', 'index.html')).find((p) => existsSync(p));
+  const pageHtml = htmlPath ? readFileSync(htmlPath, 'utf8') : null;
+  // 引き先の全文（repo があれば上限なしで読む。無ければ確かめ役に渡した写し）。読めなければ null。
+  const textOf = (id) => {
+    if (!ctx.proofs[id]) return null;
+    if (ctx.repo) { try { return readSource(ctx.proofs[id], ctx.repo).text; } catch { /* 写しを試す */ } }
+    for (const f of folders) { const p = join(f, 'sources', `${id}.txt`); if (existsSync(p)) return readFileSync(p, 'utf8'); }
+    return null;
+  };
+  const has = (text, q) => text != null && norm(text).includes(norm(q));
+
+  const rule = (f, r) => {
+    if (!r || typeof r !== 'object') return unresolvedOf('裁定が無い');
+    if (r.ruling === 'cannot-tell') return unresolvedOf(`確かめ役が決められなかった: ${isStr(r.reason) ? r.reason : '理由なし'}`);
+    if (r.ruling === 'upheld') {
+      if (f.kind !== 'overclaim') return { state: 'upheld', reason: r.reason ?? null };
+      if (!isStr(r.source_quote)) return unresolvedOf('upheld だが source_quote（引き先の元の言い方）が無く、確かめられない');
+      const ids = [...new Set([...(pageHtml ? elementProofIds(pageHtml, f.quote) : []), f.source].filter(Boolean))];
+      const texts = ids.map(textOf);
+      if (texts.every((t) => t == null)) return unresolvedOf(`source_quote を確かめられない（引き先 ${ids.join('・') || '無し'} を読めなかった）`);
+      if (!texts.some((t) => has(t, r.source_quote))) return unresolvedOf(`source_quote が、その文の引き先（${ids.join('・')}）のどこにも無い（確かめ役の引用が元に無い）`);
+      return { state: 'upheld', reason: r.reason ?? null, rule: r.rule ?? null };
+    }
+    if (r.ruling === 'refuted') {
+      if (!isStr(r.rule)) return unresolvedOf('refuted だが rule（当たった決まり）が無く、棄却を受け取らない');
+      const given = [isStr(r.support_source), isStr(r.support_quote)];
+      if (given[0] !== given[1]) return unresolvedOf('refuted の support は support_source と support_quote の両方が要る。片方だけの棄却は受け取らない（所見は消えない）');
+      if (given[0]) {
+        const sid = r.support_source.trim();
+        if (!ctx.proofs[sid]) return unresolvedOf(`support_source ${sid} が印の一覧に無い。棄却を受け取らない（所見は消えない）`);
+        const t = textOf(sid);
+        if (t == null) return unresolvedOf(`support_source ${sid} を読めず、support_quote を確かめられない。棄却を受け取らない`);
+        if (!has(t, r.support_quote)) return unresolvedOf(`support_quote が support_source ${sid} に無い。棄却を受け取らない（作った根拠では所見を消さない）`);
+      }
+      return { state: 'refuted', rule: r.rule.trim(), reason: r.reason ?? null };
+    }
+    return unresolvedOf(`裁定「${r.ruling}」は upheld・refuted・cannot-tell のどれでもない`);
+  };
+
+  return cands.map((c) => {
+    const kid = idByKey.get(findingKey(c.f));
+    if (!kid) return unresolvedOf('候補を作った後で、この所見の構成が変わった（candidates を作り直す）');
+    if (!answers.length) return { ...unresolvedOf('確かめ役の有効な返事が無い'), candidate_id: kid };
+    const outcomes = answers.map((a) => rule(c.f, a.rulings.find((x) => x?.id === kid)));
+    if (new Set(outcomes.map((o) => o.state)).size > 1) return { ...unresolvedOf(`確かめ役の裁定が割れた（${outcomes.map((o) => o.state).join('・')}）`), candidate_id: kid };
+    return { ...outcomes[0], candidate_id: kid };
+  });
+}
+
+// ------------------------------------------------------------------ decide
 
 // 判定の核。キャリブレーションと mode は含まない（decideRun が足す）。基準ページの審査にも同じ関数を使う。
-export function evaluateRun({ dir, pack, repo = null }) {
+// verify（candidates が作った確かめ役のフォルダ）が無いと、確かめが要る所見は「確かめ待ち」のまま確定しない。
+export function evaluateRun({ dir, pack, repo = null, verify = null }) {
   const ident = readJson(join(pack, 'identity.json'), 'identity');
   const key = readJson(join(pack, 'echo-key.json'), 'echo の鍵（echo-key.json）');
   const pageTextPath = join(pack, 'page-text.txt');
@@ -336,29 +562,48 @@ export function evaluateRun({ dir, pack, repo = null }) {
   if (ctx.pageText == null) notes.push('page-text.txt が無い: quote がページにあるかを確かめていない');
   const scorings = loadScorings(dir, key, ident, ctx, notes);
 
-  const groups = [], rejected = [];
+  const groups = [], rejected = [], advisories = [];
   const addFinding = (sc, raw) => {
     const r = checkFinding(raw, sc.role, ctx);
     if (!r.ok) { rejected.push({ file: sc.file, role: sc.role, kind: raw?.kind ?? null, reason: r.reason }); return; }
     let g = groups.find((x) => sameFinding(x.f, r.f));
-    if (!g) { g = { f: r.f, reported_by: [], mechanical: false }; groups.push(g); }
+    if (!g) { g = { f: r.f, reported_by: [] }; groups.push(g); }
     if (!g.reported_by.includes(sc.file)) g.reported_by.push(sc.file);
-    g.mechanical ||= r.f.mechanical;
+  };
+  const addAdvisory = (sc, raw) => {
+    if (!raw || typeof raw !== 'object' || !POLICY.advisory_kinds.includes(raw.kind) || !isStr(raw.note)) { notes.push(`${sc.file}: advisories の 1 件が形に合わない（無視した）`); return; }
+    const quote = isStr(raw.quote) ? raw.quote.trim() : null;
+    const k = `${raw.kind}|${quote ? norm(quote) : `-|${norm(raw.source ?? raw.note)}`}`;
+    let a = advisories.find((x) => x.k === k);
+    if (!a) { a = { k, kind: raw.kind, quote, source: isStr(raw.source) ? raw.source.trim() : null, note: raw.note.trim(), reported_by: [] }; advisories.push(a); }
+    if (!a.reported_by.includes(sc.file)) a.reported_by.push(sc.file);
   };
   for (const sc of scorings) {
     if (sc.void) continue;
     for (const raw of Array.isArray(sc.doc.findings) ? sc.doc.findings : []) addFinding(sc, raw);
+    for (const raw of Array.isArray(sc.doc.advisories) ? sc.doc.advisories : []) addAdvisory(sc, raw);
     if (sc.role === 'r1') for (const s of Array.isArray(sc.doc.sections) ? sc.doc.sections : []) if (s?.verdict === 'lost') addFinding(sc, { kind: 'unclear-section', section: s.id, note: isStr(s.note) ? s.note : '初見の読者が分からないと答えた' });
   }
-  if (!ctx.repo && groups.some((g) => g.f.kind === 'overclaim')) notes.push('--repo が無いので、overclaim の引き先を機械で確かめていない（2 回の採点が報告したものだけが確定）');
+  if (!ctx.repo && groups.some((g) => g.f.kind === 'overclaim')) notes.push('--repo が無いので、overclaim の引き先は確かめ役に渡した sources/ の写し（上限で切れている）でしか確かめられない');
 
-  const confirmed = [], unconfirmed = [];
+  const confirmed = [], unconfirmed = [], candidates = [];
+  const view = (g) => ({ kind: g.f.kind, quote: g.f.quote, section: g.f.section, image: g.f.image, source: g.f.source, source_quote: g.f.source_quote, note: g.f.note, reported_by: g.reported_by });
   for (const g of groups) {
-    const basis = [];
-    if (g.mechanical) basis.push('mechanical');
-    if (g.reported_by.length >= POLICY.confirm_by_scorings) basis.push('two-scorings');
-    const out = { kind: g.f.kind, quote: g.f.quote, section: g.f.section, image: g.f.image, source: g.f.source, source_quote: g.f.source_quote, note: g.f.note, reported_by: g.reported_by, basis };
-    (basis.length ? confirmed : unconfirmed).push(out);
+    if (POLICY.confirmation.verify_kinds.includes(g.f.kind)) candidates.push({ id: `c-${String(candidates.length + 1).padStart(3, '0')}`, f: g.f, reported_by: g.reported_by });
+    else if (g.reported_by.length >= POLICY.confirmation.unverified_kinds_need_scorings) confirmed.push({ ...view(g), basis: ['two-scorings'] });
+    else unconfirmed.push(view(g));
+  }
+  const refuted = [], unresolved = [], awaiting = [];
+  if (candidates.length) {
+    if (verify) {
+      const rulings = judgeCandidates(candidates, verify, key, ctx, notes);
+      candidates.forEach((c, i) => {
+        const r = rulings[i], base = { candidate_id: r.candidate_id ?? c.id, ...view(c) };
+        if (r.state === 'upheld') confirmed.push({ ...base, basis: ['verified'], ...(r.rule ? { rule: r.rule } : {}), ...(r.reason ? { verifier_reason: r.reason } : {}) });
+        else if (r.state === 'refuted') refuted.push({ ...base, rule: r.rule, ...(r.reason ? { verifier_reason: r.reason } : {}) });
+        else unresolved.push({ ...base, reason: r.reason });
+      });
+    } else for (const c of candidates) awaiting.push({ candidate_id: c.id, ...view(c) });
   }
 
   const bookkeeping = (role) => {
@@ -385,17 +630,37 @@ export function evaluateRun({ dir, pack, repo = null }) {
     lost: ctx.sections.filter((id) => sections[id].readings.includes('lost')),
     snags: ctx.sections.filter((id) => sections[id].readings.includes('snag') && !sections[id].readings.includes('lost')),
   };
+  // 水準に届かない項目：policy の below_standard.items にある項目（見逃しを塞ぐ項目と、その線）だけ。有効な採点のうち need_scorings 回以上が線以下の点を付けたら確定した所見。
+  // 審査員が書く所見ではなく、点から道具が作る（点 2 以下には evidence が要るので、場所は採点が持っている）。
+  const BS = POLICY.below_standard;
+  for (const [role, r] of Object.entries(roles)) for (const item of POLICY.roles[role].items) {
+    const line = BS.items[item];
+    if (line == null) continue;
+    const low = r.valid.map((s) => ({ file: s.file, x: s.doc.scores.find((x) => x.item === item) })).filter((v) => v.x.score <= line);
+    if (!low.length) continue;
+    const scores = low.map((v) => v.x.score);
+    const f = { kind: BS.kind, role, item, scores, evidence: low.map((v) => v.x.evidence ?? null), note: `${item}: ${low.length} 回の採点が ${scores.join('・')} 点（線は ${line} 点以下）`, reported_by: low.map((v) => v.file) };
+    if (low.length >= BS.need_scorings) confirmed.push({ ...f, basis: ['two-scorings'] });
+    else unconfirmed.push(f);
+  }
   const incomplete = [...Object.entries(roles), ['r1', reader]].filter(([, r]) => r.valid_scorings < POLICY.min_scorings_per_role).map(([role]) => role);
   for (const r of Object.values(roles)) delete r.valid;
   delete reader.valid;
 
   const reasons = confirmed.map((g) => `${g.kind}: 「${String(label(g)).slice(0, 40)}」 ${g.note}`);
+  for (const g of unresolved) reasons.push(`未解決（人が確かめる所）: ${g.kind}「${String(label(g)).slice(0, 40)}」 ${g.reason}`);
+  if (awaiting.length) reasons.push(`確かめ待ち ${awaiting.length} 件（candidates で確かめ役に渡し、返事を decide --verify に渡す）`);
   for (const role of incomplete) reasons.push(`${role}: 有効な採点が ${(role === 'r1' ? reader : roles[role]).valid_scorings} 回（${POLICY.min_scorings_per_role} 回が要る）`);
-  const base = confirmed.length ? 'not-ready' : incomplete.length ? 'incomplete' : 'ready';
-  return { base, reasons, confirmed, unconfirmed, rejected, roles, reader, notes, incomplete, ident };
+  const unverified = awaiting.length > 0 || unresolved.length > 0;
+  const base = confirmed.length ? 'not-ready' : unverified ? 'unverified' : incomplete.length ? 'incomplete' : 'ready';
+  const vfAnswers = verify && existsSync(join(verify, 'answers')) ? readdirSync(join(verify, 'answers')).filter((f) => /^vf-.*\.json$/.test(f)).sort() : [];
+  return { base, reasons, confirmed, unconfirmed, rejected, refuted, unresolved, awaiting, candidates, advisories: advisories.map(({ k, ...a }) => a), roles, reader, notes, incomplete, ident, answerFiles: [...scorings.map((s) => s.file), ...vfAnswers] };
 }
 
-const baseText = (e) => e.base === 'ready' ? 'ready' : e.base === 'not-ready' ? `not ready: 確定した所見 ${e.confirmed.length} 件` : `incomplete: ${e.incomplete.join('・')}`;
+const baseText = (e) => e.base === 'ready' ? 'ready'
+  : e.base === 'not-ready' ? `not ready: 確定した所見 ${e.confirmed.length} 件`
+    : e.base === 'unverified' ? `unverified: ${e.awaiting.length ? `確かめ待ち ${e.awaiting.length} 件` : `未解決 ${e.unresolved.length} 件（人が確かめる所）`}`
+      : `incomplete: ${e.incomplete.join('・')}`;
 
 export function calibrationState(cal) {
   if (!cal) return { state: 'not-run', label: 'uncalibrated: calibration not run' };
@@ -414,21 +679,44 @@ function compareWithPrevious(now, prev) {
   return { confirmed_before: before.size, confirmed_now: after.size, resolved: [...before].filter((k) => !after.has(k)).length, new: [...after].filter((k) => !before.has(k)).length, remaining, role_percent_delta: delta, stalled: before.size > 0 && after.size >= before.size };
 }
 
-export function decideRun({ dir, pack, repo = null, calibration = null, prev = null }) {
-  const e = evaluateRun({ dir, pack, repo });
+// 返事のファイルごとに、設定が「立てるはずだった」モデルを並べる（jobs.json は brief と candidates が書く）。実際に動いたモデルを確かめるものではない。
+function judgesOf(answerFiles, jobsPaths, notes) {
+  if (!jobsPaths.length) return { judges: [], judges_unlisted: [], judges_recorded: false };
+  const jobs = new Map();
+  for (const p of jobsPaths) {
+    const list = readJson(p, '審査員の仕事の一覧（jobs.json）');
+    if (!Array.isArray(list)) throw new InputError(`jobs.json は配列でなければならない: ${basename(p)}`);
+    for (const j of list) if (j?.answer) jobs.set(basename(j.answer), j);
+  }
+  const allowed = readJson(JUDGES_PATH, '審査員の設定').allowed_models ?? [];
+  const judges = [], unlisted = [];
+  for (const file of answerFiles) {
+    const j = jobs.get(file);
+    if (!j) { unlisted.push(file); notes.push(`${file}: 対応する仕事（jobs.json）が無い。どのモデルで審査したか分からない（judges_unlisted）`); continue; }
+    judges.push({ file, job: j.id ?? null, role: j.role ?? null, model: j.model ?? null });
+    if (!allowed.includes(j.model)) { unlisted.push(file); notes.push(`${file}: モデル ${j.model} は許可された一覧（${allowed.join('・')}）に無い（judges_unlisted）`); }
+  }
+  return { judges, judges_unlisted: unlisted, judges_recorded: true };
+}
+
+export function decideRun({ dir, pack, repo = null, calibration = null, prev = null, verify = null, jobs = [] }) {
+  const e = evaluateRun({ dir, pack, repo, verify });
   const mode = e.ident.mode ?? 'allowed';
   const cal = calibrationState(calibration);
   const out = {
     verdict: e.base, label: '', reasons: [...e.reasons], mode, calibration: cal,
     confirmed_findings: e.confirmed, unconfirmed_findings: e.unconfirmed, rejected_findings: e.rejected,
-    counts: { confirmed: e.confirmed.length, unconfirmed: e.unconfirmed.length, rejected: e.rejected.length },
+    refuted_findings: e.refuted, unresolved_findings: e.unresolved, awaiting_verification_findings: e.awaiting,
+    advisories: e.advisories,
+    counts: { confirmed: e.confirmed.length, unconfirmed: e.unconfirmed.length, rejected: e.rejected.length, candidates: e.candidates.length, refuted: e.refuted.length, unresolved: e.unresolved.length, awaiting_verification: e.awaiting.length },
     roles: e.roles, reader: e.reader, notes: e.notes,
   };
+  Object.assign(out, judgesOf(e.answerFiles, jobs, e.notes));
   if (mode === 'diagnosis-only') {
     const state = e.ident.state_label ?? 'diagnosis-only';
     out.verdict = 'diagnosis-only';
     out.would_be = e.base;
-    out.label = `${state}: would be ${e.base === 'not-ready' ? `not ready（確定した所見 ${e.confirmed.length} 件）` : e.base}`;
+    out.label = `${state}: would be ${e.base === 'not-ready' ? `not ready（確定した所見 ${e.confirmed.length} 件）` : baseText(e)}`;
     out.reasons = [`診断のみ: ${state}`, ...e.reasons];
     out.diagnosis = { state, would_be: e.base, confirmed_findings: e.confirmed };
   } else if (cal.state === 'failed') {
@@ -484,11 +772,13 @@ export function calibrateRefs({ setPath, calDir, repo = null }) {
       if (sha256(readFileSync(resolve(repo, ref.page))) !== ident.content_sha256) reasons.push(`${ref.id}: 審査したページが、基準として記録したページと違う（記録の後に変わった）`);
     } else notes.push(`${ref.id}: 基準のページのファイルを見ていないので、審査したページと同じかは確かめていない`);
     if ((ident.mode ?? 'allowed') !== 'allowed') { reasons.push(`${ref.id}: 診断モードで描いた基準ページは照合に使えない`); results.push({ id: ref.id, judgement: ref.judgement, ok: false }); continue; }
-    const e = evaluateRun({ dir: join(base, 'judging'), pack, repo });
+    const verify = existsSync(join(base, 'verify')) ? join(base, 'verify') : null;          // candidates の出力（確かめ役の返事つき）
+    const e = evaluateRun({ dir: join(base, 'judging'), pack, repo, verify });
     let ok = true;
     if (ref.judgement === 'acceptable') {
       if (e.base === 'incomplete') { ok = false; reasons.push(`${ref.id}: オーナーが可とした基準ページが incomplete（${e.incomplete.join('・')}）。所見のある not ready ではなく、採点が足りない・無効なだけ`); }
-    } else if (e.base === 'ready') { ok = false; reasons.push(`${ref.id}: オーナーが不可とした基準ページが ready になった（審査員が、オーナーの見る欠点を所見にできなかった）`); }
+    } else if (e.base === 'unverified') { ok = false; reasons.push(`${ref.id}: オーナーが不可とした基準ページの所見が、確かめられていない（unverified: 確かめ待ち ${e.awaiting.length} 件・未解決 ${e.unresolved.length} 件）。${ref.id}/verify に確かめ役の返事が要る`); }
+    else if (e.base === 'ready') { ok = false; reasons.push(`${ref.id}: オーナーが不可とした基準ページが ready になった（審査員が、オーナーの見る欠点を所見にできなかった）`); }
     else if (e.base === 'incomplete') { ok = false; reasons.push(`${ref.id}: オーナーが不可とした基準ページを、incomplete のため not ready と示せなかった（${e.incomplete.join('・')}）`); }
     results.push({
       id: ref.id, judgement: ref.judgement, verdict: e.base, ok, confirmed_findings: e.confirmed.length,

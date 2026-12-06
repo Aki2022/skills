@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "comment": "審査員の設定（誰を・どのモデルで・何を渡して・どの文で頼むか）。調整役はここから `judging_kit.mjs brief` で役ごとのフォルダと頼む文を作り、自分で頼む文を書かない。所見の基準は references/finding-criteria.md、点の項目は references/rubric.md、数と種類は assets/judging-policy.json。",
+  "allowed_models": ["sonnet", "haiku"],
+  "judges": {
+    "ad": {
+      "model": "sonnet",
+      "runs": 2,
+      "persona": "企業の Web サイトを 15 年作ってきたアートディレクター。文は読まず、見た目だけを見る。",
+      "gets": ["images", "nonce", "rubric", "criteria"],
+      "prompt": "judge-prompts/ad.md"
+    },
+    "mk": {
+      "model": "sonnet",
+      "runs": 2,
+      "persona": "BtoB の LP の改善を仕事にしているマーケター。構成・説得と、文が根拠を超えていないかを見る。",
+      "gets": ["images", "nonce", "page", "sources", "types", "rubric", "criteria"],
+      "prompt": "judge-prompts/mk.md"
+    },
+    "tg": {
+      "model": "haiku",
+      "runs": 2,
+      "persona": "対象の読み手そのもの。広告や紹介から来て、忙しい。（調整役が outline の target を、職種と状況の 2〜3 行に言い直して target.txt に置く）",
+      "gets": ["images", "nonce", "page", "target", "rubric", "criteria"],
+      "prompt": "judge-prompts/tg.md"
+    },
+    "r1": {
+      "model": "haiku",
+      "runs": 2,
+      "persona": "初見の読者。この分野を知らない。採点しない。",
+      "gets": ["images", "nonce", "page", "criteria"],
+      "prompt": "judge-prompts/r1.md"
+    },
+    "vf": {
+      "model": "sonnet",
+      "runs": 1,
+      "persona": "所見の確かめ役。審査員が挙げた所見の候補を、基準に照らして 1 件ずつ、まず崩そうとする。採点しない。ページ全体の感想を書かない。",
+      "gets": ["candidates", "page", "sources", "criteria"],
+      "prompt": "judge-prompts/vf.md"
+    }
+  }
+}

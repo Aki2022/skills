@@ -17,7 +17,7 @@ import { pathToFileURL } from 'node:url';
 import { InputError, loadOutline, loadTypeSections, expectedSections, scanColours, diffLedgers, checkFacts, DEFAULT_TYPES_DIR } from './outline_lib.mjs';
 import { resolveBrandCore, colourLiterals, normaliseColour } from './brand_source.mjs';
 import { layerPath, layerRel } from '../../own-design-author/scripts/layer_paths.mjs';
-import { draftState, omitNeedsProblems, proofScopeProblems, askFirst, verdictOf, factCheck, shipState } from './gate_lib.mjs';
+import { draftState, omitNeedsProblems, proofScopeProblems, askFirst, verdictOf, factCheck, shipState, proofRefs } from './gate_lib.mjs';
 import { REQUIRED_RUNS, gateOf, readReceipts, sha256File } from './required_runs.mjs';
 import { checkFonts } from './fonts_source.mjs';
 import { loadChromium, PW_HELP } from './pw_loader.mjs';
@@ -255,7 +255,7 @@ async function runCheck(pos, opt) {
   record('network', ext.length === 0, ext.length ? `外へのリクエスト ${ext.length} 件: ${ext.slice(0, 3).map((u) => u.slice(0, 80)).join(', ')}` : '外へのリクエスト 0');
 
   // 6. data-proof の中身
-  const emptyProofs = wide.proofs.filter((p) => norm(p.source) === '');
+  const emptyProofs = wide.proofs.filter((p) => proofRefs(p.source).length === 0);
   record('proof-nonempty', emptyProofs.length === 0,
     emptyProofs.length ? `data-proof が空: ${emptyProofs.length} 件（${emptyProofs.slice(0, 3).map((p) => `${p.section ?? '節の外'}「${head(p.text, 20)}」`).join(', ')}）` : `data-proof ${wide.proofs.length} 件、すべて中身あり`);
   if (wide.proofs.length === 0) warnings.push('data-proof が 1 件も無い（事実を述べる所に引き先の印が要る）');
@@ -347,7 +347,7 @@ async function runCheck(pos, opt) {
 
     // 13b. ページの data-proof が、outline の持つ ref（message.proofs と、facts の根拠）を指しているか
     const held = new Set([...outline.message.proofs.map(norm), ...Object.values(outline.facts ?? {}).filter((v) => factCheck(v).state === 'grounded').map(norm)]);
-    const strays = [...new Set(wide.proofs.map((p) => norm(p.source)).filter((x) => x && !held.has(x)))];
+    const strays = [...new Set(wide.proofs.flatMap((p) => proofRefs(p.source)).filter((x) => !held.has(x)))];       // 複数の ref を持つ印は、ref ごとに見る
     record('proof-refs', strays.length === 0, strays.length
       ? `data-proof が、outline に無い ref を指している: ${strays.slice(0, 5).join(', ')}${strays.length > 5 ? ' …' : ''}（message.proofs に足して proof_scope を書くか、marks を outline の ref に直す）`
       : `data-proof ${wide.proofs.length} 件はすべて outline の ref（message.proofs と facts の根拠 ${held.size} 件）を指す`);
@@ -387,7 +387,7 @@ async function runCheck(pos, opt) {
   const verdict = verdictOf({ ok, draft: draft.draft, gateStatus: gate.status, failedChecks });
   const blockers = { sample: wide.samples.length, proposal: wide.proposals.length, core: coreBlocker, dead_action: dead.length, ungrounded_promise: promised.length, open_facts: facts ? facts.open.length : 0 };
   const ship = shipState(blockers, verdict.verdict);
-  const proofSources = [...new Set(wide.proofs.map((p) => norm(p.source)).filter(Boolean))].sort();
+  const proofSources = [...new Set(wide.proofs.flatMap((p) => proofRefs(p.source)))].sort();
   const ledger = {
     id: outline.id, type: outline.type, brand: outline.brand, target: outline.target, tone: outline.tone,
     variant: outline.variant,

@@ -8,7 +8,7 @@
 //
 // outline_check.mjs は --receipts でこの受け取り証を読み、必須の検査の受け取り証が無い・走れなかった（終了コード 2）・
 // 古いものは「未測定」として控え（ledger）の machine_gate に名前つきで書く。未測定のまま「合格」にしない。
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -63,7 +63,10 @@ function record(argv) {
   return code;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+// Node gives import.meta.url as the real path but argv[1] as typed; through a skill link (an account's skills/ links to
+// the canon) they differ, and comparing them raw ran nothing and exited 0. Compare real paths.
+const startedDirectly = (() => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
+if (startedDirectly) {
   const [sub, ...rest] = process.argv.slice(2);
   process.exitCode = sub === 'record' ? record(rest) : (console.error('使い方: node required_runs.mjs record <receipts.json> <name> [--page <html>] -- <command> [args...]'), 2);
 }

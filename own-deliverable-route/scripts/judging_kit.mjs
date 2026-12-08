@@ -21,7 +21,7 @@
 //   calibrate <reference-set.json> <calibration-dir> [--repo <repo>] [--out <calibration.json>]   （--repo だけでも可：置き場は policy）
 //   reference add <reference-set.json> --id <id> --page <repo の中のパス> --judgement acceptable|not-acceptable --owner-words <言葉> --judged-on YYYY-MM-DD
 // 終了コード：0 続けてよい（render 成功・echo 一致・ready・calibrated か基準なし）／1 無効・ready でない（unverified を含む）・照合に失敗／2 入力エラー・描画が無効・審査を始められない。
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, unlinkSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { InputError } from './outline_lib.mjs';
@@ -283,7 +283,10 @@ export function parseArgs(argv) {
   return { pos, opt };
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+// Node gives import.meta.url as the real path but argv[1] as typed; through a skill link (an account's skills/ links to
+// the canon) they differ, and comparing them raw ran nothing and exited 0. Compare real paths.
+const startedDirectly = (() => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
+if (startedDirectly) {
   try {
     const [sub, ...rest] = process.argv.slice(2);
     const { pos, opt } = parseArgs(rest);

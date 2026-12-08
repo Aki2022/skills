@@ -10,13 +10,13 @@ title: 審査の道具（judging_kit.mjs）
 
 ```
 judge-pack/                  render の出力
-  images/pc-NN.png sp-NN.png   ← 審査員に渡す（ad にはこれと nonce/ad.png だけ）
+  images/pc-NN.png sp-NN.png   ← 審査員に渡す（ad にはこれと nonce/ad.png だけ）。下の帯に画像の名前・確認の文字・続く先
   nonce/ad.png mk.png tg.png r1.png vf.png   ← 役ごとに 1 枚。その役にだけ渡す（vf は確かめ役）
   identity.json echo-key.json page-text.txt   ← 調整役のもの。渡さない
   proof-map.json handout.json                  ← handout が足す（調整役のもの）
 handout/                     handout の出力
   page/index.html              ← mk・tg・r1 に渡す
-  sources/p-001.txt …          ← mk にだけ渡す
+  sources/p-001.txt p-001.2.txt …   ← mk にだけ渡す（長い引き先は分けてある）
 briefing/                    brief の出力
   jobs.json                    ← 立てる仕事の一覧（id・role・model・folder・prompt・answer）
   <役>-<n>/                    ← 審査員 1 人の作業フォルダ（渡すものと prompt.md。下の「brief」）
@@ -32,16 +32,16 @@ calibration/<基準の id>/pack/ と judging/   基準ページごとの、上�
 
 `render <playwright の dir か auto> <page.html> <out-dir> [--ledger ledger.json] [--diagnose] [--repo <repo>] [--slice <px>]`
 
-- file: の URL で、1280px と 375px を縦に切って `images/` に置く。外へのリクエスト・読めない画像・読めないフォント（**宣言されただけで使われない書体も、読み込みを試して**）があれば `VOID.json` を書いて exit 2。
-- `identity.json`：題名・最初の見出し・ページの sha256・節の id（`sections`）・画像の名前（`images`）・`mode`・`state_label`。
-- `echo-key.json`：役ごとの確認コード（`nonce`）と、「N 番目の見出し」（`detail_index`・`detail`）。見出しは役ごとに別（見出しが足りるとき）。どの役も、数え違えない先頭の数個（policy の `echo.detail_index_max`。`ad` は 3、ほかは 6）から選ぶ。確かめ役 `vf` は確認コードだけ（見出しは無い）。確認コードの画像が `nonce/<役>.png`（`vf.png` を含む）。
+- file: の URL で、1280px と 375px を縦に切って `images/` に置く。切り方は policy の `slice`：高さ `height_px`（`--slice` で変えられる）、隣どうしの重なり `overlap_px`、下の帯 `code_band_px`。帯（ページの外）に、画像の名前・画像ごとの確認の文字（`echo.image_code_length` 文字）・続く先（`↓ pc-03 に続く`／`ページの終わり`）を描く。外へのリクエスト・読めない画像・読めないフォント（**宣言されただけで使われない書体も、読み込みを試して**）があれば `VOID.json` を書いて exit 2。
+- `identity.json`：題名・最初の見出し・ページの sha256・節の id（`sections`）・画像の名前（`images`）・切り方（`slice`）・ページの高さ（`page_height`）・`mode`・`state_label`。`slice` が無い pack は `brief` が拒む（この版の render で描き直す）。
+- `echo-key.json`：役ごとの確認コード（`nonce`）と、「N 番目の見出し」（`detail_index`・`detail`）。見出しは役ごとに別（見出しが足りるとき）。どの役も、数え違えない先頭の数個（policy の `echo.detail_index_max`。`ad` は 3、ほかは 6）から選ぶ。確かめ役 `vf` は確認コードだけ（見出しは無い）。確認コードの画像が `nonce/<役>.png`（`vf.png` を含む）。`images`：画像の名前ごとの確認の文字（帯にだけ描く。文字でプロンプトに書かない）。
 - 台帳が `blocked` なら始めない（exit 2）。`--diagnose` を付けると、台帳を書き換えず、`mode: diagnosis-only`・`state_label` に状態を書いて描く。`state_label` は台帳から：`diagnosis-only (machine gate red: <失敗した検査・未測定・落ちた check>)`／`diagnosis-only (draft)`／両方なら `diagnosis-only (draft; machine gate red: …)`。
 
 ## handout・verify-handout・lookup
 
-- `handout <page.html> <pack-dir> <out-dir> [--repo <repo>]`：ページが `identity.json` のページと同じ sha256 でなければ拒む。`data-proof` の値（repo のパス・positioning の id・URL）を、**引き先ごとに** `p-001`… に置き換え、HTML コメントを除く。**1 つの印は、空白で区切って複数の引き先を持てる**（`docs/a.md docs/b.md#sec`）。引き先ごとに id を振り（同じ引き先は同じ id）、空白で区切って並べる（`p-001 p-002`）。**引き先は `パス#項目` でもよい**（下の「`パス#項目` の引き先」）。対応表は `pack/proof-map.json`（調整役のもの）、作った HTML の sha256 は `pack/handout.json`。`--repo` を付けると、`sources/<id>.txt` に引き先の中身（上限 `source_cap_bytes`）を置く（URL は名前だけ。取りに行かない）。
+- `handout <page.html> <pack-dir> <out-dir> [--repo <repo>]`：ページが `identity.json` のページと同じ sha256 でなければ拒む。`data-proof` の値（repo のパス・positioning の id・URL）を、**引き先ごとに** `p-001`… に置き換え、HTML コメントを除く。**1 つの印は、空白で区切って複数の引き先を持てる**（`docs/a.md docs/b.md#sec`）。引き先ごとに id を振り（同じ引き先は同じ id）、空白で区切って並べる（`p-001 p-002`）。**引き先は `パス#項目` でもよい**（下の「`パス#項目` の引き先」）。対応表は `pack/proof-map.json`（調整役のもの）、作った HTML の sha256 は `pack/handout.json`。`--repo` を付けると、`sources/<id>.txt` に引き先の中身を置く（URL は名前だけ。取りに行かない）。**切らない**：`source_cap_bytes` を超えたら、行の切れ目で `<id>.txt`・`<id>.2.txt`・`<id>.3.txt`… に分け、各部の頭と尾に「前は」「続きは …（全部を読む）」を書く。全文が `verify_source_cap_bytes` を超える引き先は、何も書かずに止まる（exit 2。印の id と引き先を名指しし、`パス#項目` で事実のある項目だけを指すよう言う）。
 - `verify-handout <pack-dir> <handout.html>`：作ったときの sha256 と一致するか、`identity.json` のページから作ったものか、repo のパス・id の引き先が HTML に残っていないか。全部を報告し、1 つでも悪ければ exit 1。
-- `lookup <pack-dir> <proof-id> --repo <repo> [--find <text>]`：引き先の中身（上限 `source_cap_bytes` で切る）を出す。切ったときは、末尾に「バイトで切った・元は N バイト・切れた先に無いと決めつけない」と書く（`handout` の `sources/` も同じ）。**`--find` は、上限で切らない全文から** `<text>` を、空白・記号・大文字小文字を無視して探し、当たった所を前後 300 字ほどで出す（無ければ `無い（全文 N バイトを探した）`）。審査員が「引き先に無い」と言う前に使う。拒む：絶対パス・`~`・`..`・repo の外を指す symlink・`off_limits`（`ux/build/`・`ux/infoarch/directions/`。置き場は `layer-paths.json` から取る）。positioning の id は、その項目だけを出す。
+- `lookup <pack-dir> <proof-id> --repo <repo> [--find <text>]`：引き先の中身（上限 `source_cap_bytes` で切る）を出す。切ったときは、末尾に「バイトで切った・元は N バイト・切れた先に無いと決めつけない」と書く（`handout` の `sources/` は切らずに分ける）。**`--find` は、上限で切らない全文から** `<text>` を、空白・記号・大文字小文字を無視して探し、当たった所を前後 300 字ほどで出す（無ければ `無い（全文 N バイトを探した）`）。審査員が「引き先に無い」と言う前に使う。拒む：絶対パス・`~`・`..`・repo の外を指す symlink・`off_limits`（`ux/build/`・`ux/infoarch/directions/`。置き場は `layer-paths.json` から取る）。positioning の id は、その項目だけを出す。
 
 ### `パス#項目` の引き先
 
@@ -51,7 +51,7 @@ calibration/<基準の id>/pack/ と judging/   基準ページごとの、上�
 
 返事の形は `assets/judge-output.schema.json`。`decide <judging-dir> --pack <pack-dir> [--repo] [--calibration] [--prev] [--verify <vf-dir>] [--jobs <jobs.json>] [--out]` は、次の順で数える。
 
-1. **echo**：返事の `echo` が、その役の確認コード（大文字小文字・空白・`-` は無視。1 文字違えば無効）と見出し（Dice 係数 0.8 以上。画像から読んだ小さな読み違いは許す）に合うか。合わなければ `void_scorings`。その返事の所見は数えない。
+1. **echo**：返事の `echo` が、その役の確認コード（大文字小文字・空白・`-` は無視。1 文字違えば無効）と見出し（Dice 係数 0.8 以上。画像から読んだ小さな読み違いは許す）に合うか。`echo.images` が、`identity.images` の全部の画像の確認の文字に合うか（同じく大文字小文字・空白は無視）。欠けた・違う画像、`echo.not_opened` に書いた画像があれば、その名前を理由に書いて無効。`echo-key.json` に `images` が無い pack では、どの返事も無効（開いたかを確かめられないので、黙って通さない）。合わなければ `void_scorings`。その返事の所見は数えない。
 2. **形と点の説明**（ad・mk・tg）：項目がそろい、0〜4 の整数、3 に `missing_for_4`、2 以下に `evidence`、0 に所見。**r1** は、ページの節（`identity.sections`）をすべて覆い、知らない節を含まない。足りなければ `invalid_scorings`（点は数えない。所見は証拠があれば数える）。審査員が書いた `verdict`・合計・`round` などは `ignored_fields` に出して無視する。
 3. **所見の検査**：種類がその役に許されているか、場所（`quote`・`section`・`image`）があるか、`quote` がページ（`page-text.txt`）にそのままあるか、節・画像・引き先の id が実在するか。`overclaim` は `quote`・`source`・`source_quote` が要る。通らなければ `rejected_findings`（理由つき）。
 4. **まとめる**：所見は（kind・引用か節）で重複をまとめる（引用は一方が他方を含めば同じ。8 文字以上）。`r1` の `lost` の節は `unclear-section` の所見になる。まとめた所見は 2 つに分かれる。
@@ -88,7 +88,9 @@ calibration/<基準の id>/pack/ と judging/   基準ページごとの、上�
 
 ## 実物のページで見つけて足した決まり
 
-- **確かめ役に渡す引き先は、候補の文の印の分だけ切らない**（`candidates --repo`。上限は policy の `verify_source_cap_bytes`）。審査員向けの写しは `source_cap_bytes` で切れていて、確かめ役はフォルダの外を読めないので、切れたままだと `cannot-tell` で止まる。
+- **確かめ役に渡す引き先は、候補の文の印の分だけ切らない**（`candidates --repo`。上限は policy の `verify_source_cap_bytes`。分けた写しは 1 つに置き換える）。`--repo` が無いときは、分けた写しをつないで確かめる。
+- **画像を全部開いたかを返事で示させる**（`echo.images`）。画像を 3 枚開かなかったと書いた返事が、役の確認コードだけ合って数えられた。
+- **画像は隣と重ねて切る**（`slice.overlap_px`）。下端で切れた表を崩れと読み、崩れを切れ目と読んだ審査員がいた。頼む文と `criteria.md` に、下端は切れ目で次の画像の上に続くと書く。
 - **画像の所見（`visual-breakage`）の場所は画像の名前だけ**。`ad` が `section` や `quote` を添えても場所には使わない（節の id を知らない役が見出しの文字を書き、棄却された）。同じ画像の所見は 1 件にまとまる。
 - 印の無い事実の文は、`mk` が `advisories`（`other`）に書く。所見にはならない（引き先を示せないため）。数えないので、報告で読む。
 

@@ -49,11 +49,13 @@ class Run:
         self.headings = ['仮の見出し', '困りごと', '証拠']
         self.key = {r: {'nonce': f'{r.upper()}7K2M9Q'[:8].ljust(8, 'X'), 'detail_index': i + 1, 'detail': self.headings[i % 3]} for i, r in enumerate(ROLES)}
         ident = {'void': False, 'page': 'index.html', 'title': '仮', 'h1': '仮の見出し', 'content_sha256': hashlib.sha256(b'page').hexdigest(),
-                 'sections': SECTIONS, 'images': ['pc-01.png', 'pc-02.png', 'sp-01.png'], 'mode': mode}
+                 'sections': SECTIONS, 'images': ['pc-01.png', 'pc-02.png', 'sp-01.png'], 'mode': mode,
+                 'slice': {'height_px': 1500, 'overlap_px': 150, 'code_band_px': 40}}
         if state_label:
             ident['state_label'] = state_label
         (self.pack / 'identity.json').write_text(json.dumps(ident), encoding='utf-8')
-        (self.pack / 'echo-key.json').write_text(json.dumps({'roles': self.key}), encoding='utf-8')
+        self.image_codes = {n: f'C{i}Q{i}' for i, n in enumerate(ident['images'], 2)}       # round 7: a code drawn into each image
+        (self.pack / 'echo-key.json').write_text(json.dumps({'roles': self.key, 'images': self.image_codes}), encoding='utf-8')
         (self.pack / 'page-text.txt').write_text(PAGE_TEXT, encoding='utf-8')
         (self.pack / 'proof-map.json').write_text(json.dumps({'proofs': {'p-001': {'source': 'docs/evidence.md', 'kind': 'repo-path'}, 'p-002': {'source': 'https://example.invalid/study', 'kind': 'https'}}}), encoding='utf-8')
         self.n = {}
@@ -61,7 +63,7 @@ class Run:
     def judge(self, role, scores=None, findings=(), sections=None, echo=None, extra=None, name=None, items=None):
         """Write one judge file. scores: a list of ints (one per item, in order) or None for all 4s."""
         self.n[role] = self.n.get(role, 0) + 1
-        doc = {'role': role, 'echo': echo if echo is not None else {'nonce': self.key[role]['nonce'], 'detail': self.key[role]['detail']}, 'findings': list(findings)}
+        doc = {'role': role, 'echo': echo if echo is not None else {'nonce': self.key[role]['nonce'], 'detail': self.key[role]['detail'], 'images': dict(self.image_codes)}, 'findings': list(findings)}
         if role == 'r1':
             doc['sections'] = sections if sections is not None else [{'id': s, 'verdict': 'clear', 'note': ''} for s in SECTIONS]
         else:
@@ -470,8 +472,8 @@ def test_findings_from_a_void_scoring_are_not_counted(tmp_path):
 
 def test_the_detail_is_compared_leniently_for_a_reading_from_an_image_but_the_nonce_exactly(tmp_path):
     run = Run(tmp_path / 'run').full()
-    run.judge('tg', echo={'nonce': run.key['tg']['nonce'].lower(), 'detail': ' ' + run.key['tg']['detail'] + '。'}, name='tg-ok.json')   # case, spaces, a full stop
-    run.judge('r1', echo={'nonce': run.key['r1']['nonce'][:-1] + 'Z', 'detail': run.key['r1']['detail']}, name='r1-near.json')
+    run.judge('tg', echo={'nonce': run.key['tg']['nonce'].lower(), 'detail': ' ' + run.key['tg']['detail'] + '。', 'images': run.image_codes}, name='tg-ok.json')   # case, spaces, a full stop
+    run.judge('r1', echo={'nonce': run.key['r1']['nonce'][:-1] + 'Z', 'detail': run.key['r1']['detail'], 'images': run.image_codes}, name='r1-near.json')
     rc, d, text = run.decide()
     assert 'tg-ok.json' not in {v['file'] for v in d['roles']['tg']['void_scorings']}
     assert 'r1-near.json' in {v['file'] for v in d['reader']['void_scorings']}
@@ -874,7 +876,8 @@ def adopt_run(base, pack, repo):
     r = Run.__new__(Run)
     r.base, r.pack, r.dir, r.repo, r.n = Path(base), Path(pack), Path(base) / 'judging', Path(repo), {}
     r.dir.mkdir(parents=True, exist_ok=True)
-    r.key = json.loads((Path(pack) / 'echo-key.json').read_text(encoding='utf-8'))['roles']
+    key = json.loads((Path(pack) / 'echo-key.json').read_text(encoding='utf-8'))
+    r.key, r.image_codes = key['roles'], key.get('images', {})
     return r
 
 

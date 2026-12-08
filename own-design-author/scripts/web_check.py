@@ -82,31 +82,36 @@ def page_evidence(root,targets,spec):
     """Per rendered page or state: which components are present and what each collected checker found (all runs)."""
     pages=[]
     for index,target in enumerate(targets):
-        env=target['label'];index=target.get('l2_index',index)  # report-all skips unrendered targets
+        index=target.get('l2_index',index)  # report-all skips unrendered targets
         measured=read_data(inside(layer_paths.path(root,'resolved'),'l2-'+str(index)+'.json'))
-        runs=[r for r in measured.get('runs',[]) if r.get('repeat',0)==0]
-        if not runs or any(not isinstance(r.get('item_checks'),dict) for r in runs):
-            raise ValueError('L2 item check evidence missing')
-        keys=list(spec['applicability'])+[c for c in spec['collect'] if c.startswith('rule:')]
-        presence={key:max(int(r['item_checks']['presence'].get(key,0)) for r in runs) for key in keys}
-        results={}
-        for checker in spec['collect']:
-            rows=[r['item_checks']['results'].get(checker) for r in runs]
-            if any(not isinstance(row,dict) or row.get('checked') is not True for row in rows):
-                results[checker]=None
-            else:
-                results[checker]={'count':sum(row['count'] for row in rows),
-                                  'sample':[x for row in rows for x in row.get('sample',[])][:4]}
-        # What each declared deviation matched and suppressed on this page (a thin-layer repository only; the widest run counts).
-        deviations={}
-        for r in runs:
-            for ident,row in (r['item_checks'].get('deviations') or {}).items():
-                seen=deviations.setdefault(ident,{'matched':0,'suppressed':0,'invalid':[]})
-                seen['matched']=max(seen['matched'],int(row.get('matched',0)))
-                seen['suppressed']=max(seen['suppressed'],int(row.get('suppressed',0)))
-                seen['invalid']=sorted(set(seen['invalid'])|set(row.get('invalid',[])))
-        pages.append({'env':env,'index':index,'runs':runs,'presence':presence,'results':results,'deviations':deviations})
+        pages.append(page_of(target['label'],index,measured,spec))
     return pages
+
+
+def page_of(env,index,measured,spec):
+    """One rendered page from its measure_render report. The build-time gate (own-web-build measure_items.py) reads it too."""
+    runs=[r for r in measured.get('runs',[]) if r.get('repeat',0)==0]
+    if not runs or any(not isinstance(r.get('item_checks'),dict) for r in runs):
+        raise ValueError('L2 item check evidence missing')
+    keys=list(spec['applicability'])+[c for c in spec['collect'] if c.startswith('rule:')]
+    presence={key:max(int(r['item_checks']['presence'].get(key,0)) for r in runs) for key in keys}
+    results={}
+    for checker in spec['collect']:
+        rows=[r['item_checks']['results'].get(checker) for r in runs]
+        if any(not isinstance(row,dict) or row.get('checked') is not True for row in rows):
+            results[checker]=None
+        else:
+            results[checker]={'count':sum(row['count'] for row in rows),
+                              'sample':[x for row in rows for x in row.get('sample',[])][:4]}
+    # What each declared deviation matched and suppressed on this page (a thin-layer repository only; the widest run counts).
+    deviations={}
+    for r in runs:
+        for ident,row in (r['item_checks'].get('deviations') or {}).items():
+            seen=deviations.setdefault(ident,{'matched':0,'suppressed':0,'invalid':[]})
+            seen['matched']=max(seen['matched'],int(row.get('matched',0)))
+            seen['suppressed']=max(seen['suppressed'],int(row.get('suppressed',0)))
+            seen['invalid']=sorted(set(seen['invalid'])|set(row.get('invalid',[])))
+    return {'env':env,'index':index,'runs':runs,'presence':presence,'results':results,'deviations':deviations}
 
 
 def found_checks(env,measured):
@@ -117,14 +122,12 @@ def found_checks(env,measured):
     return 'L2 '+env+' found: '+', '.join(f'{k} {v}' for k,v in sorted(found.items()))
 
 
-def verify_items(root,l0,targets,report,final=True,mode=None,unrendered=()):
-    """Machine items are checked by code on every page where they apply; AFM gets only applicable leftovers.
+def judge_items(manifest,pages):
+    """The ITEMS judgment of rendered pages -> (machine, afm_pairs, failures, not_applicable, causes, thin_record, thin_warnings).
 
-    Called after each rendered page with the pages so far (final=False): a failure is recorded and stops the
-    run before the next page renders; a pass records nothing until the last page (final=True).
-    """
-    manifest=l0['manifest']['web'];routes=manifest['coverage']['item_routes'];spec=manifest['item_checks']
-    pages=page_evidence(root,targets,spec)
+    Shared by the pre-push gate (verify_items) and the build-time gate (own-web-build measure_items.py), so both fail
+    the same page on the same checks."""
+    routes=manifest['coverage']['item_routes'];spec=manifest['item_checks']
     machine,afm_pairs,failures,not_applicable,causes={},[],[],0,{}
     for ident,row in sorted(routes.items()):
         if row['route'] not in ('machine','afm'):continue  # uncovered items already stop ship in L0
@@ -161,6 +164,19 @@ def verify_items(root,l0,targets,report,final=True,mode=None,unrendered=()):
         floor_failures,floor_causes,thin_record,thin_warnings=thin_layer.verify(manifest,pages)
         failures.extend(floor_failures)
         for cause,names in floor_causes.items():causes.setdefault(cause,[]).extend(names)
+    return machine,afm_pairs,failures,not_applicable,causes,thin_record,thin_warnings
+
+
+def verify_items(root,l0,targets,report,final=True,mode=None,unrendered=()):
+    """Machine items are checked by code on every page where they apply; AFM gets only applicable leftovers.
+
+    Called after each rendered page with the pages so far (final=False): a failure is recorded and stops the
+    run before the next page renders; a pass records nothing until the last page (final=True).
+    """
+    manifest=l0['manifest']['web'];routes=manifest['coverage']['item_routes'];spec=manifest['item_checks']
+    pages=page_evidence(root,targets,spec)
+    machine,afm_pairs,failures,not_applicable,causes,thin_record,thin_warnings=judge_items(manifest,pages)
+    thin=manifest.get('thin_layer')
     if not final and not failures:
         return pages,afm_pairs,0
     machine={k:{e:v for e,v in pages_.items() if v} for k,pages_ in machine.items()}

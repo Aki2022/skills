@@ -82,6 +82,8 @@ L0失格で生成を止め、L1/L2失格で非決定論レビューを止める�
 
 **build folder のページ（サーバーを立てない）**：`node scripts/measure_render.mjs index.html --folder <build folder> --profile lp --manifest … --environment … --viewports … --schemes …`。測定が build folder を合成の origin（`https://build.invalid`）で自分で配り、フォントは URL でなく中身の SHA-256 で固定環境のファイルと照らす（固定したファイルを自前で置けば緑、別の中身は赤）。`file://` は固定環境で測れない。`--environment` が要る。受け取り証つきの書き方は `own-deliverable-route` の `references/outline-check.md`。
 
+**項目の検査（作る時の門）**：`measure_render.mjs` は項目の検査（`dom:*`・`axe:*`・`palette:*`・repo の規則）を集めるだけで、失格にしない。push 前は `design-check` の ITEMS がそれを判定する。作る時は `python3 scripts/measure_items.py <measure_render.mjs と同じ引数>` で走らせる。同じ測定のあと、ITEMS と同じ関数（`own-design-author/scripts/web_check.py` の `page_of`・`judge_items`）で判定し、項目の失格を `■ ITEMS` の下に出す（exit 1）。push 前に落ちるページは、ここでも落ちる。repo の逸脱を描画の対象で絞っているときは `--target-label <validation.json の env>` を渡す。AFM で判定する項目は、ここでは判定しない（件数だけ出す）。
+
 **行長（`line-length`）**：80 文字を超える段落が実際に描かれた 1 行の幅 ÷ font-size（全角 1 字 = 1）。箱の幅ではない。**`axe-incomplete`** は axe が判定を決められなかった要素で、違反ではないが確かめられないので失格にする（報告は「違反ではない」と書く。違反は `axe-contrast`）。閾値は `own-design-author/references/measurement-thresholds.md`。
 
 変種（ブランド）を持つ design（`ux/design/` のトークンに `variant` がある）は、HTML の `<html>` に

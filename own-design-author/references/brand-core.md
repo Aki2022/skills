@@ -16,7 +16,7 @@ design が持つのは 3 つ：**ブランドの核**・値（`tokens/`）・媒
 | `personality` | 性格を表す語を 3〜5 語 |
 | `colors` | 色の役の一覧。各行は `role`（役の名前）・`kind`・`use`（何に使うか）・`wide_surface`（広い面に敷いてよいか）・`token`（色の token の id）。`action` は `text_token`（ボタンの文字の色）が要る。広い面は `text_token`（上に置く文字）を足せる |
 | `typeface` | `body`（必須）と `heading` の token の id（fontFamily） |
-| `imagery` | `style`（写真かイラストか・調子を短く 1〜4 行）・`palette`（絵に使ってよい色の役）・`never`（絵に描かせないもの：数字・画面の中身など） |
+| `imagery` | `style`（写真かイラストか・調子を短く 1〜4 行。目指す調子を書き、組み方の値（角丸・影など）は書かない。それは token が持つ）・`palette`（絵に使ってよい色の役）・`never`（絵に描かせないもの：数字・画面の中身など） |
 | `logo` | `asset: assets/…`（assets.json に載るパス）か、`status: none-yet` |
 
 `kind`：`surface`（地・帯）／`text`（本文の文字。ちょうど 1 つ）／`action`（主の行動。ちょうど 1 つ）／`accent`（絵と印）。`wide_surface: true` にできるのは `surface` と `accent` だけ。

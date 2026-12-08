@@ -3,6 +3,7 @@
 //
 //   render <playwright の dir か auto> <page.html> <out-dir> [--ledger ledger.json] [--diagnose] [--repo <repo>] [--slice <px>]
 //       調整役が 1 度だけ、file: の URL（サーバーは立てない）で 1280px と 375px を縦に切って out-dir/images/ に置く。
+//       切り方は policy の slice（高さ・隣との重なり・下の帯）。画像ごとの確認の文字を下の帯に描き、echo-key.json の images に置く。
 //       審査員に渡すのは images/ と、役ごとの nonce/<役>.png。調整役のファイル（identity.json・echo-key.json・page-text.txt）は
 //       out-dir の直下に置き、審査員には渡さない。画像・フォントの読み込みが 1 つでも失敗した描画は無効（VOID.json。exit 2）。
 //       --ledger の judging が blocked なら始めない（exit 2）。--diagnose を付けると、控えを書き換えずに診断として描く。
@@ -56,7 +57,7 @@ export function stateOf(ledger) {
 
 // ------------------------------------------------------------------ render
 
-async function drawOnce(browser, url, width, height, sliceH, files, prefix) {
+async function drawOnce(browser, url, width, height, sliceH, overlap, files, prefix) {
   const page = await browser.newPage({ viewport: { width, height } });
   const failed = [];
   await page.route('**/*', (r) => {
@@ -91,11 +92,13 @@ async function drawOnce(browser, url, width, height, sliceH, files, prefix) {
   for (const f of probe.badFonts) failed.push(`font ${f} を読めない`);
   let n = 0;
   if (failed.length === 0) {
-    for (let y = 0; y < probe.height; y += sliceH) {
+    // 隣どうしを overlap px 重ねる（1 枚の下の端の中身が、次の画像の上に続く。切れ目を崩れと読み違えないため）
+    for (let y = 0; ; y += sliceH - overlap) {
       n++;
       const h = Math.min(sliceH, probe.height - y);
       const png = await page.screenshot({ fullPage: true, clip: { x: 0, y, width, height: h } });
-      files.push([`images/${prefix}-${String(n).padStart(2, '0')}.png`, png]);
+      files.push([`images/${prefix}-${String(n).padStart(2, '0')}.png`, png, width]);
+      if (y + h >= probe.height) break;
     }
   }
   await page.close();
@@ -111,14 +114,25 @@ async function nonceImage(browser, code) {
   return png;
 }
 
+// 画像の下に帯を足し、画像の名前・確認の文字・続く先を描く（帯はページの外。審査員は確認の文字を全部写して返す）。
+async function stampImage(browser, png, width, label, band) {
+  const page = await browser.newPage({ viewport: { width, height: 100 } });
+  const esc = (x) => String(x).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
+  await page.setContent(`<body style="margin:0;background:#fff"><img style="display:block;width:${width}px" src="data:image/png;base64,${png.toString('base64')}"><div style="box-sizing:border-box;height:${band}px;padding:0 10px;background:#222;color:#fff;font:700 18px/${band}px ui-monospace,Menlo,monospace;white-space:nowrap;overflow:hidden">${esc(label)}</div></body>`);
+  const out = await page.screenshot({ fullPage: true });
+  await page.close();
+  return out;
+}
+
 const PACK_FILES = /^(pc|sp)-\d+\.png$|^(identity|echo-key|proof-map|handout|VOID)\.json$|^page-text\.txt$/;
 
 async function runRender(pos, opt) {
   if (pos.length !== 3) throw new InputError('使い方: node judging_kit.mjs render <playwright の dir か auto> <page.html> <out-dir> [--ledger ledger.json] [--diagnose] [--repo <repo>] [--slice <px>]');
   const [pwDir, pagePath, outDir] = pos;
   if (!existsSync(pagePath)) throw new InputError(`ページを読めない: ${basename(pagePath)}`);
-  const sliceH = opt.slice ? Number(opt.slice) : 1600;
-  if (!Number.isInteger(sliceH) || sliceH < 200) throw new InputError('--slice は 200 以上の整数（px）');
+  const SL = POLICY.slice;
+  const sliceH = opt.slice ? Number(opt.slice) : SL.height_px;
+  if (!Number.isInteger(sliceH) || sliceH < 200 || sliceH <= SL.overlap_px * 2) throw new InputError(`--slice は 200 以上で、重なり（${SL.overlap_px}px）の 2 倍より大きい整数（px）`);
   const ledger = opt.ledger ? readJson(opt.ledger, '控え') : null;
   const st = stateOf(ledger);
   if (st.blocked && !opt.diagnose) {
@@ -140,11 +154,17 @@ async function runRender(pos, opt) {
   const files = [];
   let pc, sp, echoKey, nonces = [];
   try {
-    pc = await drawOnce(browser, url, 1280, 800, sliceH, files, 'pc');
-    sp = await drawOnce(browser, url, 375, 700, sliceH, files, 'sp');
+    pc = await drawOnce(browser, url, 1280, 800, sliceH, SL.overlap_px, files, 'pc');
+    sp = await drawOnce(browser, url, 375, 700, sliceH, SL.overlap_px, files, 'sp');
     const reasons0 = [...pc.failed, ...sp.failed];
     if (!reasons0.length) {
-      echoKey = buildEchoKey(pc.probe.headings);
+      const names = files.map(([n]) => n.replace(/^images\//, ''));
+      echoKey = buildEchoKey(pc.probe.headings, names);
+      for (let i = 0; i < files.length; i++) {
+        const [name, png, width] = files[i];
+        const base = names[i].replace(/\.png$/, ''), next = names[i + 1]?.slice(0, 2) === base.slice(0, 2) ? names[i + 1].replace(/\.png$/, '') : null;
+        files[i] = [name, await stampImage(browser, png, width, `${base}  ${echoKey.images[names[i]]}  ${next ? `↓ ${next} に続く` : 'ページの終わり'}`, SL.code_band_px)];
+      }
       for (const role of [...ROLE_IDS, 'vf']) nonces.push([`nonce/${role}.png`, await nonceImage(browser, echoKey.roles[role].nonce)]);
     }
   } finally { await browser.close(); }
@@ -161,13 +181,14 @@ async function runRender(pos, opt) {
   const title = collapse(pc.probe.title), h1 = collapse(pc.probe.h1);
   const identity = {
     void: false, page: basename(pagePath), title, h1, content_sha256: sha, line: `${title} | ${h1} | ${sha.slice(0, 12)}`,
-    slices: { pc: pc.slices, sp: sp.slices }, sections: pc.probe.sections, images: files.map(([n]) => n.replace(/^images\//, '')), mode,
+    slices: { pc: pc.slices, sp: sp.slices }, slice: { height_px: sliceH, overlap_px: SL.overlap_px, code_band_px: SL.code_band_px },
+    page_height: { pc: pc.probe.height, sp: sp.probe.height }, sections: pc.probe.sections, images: files.map(([n]) => n.replace(/^images\//, '')), mode,
     ...(mode === 'diagnosis-only' ? { state_label: stateLabel } : {}),
   };
   writeFileSync(join(outDir, 'identity.json'), JSON.stringify(identity, null, 2) + '\n');
   writeFileSync(join(outDir, 'echo-key.json'), JSON.stringify(echoKey, null, 2) + '\n');
   writeFileSync(join(outDir, 'page-text.txt'), pc.probe.text);
-  say(`描画 1 回：pc ${pc.slices} 枚・sp ${sp.slices} 枚（${sliceH}px ずつ）。審査員に渡すのは images/ と、役ごとの nonce/<役>.png（identity.json・echo-key.json・page-text.txt は調整役のもの。渡さない）`);
+  say(`描画 1 回：pc ${pc.slices} 枚・sp ${sp.slices} 枚（${sliceH}px ずつ、隣と ${SL.overlap_px}px 重ねる。下の帯に画像ごとの確認の文字）。審査員に渡すのは images/ と、役ごとの nonce/<役>.png（identity.json・echo-key.json・page-text.txt は調整役のもの。渡さない）`);
   say(`nonce の確認コードと「N 番目の見出し」は文字列でプロンプトに書かない（brief が書かない形で頼む文を作る）。確かめ役 vf の確認コードは nonce/vf.png。HTML を渡す役は、次に handout を作る`);
   if (mode === 'diagnosis-only') say(`mode: ${stateLabel}。結果の行にそう書く（合否は付けない）。`);
   return 0;

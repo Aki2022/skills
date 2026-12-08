@@ -7,7 +7,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, cpSync
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { InputError } from './outline_lib.mjs';
-import { POLICY, JUDGES_PATH, CRITERIA_PATH, RUBRIC_PATH, readJson, norm, evaluateRun, findingKey, verifyHandout, elementProofIds, readSource } from './judging_lib.mjs';
+import { POLICY, JUDGES_PATH, CRITERIA_PATH, RUBRIC_PATH, readJson, norm, evaluateRun, findingKey, verifyHandout, elementProofIds, readSource, partName } from './judging_lib.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SKILL = join(HERE, '..');
@@ -97,8 +97,16 @@ function copyDir(src, dest) {
   cpSync(src, dest, { recursive: true });
 }
 
+// 画像の切れ目の伝え方。重なりの px は render が identity.json に書いた値（policy の slice）。
+function sliceNote(ident) {
+  const s = ident.slice;
+  if (!s || !Number.isInteger(s.overlap_px)) throw new InputError('identity.json に slice（画像の切り方）が無い。この版の render で描き直す（審査員に切れ目を伝えられない）');
+  return `- 画像は縦に切ってある。番号の隣どうしの画像は ${s.overlap_px}px 重なっている。1 枚の下の端は切れ目で、同じ中身が次の画像の上 ${s.overlap_px}px に続く。下の端で表・文・絵が切れているのは崩れではない。崩れかどうかは、次の画像の上の重なりで確かめる。画像の下の帯（ページの外）に、画像の名前・確認の文字・続く先が書いてある。`;
+}
+
 export function briefRun({ pack, out, handout = null, target = null, types = null, note = '', prev = null, judges = null }) {
-  const { key } = checkPack(pack);
+  const { key, ident } = checkPack(pack);
+  const slice_note = sliceNote(ident);
   const { cfg, dir: cfgDir } = loadJudges(judges ?? JUDGES_PATH);
   const roles = Object.keys(cfg.judges).filter((r) => r !== 'vf');
   checkModels(cfg, roles);
@@ -130,7 +138,7 @@ export function briefRun({ pack, out, handout = null, target = null, types = nul
       const vars = {
         persona: j.persona, folder, answer_path: answer, role,
         detail_instruction: `ページの上から ${k.detail_index} 番目の見出し（h1〜h3）の文字を、${via}から読んで写す`,
-        build_note: isStr(note) ? note.trim() : '', prior_findings: priorBlock(role, prior, k.detail),
+        build_note: isStr(note) ? note.trim() : '', prior_findings: priorBlock(role, prior, k.detail), slice_note,
       };
       vars.common = fill(commonTemplate, vars, 'judge-prompts/_common.md');
       plan.push({ id, role, j, folder, answer, prompt: fill(template, vars, j.prompt) });
@@ -182,7 +190,7 @@ export function candidatesRun({ judging, pack, out, handout = null, repo = null,
   if ((gets.includes('page') || gets.includes('sources')) && !handout) throw new InputError('--handout が要る（確かめ役に page と sources を渡す）');
   if (handout) checkHandout(pack, handout);
   const answer = join(outAbs, 'answers', 'vf-1.json');
-  const vars = { persona: j.persona, folder, answer_path: answer, role: 'vf', detail_instruction: '（確かめ役は見出しを写さない。確認コードだけ）', build_note: '', prior_findings: '' };
+  const vars = { persona: j.persona, folder, answer_path: answer, role: 'vf', detail_instruction: '（確かめ役は見出しを写さない。確認コードだけ）', build_note: '', prior_findings: '', slice_note: '' };
   vars.common = fill(readFileSync(join(cfgDir, 'judge-prompts', '_common.md'), 'utf8'), vars, 'judge-prompts/_common.md');
   const prompt = fill(readFileSync(join(cfgDir, j.prompt), 'utf8'), vars, j.prompt);
   for (const g of gets) {
@@ -198,7 +206,11 @@ export function candidatesRun({ judging, pack, out, handout = null, repo = null,
     const ids = new Set(cands.flatMap((c) => [...(c.f.quote ? elementProofIds(html, c.f.quote) : []), c.f.source].filter(Boolean)));
     for (const id of ids) {
       if (!map[id]) continue;
-      try { writeFileSync(join(folder, 'sources', `${id}.txt`), readSource(map[id], repo, { cap: POLICY.verify_source_cap_bytes }).text); } catch { /* 読めない引き先は、handout の写し（読めない旨の文）のまま */ }
+      try {
+        const text = readSource(map[id], repo, { cap: POLICY.verify_source_cap_bytes }).text;
+        for (let k = 2; existsSync(join(folder, 'sources', partName(id, k))); k++) rmSync(join(folder, 'sources', partName(id, k)));      // 分けた写しは、切らない 1 つに置き換える
+        writeFileSync(join(folder, 'sources', `${id}.txt`), text);
+      } catch { /* 読めない引き先は、handout の写し（読めない旨の文）のまま */ }
     }
   }
   copyNonce(pack, folder, 'vf');

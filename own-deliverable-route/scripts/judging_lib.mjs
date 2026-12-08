@@ -4,7 +4,7 @@
 //   makeHandout / verifyHandout / lookupSource   証拠の印の引き先を伏せた HTML を渡し、引き先を読ませる（印は `パス#項目` も、空白区切りの複数も書ける）。
 //   候補の確かめ（vf）   所見は確かめ役が崩そうとして崩せなかったときだけ確定する（evaluateRun の verify）。
 // 値（役・所見の種類・線・禁止の置き場）は assets/judging-policy.json が持つ。ここに数や名前を書かない。
-import { readFileSync, writeFileSync, existsSync, readdirSync, realpathSync, statSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, readdirSync, realpathSync, statSync, mkdirSync, rmSync } from 'node:fs';
 import { createHash, randomInt } from 'node:crypto';
 import { join, resolve, dirname, basename, relative, sep, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -247,20 +247,65 @@ export function makeHandout(pagePath, packDir, outDir, repo) {
   });
   const proofs = {};
   for (const [src, id] of ids) proofs[id] = { source: src.replace(/^repo:/, ''), kind: proofKind(src) };
-  mkdirSync(join(outDir, 'page'), { recursive: true });
-  writeFileSync(join(outDir, 'page', 'index.html'), html);
   const notes = [];
+  // 引き先は切らない。上限（source_cap_bytes）を超えたら <id>.txt・<id>.2.txt… に分けて全部を渡す。分けても渡せない大きさなら、何も書かずに止まる。
+  const files = [];
   if (repo) {
-    mkdirSync(join(outDir, 'sources'), { recursive: true });
     for (const [id, entry] of Object.entries(proofs)) {
       let text;
-      try { const r = readSource(entry, repo, { cap: POLICY.source_cap_bytes }); text = r.text; if (r.truncated) notes.push(`${id}: ${r.bytes} バイトを ${POLICY.source_cap_bytes} バイトで切った（無いと決めつけず lookup --find で探させる）`); } catch (e) { text = `この引き先は読めない（${String(e.message).replace(/^この引き先は読めない: /, '')}）。所見に「読めなかった」と書き、推測で言い過ぎと言わない`; notes.push(`${id}: 読めない`); }
-      writeFileSync(join(outDir, 'sources', `${id}.txt`), text);
+      try { text = readSource(entry, repo).text; } catch (e) { files.push([`${id}.txt`, `この引き先は読めない（${String(e.message).replace(/^この引き先は読めない: /, '')}）。所見に「読めなかった」と書き、推測で言い過ぎと言わない`]); notes.push(`${id}: 読めない`); continue; }
+      const total = Buffer.byteLength(text, 'utf8');
+      if (total > POLICY.verify_source_cap_bytes) throw new InputError(`${id}（${entry.source}）の引き先は ${total} バイトで、渡せる上限 ${POLICY.verify_source_cap_bytes} バイトを超える。印を \`パス#項目\` にして、文の事実がある項目だけを指す`);
+      const parts = sourceParts(text, POLICY.source_cap_bytes);
+      parts.forEach((body, i) => files.push([partName(id, i + 1), partText(id, i + 1, parts.length, body)]));
+      if (parts.length > 1) notes.push(`${id}: ${total} バイトを ${parts.length} 個に分けた（${partName(id, 1)}〜${partName(id, parts.length)}。切っていない）`);
     }
   } else notes.push('--repo が無いので、引き先を読む sources/ を作っていない');
+  mkdirSync(join(outDir, 'page'), { recursive: true });
+  writeFileSync(join(outDir, 'page', 'index.html'), html);
+  if (repo) {
+    rmSync(join(outDir, 'sources'), { recursive: true, force: true });                     // 前の handout の分けた残りを混ぜない
+    mkdirSync(join(outDir, 'sources'), { recursive: true });
+    for (const [name, text] of files) writeFileSync(join(outDir, 'sources', name), text);
+  }
   writeFileSync(join(packDir, 'proof-map.json'), JSON.stringify({ proofs }, null, 2) + '\n');
   writeFileSync(join(packDir, 'handout.json'), JSON.stringify({ source_sha256: ident.content_sha256, handout_sha256: sha256(Buffer.from(html)), proofs: ids.size, comments_removed: comments }, null, 2) + '\n');
   return { proofs: ids.size, comments, notes };
+}
+
+// 大きい引き先を、行の切れ目で上限ごとに分ける（1 行が上限を超えるときは文字で分ける）。中身は 1 文字も落とさない。
+export function sourceParts(text, cap) {
+  const bytes = (x) => Buffer.byteLength(x, 'utf8');
+  if (bytes(text) <= cap) return [text];
+  const parts = [];
+  let cur = '', curB = 0;
+  const push = () => { if (cur) parts.push(cur); cur = ''; curB = 0; };
+  for (let line of text.split(/(?<=\n)/)) {
+    while (bytes(line) > cap) {
+      push();
+      let piece = '', pb = 0, i = 0;
+      const chars = [...line];
+      for (; i < chars.length && pb + bytes(chars[i]) <= cap; i++) { piece += chars[i]; pb += bytes(chars[i]); }
+      parts.push(piece);
+      line = chars.slice(i).join('');
+    }
+    if (curB + bytes(line) > cap) push();
+    cur += line; curB += bytes(line);
+  }
+  push();
+  return parts;
+}
+export const partName = (id, k) => (k === 1 ? `${id}.txt` : `${id}.${k}.txt`);
+const partText = (id, k, n, body) => n === 1 ? body
+  : `${k > 1 ? `〔${id} の ${k}/${n}。前は ${partName(id, k - 1)}〕\n` : ''}${body}${k < n ? `\n〔続きは ${partName(id, k + 1)}（${id} は ${n} 個に分けてある。全部を読む）〕\n` : ''}`;
+// 渡した写し（sources/<id>.txt と分けた続き）を 1 つにつなぐ。分けたときの頭と尾の印は除く。無ければ null。
+export function readSourceCopy(dir, id) {
+  const first = join(dir, `${id}.txt`);
+  if (!existsSync(first)) return null;
+  const strip = (t) => t.replace(/^〔[^〕\n]*〕\n/, '').replace(/\n〔続きは [^〕\n]*〕\n$/, '');
+  let text = strip(readFileSync(first, 'utf8'));
+  for (let k = 2; existsSync(join(dir, partName(id, k))); k++) text += strip(readFileSync(join(dir, partName(id, k)), 'utf8'));
+  return text;
 }
 
 export function verifyHandout(packDir, handoutPath) {
@@ -286,7 +331,8 @@ const makeNonce = () => { let n = ''; while (n.length < POLICY.echo.nonce_length
 
 // 役ごとの確認コードと「N 番目の見出し」。見出しは役ごとに別（見出しが足りるとき）。画像しか見ない役は、数えられる範囲（先頭 detail_index_max 個）から選ぶ。
 // 確かめ役（vf）は確認コードだけ（見出しは無い）。
-export function buildEchoKey(headings) {
+// images（画像の名前の並び）を渡すと、画像ごとの確認の文字も作る（render が画像の下の帯に描く。審査員は全部を写して返す）。
+export function buildEchoKey(headings, images = []) {
   if (!headings.length) throw new InputError('見出し（h1〜h3）が 1 つも無いページは、描画から読む細部を作れない');
   const max = POLICY.echo.detail_index_max ?? {};
   const used = new Set();
@@ -304,17 +350,33 @@ export function buildEchoKey(headings) {
   const roles = {};
   for (const role of ROLE_IDS) roles[role] = { nonce: makeNonce(), detail_index: picked[role] + 1, detail: headings[picked[role]] };
   roles.vf = { nonce: makeNonce() };
-  return { roles };
+  const codes = {};
+  for (const name of images) codes[name] = makeNonce().slice(0, POLICY.echo.image_code_length);
+  return { roles, images: codes };
 }
 
-function echoProblem(doc, role, key, { detail = true } = {}) {
+// 渡した画像をすべて開いたか：画像ごとの確認の文字（画像の下の帯にだけ描いてある）を全部写しているか。開いていないと言った画像があっても無効。
+function imagesProblem(e, key, images) {
+  if (!images.length) return null;
+  const codes = key?.images;
+  if (!codes || typeof codes !== 'object' || !Object.keys(codes).length) return 'echo-key.json に画像ごとの確認の文字が無い（この版の render で描き直す）。画像を開いたかを確かめられない';
+  const notOpened = Array.isArray(e.not_opened) ? e.not_opened.filter(isStr) : [];
+  if (notOpened.length) return `開いていないと書いた画像がある: ${notOpened.join('・')}`;
+  const got = e.images && typeof e.images === 'object' && !Array.isArray(e.images) ? e.images : {};
+  const missing = images.filter((n) => !isStr(got[n]));
+  const wrong = images.filter((n) => isStr(got[n]) && (!codes[n] || normNonce(got[n]) !== normNonce(codes[n])));
+  if (missing.length || wrong.length) return [missing.length ? `画像の確認の文字が無い（開いていない）: ${missing.join('・')}` : null, wrong.length ? `画像の確認の文字が違う: ${wrong.join('・')}` : null].filter(Boolean).join('。');
+  return null;
+}
+
+function echoProblem(doc, role, key, { detail = true, images = [] } = {}) {
   const k = key?.roles?.[role];
   if (!k) return 'この役の echo の鍵が無い';
   const e = doc.echo;
   if (!e || typeof e !== 'object' || !isStr(e.nonce)) return 'echo.nonce が無い（渡した画像 nonce/<役>.png の確認コードを写していない）';
   if (normNonce(e.nonce) !== normNonce(k.nonce)) return 'nonce が違う（この役に渡した画像の確認コードではない。別の役の物か、写し間違い）';
   if (detail && dice(e.detail, k.detail) < POLICY.echo.detail_similarity_min) return `detail が違う（${k.detail_index} 番目の見出しを、渡した画像かページから読んでいない）`;
-  return null;
+  return imagesProblem(e, key, images);
 }
 
 // ------------------------------------------------------------------ scoring files
@@ -409,7 +471,7 @@ function loadScorings(dir, key, ident, ctx, notes) {
     const role = doc?.role;
     if (!POLICY.roles[role]) { notes.push(`${file}: role が ${ROLE_IDS.join('・')} のどれでもない（数えていない）`); continue; }
     const sc = { file, role, doc, ignored: Object.keys(doc).filter((k) => !ALLOWED_FIELDS.has(k)) };
-    const echo = echoProblem(doc, role, key);
+    const echo = echoProblem(doc, role, key, { images: ident.images ?? [] });
     if (echo) sc.void = echo;
     else sc.invalid = scaleProblems(doc, role, ident);
     scorings.push(sc);
@@ -500,7 +562,7 @@ function judgeCandidates(cands, verifyDir, key, ctx, notes) {
   const textOf = (id) => {
     if (!ctx.proofs[id]) return null;
     if (ctx.repo) { try { return readSource(ctx.proofs[id], ctx.repo).text; } catch { /* 写しを試す */ } }
-    for (const f of folders) { const p = join(f, 'sources', `${id}.txt`); if (existsSync(p)) return readFileSync(p, 'utf8'); }
+    for (const f of folders) { const t = readSourceCopy(join(f, 'sources'), id); if (t != null) return t; }
     return null;
   };
   const has = (text, q) => text != null && norm(text).includes(norm(q));

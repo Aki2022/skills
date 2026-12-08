@@ -58,7 +58,7 @@ class Case(Run):
         self.headings = HEADS
         self.key = {r: {'nonce': f'{r.upper()}7K2M9Q'[:8].ljust(8, 'X'), 'detail_index': i + 1, 'detail': HEADS[i % 3]} for i, r in enumerate(ROLES)}
         self.key['vf'] = {'nonce': 'VF7K2M9Q'}
-        (self.pack / 'echo-key.json').write_text(json.dumps({'roles': self.key}), encoding='utf-8')
+        (self.pack / 'echo-key.json').write_text(json.dumps({'roles': self.key, 'images': self.image_codes}), encoding='utf-8')
         (self.pack / 'images').mkdir(exist_ok=True)
         (self.pack / 'nonce').mkdir(exist_ok=True)
         for n in ('pc-01.png', 'pc-02.png', 'sp-01.png'):
@@ -873,13 +873,15 @@ def test_find_works_inside_a_fragment_source(tmp_path):
     assert '無い（全文' in out
 
 
-def test_a_cut_source_in_a_handout_says_it_was_cut_and_that_absence_must_not_be_concluded(tmp_path):
+def test_a_large_source_in_a_handout_is_not_cut_and_says_where_it_continues(tmp_path):
+    # round 7: the judges' copy used to be cut at the cap (and said so); it is now split into parts that hold all of it
     c = Case(tmp_path / 'c')
     (c.repo / 'docs' / 'evidence.md').write_text(BIG, encoding='utf-8')
     rc, so, se = node(KIT, 'handout', c.page, c.pack, c.handout, '--repo', c.repo)
     assert rc == 0
     text = (c.handout / 'sources' / 'p-001.txt').read_text(encoding='utf-8')
-    assert text.rstrip().endswith('）') and 'バイトで切った' in text and '決めつけ' in text and 'lookup --find' in text
+    assert 'バイトで切った' not in text and 'p-001.2.txt' in text and '全部を読む' in text
+    assert '保証 の 条件' in ''.join(p.read_text(encoding='utf-8') for p in (c.handout / 'sources').glob('p-001*.txt'))
 
 
 # ================================================================ I. settings consistency and docs
@@ -901,7 +903,7 @@ def test_every_judge_but_the_verifier_is_a_policy_role_and_every_prompt_and_inpu
 
 
 def test_every_placeholder_in_the_prompts_is_one_the_kit_fills():
-    known = {'persona', 'folder', 'answer_path', 'role', 'common', 'detail_instruction', 'build_note', 'prior_findings'}
+    known = {'persona', 'folder', 'answer_path', 'role', 'common', 'detail_instruction', 'build_note', 'prior_findings', 'slice_note'}
     for p in (SKILL / 'assets' / 'judge-prompts').glob('*.md'):
         assert set(re.findall(r'\{\{(\w+)\}\}', p.read_text(encoding='utf-8'))) <= known, p.name
 

@@ -848,6 +848,22 @@ def test_the_schema_accepts_a_proof_scope_and_rejects_a_malformed_one():
         raise AssertionError(f'accepted a malformed proof_scope: {bad}')
 
 
+def test_the_schema_accepts_the_regulated_decision_and_rejects_a_malformed_one():
+    """regulated ({field, why}) is the route's key; an outline that carries it must not fail the placement check.
+    Whether the id is on the closed list is the route's outline_check's (assets/regulated-fields.json); here only the shape."""
+    import jsonschema
+    schema = json.loads((SKILL / 'references/schema/direction.v1.schema.json').read_text(encoding='utf-8'))
+    sub = {'$defs': schema['$defs'], **schema['properties']['regulated']}
+    for ok in ({'field': 'none', 'why': 'どれにも当たらない'}, {'field': 'medical', 'why': '健康'}, {'field': ['medical', 'sensitive-data'], 'why': '健康状態を集める'}):
+        jsonschema.validate(ok, sub)
+    for bad in ({'field': 'medical'}, {'why': 'x'}, {'field': '', 'why': 'x'}, {'field': 'medical', 'why': 'x', 'extra': 'y'}, 'medical', {'field': [], 'why': 'x'}):
+        try:
+            jsonschema.validate(bad, sub)
+        except jsonschema.ValidationError:
+            continue
+        raise AssertionError(f'accepted a malformed regulated: {bad}')
+
+
 def test_the_template_left_unfilled_fails_the_check(tmp_path):
     text = (ROUTE / 'assets/outline.template.yaml').read_text(encoding='utf-8').replace('id: <成果物の id。例：lp-university>', 'id: lp-template')
     base = write_directions(tmp_path)

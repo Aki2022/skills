@@ -1,0 +1,14 @@
+{
+  "description": "規制のある分野の閉じた一覧（playbooks/persuade.md の 1）。outline の regulated.field には、ここの id か none を書く。決め方は references/persuade-rules.md の 1。outline_check.mjs がこのファイルを読む（一覧はここだけに書く）。",
+  "none": "none",
+  "fields": [
+    {"id": "medical", "label": "医療・健康", "examples": "診断・治療・薬・サプリ・健康状態・健診・メンタルヘルス"},
+    {"id": "finance", "label": "金融・保険・税", "examples": "投資・融資・保険・暗号資産・税務や会計の助言"},
+    {"id": "legal", "label": "法務・士業の業務", "examples": "弁護士・司法書士・行政書士・税理士・社労士などの助言や代理"},
+    {"id": "people-assessment", "label": "人の評価・選考・分類", "examples": "採用・昇進・配置・人事評価・与信・入試・成績・適性や性格や能力の測定（人についての評価・分類を、その人に関わる決定に使う・使えると読めるもの。人材アセスメント・スクリーニングを含む）"},
+    {"id": "children", "label": "子ども・教育", "examples": "未成年への勧誘・学習効果や進学の成果の表示"},
+    {"id": "sensitive-data", "label": "要配慮の情報の取り扱い", "examples": "生体・位置・信用・思想や信条・病歴を集める・分析する（顔認証・感情の推定・プロファイリング）"},
+    {"id": "labelled-goods", "label": "法令で表示が決まる商品", "examples": "食品・医薬品・化粧品・自動車・建築・電気やガス"},
+    {"id": "licensed-trade", "label": "業法のある商材・広告", "examples": "求人・不動産・景品・ギャンブル・酒・たばこ・貸金"}
+  ]
+}

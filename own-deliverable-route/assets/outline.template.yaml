@@ -14,6 +14,8 @@ message:
   proofs: [<使う証拠。positioning の id・repo のパス・https の URL のどれか>]
   compares: [<比べる代替の id>]
 tone: <1 行>
+# 規制のある分野（references/persuade-rules.md の 1）。field は assets/regulated-fields.json の id（複数なら [a, b]）か none。迷ったら規制あり
+regulated: {field: <id か none>, why: <当たる理由か、どれにも当たらない理由を 1 行>}
 sections:
   # 型と違う所だけを書く。違いが無ければ空のまま（型の順で全部置く）。
   # - omit: trust-strip        # 理由：置けるものが無い

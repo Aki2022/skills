@@ -9,6 +9,7 @@
 // --repo <repo の root>：ブランドの核の出どころと、ページの色が token・核の色だけかを見る。
 // --receipts <receipts.json>：必須の検査（pre-build・static-audit・render-measure）の受け取り証（required_runs.mjs record が書く）。
 //   ux/design/ のある repo では、受け取り証の無い必須の検査は「未測定」（合格にしない・審査員を立てない）。
+//   outline の regulated が規制あり（か、決定が無い・壊れている）なら external-audit も必須（repo に関係なく）。
 // 終了コード：0 合格／1 検査に落ちた／2 入力エラー（ファイルが無い・型が無い・outline が読めない・節の印が 0 件 など。合格にしない）／3 未測定（落ちた検査は無いが、必須の検査が走っていない）。
 // 控えは --ledger があればそのファイルへ、無ければ標準出力へ。人が読む報告は標準エラーへ。
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
@@ -17,7 +18,7 @@ import { pathToFileURL } from 'node:url';
 import { InputError, loadOutline, loadTypeSections, expectedSections, scanColours, diffLedgers, checkFacts, DEFAULT_TYPES_DIR } from './outline_lib.mjs';
 import { resolveBrandCore, colourLiterals, normaliseColour } from './brand_source.mjs';
 import { layerPath, layerRel } from '../../own-design-author/scripts/layer_paths.mjs';
-import { draftState, omitNeedsProblems, proofScopeProblems, askFirst, verdictOf, factCheck, shipState, proofRefs } from './gate_lib.mjs';
+import { draftState, omitNeedsProblems, proofScopeProblems, askFirst, verdictOf, factCheck, shipState, proofRefs, regulatedDecision } from './gate_lib.mjs';
 import { REQUIRED_RUNS, gateOf, readReceipts, sha256File } from './required_runs.mjs';
 import { checkFonts } from './fonts_source.mjs';
 import { loadChromium, PW_HELP } from './pw_loader.mjs';
@@ -362,15 +363,25 @@ async function runCheck(pos, opt) {
     if (fonts.deviations.length) warnings.push(`web フォントを自前で置けない（ファイルが repo に無い）: ${fonts.deviations.join(', ')}。逸脱として記録した。オーナー・design への質問に載せる`);
   }
 
-  // 15. 必須の検査が実際に走ったか（pre-build・static-audit・render-measure の受け取り証）。ux/design/ のある repo だけ必須
+  // 15. 規制のある分野の決定（playbooks/persuade.md の 1）。型が regulated=required なら outline に要る。閉じた一覧は assets/regulated-fields.json
+  const regulated = regulatedDecision(outline.regulated, type.regulatedRequired);
+  if (type.regulatedRequired || outline.regulated !== null) {
+    record('regulated', regulated.problems.length === 0, regulated.problems.length ? `${regulated.problems.join('／')}。決めるまで、外部の基準の監査（external-audit）は必須として扱う（迷ったら規制あり）`
+      : regulated.state === 'none' ? `規制のある分野: none（${regulated.why}）` : `規制のある分野: ${regulated.fields.join(', ')}（${regulated.why}）。外部の基準の監査（external-audit）が必須`);
+  }
+
+  // 16. 必須の検査が実際に走ったか（pre-build・static-audit・render-measure の受け取り証。ux/design/ のある repo だけ必須）と、
+  //     規制ありのときの external-audit（repo に関係なく必須）
   let gate;
-  if (!repoDir) gate = { required: [], passed: [], passed_with_warnings: [], failed: [], unmeasured: [], status: 'unchecked', detail: {} };
-  else if (!existsSync(layerPath(repoDir, 'design_dir'))) gate = { required: [], passed: [], passed_with_warnings: [], failed: [], unmeasured: [], status: 'not_required', detail: {} };
+  const designRuns = repoDir && existsSync(layerPath(repoDir, 'design_dir')) ? Object.keys(REQUIRED_RUNS) : [];
+  const requiredRuns = [...designRuns, ...(regulated.audit_required ? ['external-audit'] : [])];
+  if (requiredRuns.length === 0) gate = { required: [], passed: [], passed_with_warnings: [], failed: [], unmeasured: [], status: repoDir ? 'not_required' : 'unchecked', detail: {} };
   else {
-    gate = gateOf(Object.keys(REQUIRED_RUNS), readReceipts(opt.receipts ? resolve(opt.receipts) : null), sha256File(resolve(pagePath)));
+    gate = gateOf(requiredRuns, readReceipts(opt.receipts ? resolve(opt.receipts) : null), sha256File(resolve(pagePath)));
     record('required-runs', gate.status === 'passed', gate.status === 'passed' ? `必須の検査 ${gate.required.length} 件が走った: ${gate.passed.join(', ')}${gate.passed_with_warnings.length ? `（警告つき: ${gate.passed_with_warnings.join(', ')}）` : ''}`
       : `${gate.status === 'failed' ? '赤' : '未測定'}の必須の検査: ${[...gate.failed, ...gate.unmeasured].map((n) => `${n}（${gate.detail[n]}）`).join('／')}。`
-        + `${gate.unmeasured.length ? '走っていない検査は「確かめていない」で、合格にしない。理由を ledger に残し、引き渡しの先頭にそう書き、審査員を立てない（playbooks/persuade.md の 8）。' : ''}`);
+        + `${gate.unmeasured.length ? '走っていない検査は「確かめていない」で、合格にしない。理由を ledger に残し、引き渡しの先頭にそう書き、審査員を立てない（playbooks/persuade.md の 8）。' : ''}`
+        + `${gate.unmeasured.includes('external-audit') ? '外部の基準の監査は、own-website-audit の報告（Target の行に page_sha256）を required_runs.mjs record … external-audit --page <html> -- node required_runs.mjs audit-report <報告> --page <html> で残す（references/outline-check.md）。' : ''}`);
   }
 
   // 行動の送り先：約束した先に、行動が実際にはつながっていない（同じページの印・空の href）
@@ -401,6 +412,7 @@ async function runCheck(pos, opt) {
     facts: facts ? { required: facts.required, grounded: facts.grounded.length, not_applicable: facts.na.length, open: facts.open.length, open_ids: facts.open } : null,
     build_status: draft.draft ? 'draft' : 'final', draft_reasons: draft.reasons,
     machine_gate: gate, fonts,
+    regulated: { required: regulated.required, state: regulated.state, fields: regulated.fields, why: regulated.why, audit_required: regulated.audit_required },
     verdict: verdict.verdict, judging: verdict.judging,
     brand_core: brandCore,
     dead_actions: dead,
@@ -415,7 +427,7 @@ async function runCheck(pos, opt) {
     checks, warnings, ok,
   };
 
-  say(`outline_check: ${outline.id}（型 ${outline.type}、ブランド ${outline.brand ?? '未記入'}）`);
+  say(`outline_check: ${outline.id}（型 ${outline.type}、ブランド ${outline.brand ?? '未記入'}、規制のある分野 ${regulated.state === 'regulated' ? regulated.fields.join(',') : regulated.state}${regulated.audit_required ? '・外部の監査が必須' : ''}）`);
   for (const [k, c] of Object.entries(checks)) say(`${c.ok ? 'OK' : 'NG'} ${k}: ${c.detail}`);
   for (const w of warnings) say(`警告: ${w}`);
   const nBlock = blockers.sample + blockers.proposal + blockers.core + blockers.dead_action + blockers.ungrounded_promise + blockers.open_facts;

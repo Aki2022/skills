@@ -65,6 +65,16 @@
         "additionalProperties": {"$ref": "#/$defs/text"}
       }
     },
+    "regulated": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["field", "why"],
+      "description": "規制のある分野の決定（own-deliverable-route の playbooks/persuade.md の 1）。field は assets/regulated-fields.json の id か none（複数なら配列）、why は理由 1 行。一覧と照らすのは outline_check（型の regulated=required）。ここでは形だけ見る",
+      "properties": {
+        "field": {"oneOf": [{"$ref": "#/$defs/text"}, {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/text"}}]},
+        "why": {"$ref": "#/$defs/text"}
+      }
+    },
     "variant": {
       "type": ["object", "null"],
       "additionalProperties": false,

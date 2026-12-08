@@ -12,6 +12,7 @@ title: 型：LP（1 ページで 1 つの行動を取ってもらう Web ペー�
 <!-- outline_check: ask_first=third-party-data -->
 <!-- outline_check: proof_scope=who,n,when,how -->
 <!-- outline_check: proof_scope_decision=who,when,where -->
+<!-- outline_check: regulated=required -->
 
 outline はこの型を名前（`lp`）で引き、この成果物で違う所だけを書く。型が決めるのは**節の役と順**まで。列の数・絵の置き方・文言は決めない。
 

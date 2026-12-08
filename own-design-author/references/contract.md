@@ -6,7 +6,7 @@
 
 ## Runtime
 
-Python 3.10以上と、既存環境に導入済みの PyYAML / jsonschema（referencingを含む）を使う。無ければ停止する。自動インストールしない。interpreter は `scripts/dependency-python` が探す（`design-author`・`design-check`・`design-ship` と、`own-web-build` の `audit_screen.py`・`plan_check.py` が同じ規則を使う）。順は、1) `DESIGN_AUTHOR_PYTHON`（指定があればそのまま使う。誤っていれば使った所で失敗し、黙って別の interpreter に替えない）、2) データ dir（`$XDG_DATA_HOME`、無ければ `$HOME/.local/share`）の `own-design-author/venv/bin/python`、3) 同じ所の `own-design-author/design-author-python`（`uv run --offline` の wrapper）、4) PATH の `python3`（依存が入っているときだけ）。依存を import できない候補は飛ばす。どれも無ければ exit 2 で、供給の仕方を 1 つだけ（`DESIGN_AUTHOR_PYTHON` に、依存のある interpreter を指定する）示して止まる。止まった検査は「走らなかった」であって合格ではない（`own-deliverable-route` では未測定）。検査時はネットワークに接続せず、同梱の DTCG 2025.10 公式 draft-07 Schema を読む。
+Python 3.10以上と、既存環境に導入済みの PyYAML / jsonschema（referencingを含む）を使う。無ければ停止する。自動インストールしない。interpreter は `scripts/dependency-python` が探す（`design-author`・`design-check`・`design-ship` と、`own-web-build` の `audit_screen.py`・`plan_check.py`、`own-positioning-author` の `positioning-author` が同じ規則を使う）。順は、1) `DESIGN_AUTHOR_PYTHON`（指定があればそのまま使う。誤っていれば使った所で失敗し、黙って別の interpreter に替えない）、2) データ dir（`$XDG_DATA_HOME`、無ければ `$HOME/.local/share`）の `own-design-author/venv/bin/python`、3) 同じ所の `own-design-author/design-author-python`（`uv run --offline` の wrapper）、4) PATH の `python3`（依存が入っているときだけ）。依存を import できない候補は飛ばす。どれも無ければ exit 2 で、供給の仕方を 1 つだけ（`DESIGN_AUTHOR_PYTHON` に、依存のある interpreter を指定する）示して止まる。止まった検査は「走らなかった」であって合格ではない（`own-deliverable-route` では未測定）。検査時はネットワークに接続せず、同梱の DTCG 2025.10 公式 draft-07 Schema を読む。
 
 ## ファイル
 

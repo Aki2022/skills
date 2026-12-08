@@ -29,7 +29,7 @@ positioning-author review --root . --request ux/design/approval-request-ia-posit
 positioning-author migrate-approvals --root . [--write]  # 原子と矢印ごとの旧い承認の行を、経路の行へ一度だけ移す
 ```
 
-`scripts/positioning-author` を PATH に置き、PyYAML と jsonschema のある Python を `DESIGN_AUTHOR_PYTHON` で選ぶ（自動インストールしない。無ければ終了コード 2）。repo の設定にローカルパスを書かない。
+`scripts/positioning-author` を PATH に置く。PyYAML と jsonschema のある Python は own-design-author の `dependency-python`（design-author と同じ探し方）が探す（`DESIGN_AUTHOR_PYTHON`、無ければデータ dir の既定の場所、無ければ依存のある PATH の `python3`。own-design-author の references/contract.md「Runtime」）。自動インストールしない。無ければ終了コード 2 で、探した場所と `DESIGN_AUTHOR_PYTHON` での指定の仕方を示す。repo の設定にローカルパスを書かない。
 新しい repo では `templates/positioning/positioning.yaml` を `ux/positioning/` に写す（outline のチャネルと散文は own-infoarch-author の `templates/`）。
 
 ## 承認依頼を出す手順

@@ -30,6 +30,8 @@ import thin_layer
 
 VERSION = '1.0.0'
 ADVISORY_WARNINGS = ('brand core not defined',)  # shown in `warnings`, never the reason for exit code 1
+PAGE_KEY_PREFIX = 'ds:web:page:'  # the owner's approval of one page (screen) left out of the checks, bound to its reason
+IA_ITEM_PREFIX = 'ia:item:'  # the owner's approval of one product item of the blueprint (own-positioning-author positioning.ITEM_PREFIX)
 SKILL = Path(__file__).resolve().parents[1]
 CATALOG = SKILL / 'catalog'
 
@@ -421,21 +423,25 @@ def _render_paths(config, errors):
 
 
 def _page_inventory(root, design, config, approvals, counts, errors, warnings, ship):
-    """Every page is checked or excluded; an exclusion is the owner's decision, bound to its reason by hash."""
+    """Every page is checked or excluded; an exclusion is the owner's decision, bound to its reason by hash.
+    -> ({approval key: hash} of the exclusions, whether the exclusions were read: False when `pages.excluded` is malformed,
+    so that an unreadable list never makes the approvals of real exclusions look stale)."""
     if not layer_paths.path(root, 'validation').exists():
-        return {}
+        return {}, True
     from page_inventory import check_pages
     validation = read_data(inside_layer(root, 'validation'))
     pages = validation.get('pages') if isinstance(validation, dict) else None
     if pages is None:
         if ship:
             errors.append('ship gate: page inventory required; declare validation.json pages so every page is checked or excluded')
-        return {}
+        return {}, isinstance(validation, dict)
     inventory = check_pages(root, validation, paths=_render_paths(config, errors))
     errors.extend(inventory['errors'])
+    read = (isinstance(pages, dict) and isinstance(pages.get('excluded'), dict)
+            and all(isinstance(reason, str) for reason in pages['excluded'].values()))
     excluded = pages.get('excluded') if isinstance(pages, dict) and isinstance(pages.get('excluded'), dict) else {}
     covered = pages.get('covered') if isinstance(pages, dict) and isinstance(pages.get('covered'), dict) else {}
-    keys = {f'ds:web:page:{page}': value_hash({'page': page, 'reason': reason})
+    keys = {f'{PAGE_KEY_PREFIX}{page}': value_hash({'page': page, 'reason': reason})
             for page, reason in excluded.items() if isinstance(reason, str)}
     counts['pages'] = {'found': inventory['pages'], 'covered': len(covered), 'excluded': len(excluded)}
     unapproved = sorted(key for key, digest in keys.items() if approvals.get(key) != digest)
@@ -443,7 +449,7 @@ def _page_inventory(root, design, config, approvals, counts, errors, warnings, s
         errors.append(f'ship gate: unapproved page exclusions {len(unapproved)}')
     elif unapproved:
         warnings.append(f'page exclusions awaiting owner approval: {len(unapproved)}')
-    return keys
+    return keys, read
 
 
 def _layout_overrides(root, approvals, counts, errors, warnings, ship):
@@ -659,9 +665,27 @@ def check_design(root, *, catalog_dir=CATALOG, ship=False):
                               'Retire them with the owner\'s words: design-author retire-approvals --repo . (a dry run first)')
             result['stale_approvals'].extend(stale_item_rows)
             valid_targets.update(stale_item_rows)
-        if ia:valid_targets.update(ia['approval_hashes'])
-        page_keys = _page_inventory(root, design, config, approvals, counts, errors, warnings, ship)
+        if ia:
+            valid_targets.update(ia['approval_hashes'])
+            # a product item the blueprint's screens no longer have: its approval reads nothing, but it is not left unsaid.
+            # Offered for retirement only when the IA layer was read (no error but approval gaps): a blueprint that cannot
+            # be read yields no item hashes, and that must not make every live item approval look stale.
+            stale_ia_items = {k for k in approvals if k.startswith(IA_ITEM_PREFIX)} - set(ia['approval_hashes'])
+            valid_targets.update(stale_ia_items)
+            if stale_ia_items:
+                warnings.append(f'approvals for product items no longer in the blueprint: {len(stale_ia_items)}')
+                from owner_approval import ALLOWED as approval_gaps
+                if thin and all(e.startswith(approval_gaps) for e in ia['errors']):
+                    result['stale_approvals'].extend(sorted(stale_ia_items))
+        page_keys, pages_read = _page_inventory(root, design, config, approvals, counts, errors, warnings, ship)
         valid_targets.update(page_keys)
+        # the exclusion of a screen that is gone (or the whole screen list): its approval reads nothing, but it is not left unsaid
+        stale_pages = {k for k in approvals if k.startswith(PAGE_KEY_PREFIX)} - set(page_keys)
+        valid_targets.update(stale_pages)
+        if stale_pages:
+            warnings.append(f'approvals for page exclusions no longer in the file: {len(stale_pages)}')
+            if thin and pages_read:
+                result['stale_approvals'].extend(sorted(stale_pages))
         override_keys, override_names = _layout_overrides(root, approvals, counts, errors, warnings, ship)
         valid_targets.update(override_names)
         vocabulary = layout_patterns.resolve(config.get('layout_patterns'), approvals, media, ship=ship)

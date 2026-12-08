@@ -18,6 +18,9 @@ import layer_paths
 # positioning approval, not damage (ADR-20261118-ai-records-owner-approvals, biz_ops).
 ALLOWED=('must n-a approval hash missing/mismatch:','approval hash mismatch:','IA_POSITIONING_UNAPPROVED:',
          'IA_OUTLINE_VALUE_UNAPPROVED:','IA_OUTLINE_COMPARE_UNAPPROVED:','IA_NO_OUTLINES:','zero IA check targets',
+         # A product item a shipped screen pulls, without the owner's current approval: the gap `approve --prepare`
+         # exists to close (its message says so). A broken reference or an empty item on a screen still refuses.
+         'IA_BLUEPRINT_ITEM_UNAPPROVED:',
          # A disqualified path that a shipped outline points at fails; the owner may still be asked to approve it (the
          # request page lists what keeps it from passing). Damage to the data itself (EDGE_SHAPE, EDGE_DUPLICATE,
          # CROSS_SEGMENT, COPY_SOURCE, references, schema, COMPARE_OUTSIDE_SET) still refuses.

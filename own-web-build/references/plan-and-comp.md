@@ -90,7 +90,7 @@ emphasis:                     # 任意：まとまりごとの見た目の要望
 ```
 
 - `tokens`：ブランドのテーマが複数ある repo では、この成果物のテーマ以外を外す（外さないとすべてのテーマの色が混ざる）。`include` で残してから `exclude` で外す。
-- `style_references`：人が承認した実物から採る。own-image-gen に `--anchor` で渡し（edit-mode）、`--take-latest` を付ける。見本があるときの `--workdir` は repo の root（image_gen は見本を今の作業ディレクトリから確かめ、codex は workdir から読むため）。
+- `style_references`：人が承認した実物から採る。own-image-gen に `--anchor` で渡し（edit-mode）、`--take-latest` を付ける。`--workdir` は見張る場所で、repo の root にする（codex は repo の外の一時 dir で動き、見本はそこへ写して渡される。repo に `--out` 以外の画像が増えたら image_gen が止まる。own-image-gen の caller-contract.md の 8）。
 - 台本の文言・組み方の型は書かない。
 
 ## カンプの依頼（`scripts/comp_request.py`）

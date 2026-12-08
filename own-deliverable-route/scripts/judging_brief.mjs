@@ -101,7 +101,17 @@ function copyDir(src, dest) {
 function sliceNote(ident) {
   const s = ident.slice;
   if (!s || !Number.isInteger(s.overlap_px)) throw new InputError('identity.json に slice（画像の切り方）が無い。この版の render で描き直す（審査員に切れ目を伝えられない）');
-  return `- 画像は縦に切ってある。番号の隣どうしの画像は ${s.overlap_px}px 重なっている。1 枚の下の端は切れ目で、同じ中身が次の画像の上 ${s.overlap_px}px に続く。下の端で表・文・絵が切れているのは崩れではない。崩れかどうかは、次の画像の上の重なりで確かめる。画像の下の帯（ページの外）に、画像の名前・確認の文字・続く先が書いてある。`;
+  if (!ident.heading_marks?.images || !Number.isInteger(ident.heading_marks.gutter_px)) throw new InputError('identity.json に heading_marks（見出しの番号の印）が無い。この版の render で描き直す（審査員に見出しを数えさせない）');
+  return `- 画像は縦に切ってある。番号の隣どうしの画像は ${s.overlap_px}px 重なっている。1 枚の下の端は切れ目で、同じ中身が次の画像の上 ${s.overlap_px}px に続く。下の端で表・文・絵が切れているのは崩れではない。崩れかどうかは、次の画像の上の重なりで確かめる。画像の下の帯（ページの外）に、画像の名前・確認の文字・続く先が書いてある。\n- 画像の左の帯（幅 ${ident.heading_marks.gutter_px}px。ページの外）の \`#1\`・\`#2\`… は、見出し（h1〜h3）の頭の高さに付けた番号の印。ページの一部ではない。`;
+}
+
+// 写す見出しの頼み方。番号の印（render が画像の左の帯に描いた #N）と、その印がある画像の名前を言う。見出しの文字は書かない（答えは画像の中だけにある）。
+function detailInstruction(ident, n, via) {
+  const imgs = ident.heading_marks.images;
+  const has = (name) => (imgs[name] ?? []).some((m) => m.n === n);
+  const names = Object.keys(imgs).sort();
+  const where = names.find((x) => x.startsWith('pc-') && has(x)) ?? names.find(has);
+  return `画像の左の帯に \`#${n}\` の印がある見出しの文字を、${via}から読んで写す${where ? `（\`${where}\` にある）` : ''}。見出しを数えない（印の無い見出しやラベルは写す対象ではない）`;
 }
 
 export function briefRun({ pack, out, handout = null, target = null, types = null, note = '', prev = null, judges = null }) {
@@ -137,7 +147,7 @@ export function briefRun({ pack, out, handout = null, target = null, types = nul
       const via = j.gets.includes('page') ? '画像かページ' : '画像';
       const vars = {
         persona: j.persona, folder, answer_path: answer, role,
-        detail_instruction: `ページの上から ${k.detail_index} 番目の見出し（h1〜h3）の文字を、${via}から読んで写す`,
+        detail_instruction: detailInstruction(ident, k.detail_index, via),
         build_note: isStr(note) ? note.trim() : '', prior_findings: priorBlock(role, prior, k.detail), slice_note,
       };
       vars.common = fill(commonTemplate, vars, 'judge-prompts/_common.md');

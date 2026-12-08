@@ -416,7 +416,7 @@ def test_prompts_are_filled_and_never_carry_the_nonce_or_the_heading_text(tmp_pa
         assert k['nonce'] not in text
         for h in HEADS:
             assert h not in text, (job['id'], h)
-        assert f'{k["detail_index"]} 番目' in text and '作業フォルダなので' in text
+        assert f'#{k["detail_index"]}' in text and '作業フォルダなので' in text          # round 8: the numbered mark, not a count
     for p in out.glob('*/prompt.md'):
         t = p.read_text(encoding='utf-8')
         assert not any(k['nonce'] in t for k in c.key.values())

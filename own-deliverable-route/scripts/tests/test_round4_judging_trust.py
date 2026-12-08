@@ -50,7 +50,10 @@ class Run:
         self.key = {r: {'nonce': f'{r.upper()}7K2M9Q'[:8].ljust(8, 'X'), 'detail_index': i + 1, 'detail': self.headings[i % 3]} for i, r in enumerate(ROLES)}
         ident = {'void': False, 'page': 'index.html', 'title': '仮', 'h1': '仮の見出し', 'content_sha256': hashlib.sha256(b'page').hexdigest(),
                  'sections': SECTIONS, 'images': ['pc-01.png', 'pc-02.png', 'sp-01.png'], 'mode': mode,
-                 'slice': {'height_px': 1500, 'overlap_px': 150, 'code_band_px': 40}}
+                 'slice': {'height_px': 1500, 'overlap_px': 150, 'code_band_px': 40},
+                 'heading_marks': {'gutter_px': 48, 'images': {'pc-01.png': [{'n': 1, 'y': 10}, {'n': 2, 'y': 600}], 'pc-02.png': [{'n': 3, 'y': 300}, {'n': 4, 'y': 900}],
+                                                               'sp-01.png': [{'n': 1, 'y': 10}, {'n': 2, 'y': 900}, {'n': 3, 'y': 1300}, {'n': 4, 'y': 1400}]}}}   # round 8: numbered marks beside the headings
+        self.marks = ident['heading_marks']
         if state_label:
             ident['state_label'] = state_label
         (self.pack / 'identity.json').write_text(json.dumps(ident), encoding='utf-8')

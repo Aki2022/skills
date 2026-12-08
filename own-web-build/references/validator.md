@@ -19,6 +19,7 @@ L0失格で生成を止め、L1/L2失格で非決定論レビューを止める�
   `python3 scripts/audit_html.py <file> --manifest ux/design/.resolved/web.json`（リンクされたローカルCSSも追跡）。
   - lang / viewport / landmark（main/header/footer）/ SVG・imgの代替テキスト / focus-visible の有無
   - コントラストは判定しない（描画後の実測だけが持つ。下の「描画後の実測」）
+  - 本文の文字を自前の web フォントが持つか（`font-glyph-coverage`、`scripts/glyph_coverage.py`）。下の「字形の事前検査」
 - `[実測]`（コストあり・人間承認後）: `playwright-cli` Skill で実ブラウザを起動し、**computedスタイル**で点検。
   静的では取れない「CSS変数・継承・メディアクエリ適用後の実際の色」「フォーカスリングの実表示」
   「テーマ切替後の各テーマ」を実測する。手順は `references/site-validation.md`。
@@ -55,6 +56,7 @@ L0失格で生成を止め、L1/L2失格で非決定論レビューを止める�
 | lang / viewport がある     | [静的]                     |
 | セマンティック/ landmark   | [静的]                     |
 | 画像・SVGに代替テキスト    | [静的]                     |
+| 本文の文字を自前のフォントが持つ | [静的]→[実測]で確定   |
 | focus-visible がある       | [静的]→[実測]で確定        |
 | コントラスト（実効値）     | [静的]→[実測]で確定        |
 | ARIAが必要な箇所にある     | [実測]（axe等）→[自己点検] |
@@ -73,6 +75,10 @@ L0失格で生成を止め、L1/L2失格で非決定論レビューを止める�
 判定しない（以前は CSS の文字列から静的にも測り、同じ式が 2 か所にあった）。`audit_html.py` の出力は
 「コントラストは未カバー」と必ず書き、L1 の合格を文字の読みやすさの保証に読み替えない。`:root[data-theme=...]` による
 切替の各テーマは、そのテーマに切り替えて測る（`site-validation.md`）。
+
+**字形の事前検査（`font-glyph-coverage`）**：L1 は、ページの本文の文字（`<head>`・`script`・`style` の中を除く。`placeholder` とボタンの `value` を含む）を、ページの `@font-face`（インラインの `<style>` とローカルのリンクされた CSS。`url()` は CSS ファイルの場所から解く）が持つかを照らす。フォントの持つ文字は `unicode-range`（無ければ全部）と cmap の重なり。cmap は TTF/OTF と WOFF を標準ライブラリで読む。WOFF2 は Brotli が要り、標準ライブラリに無く skill も入れないので、`unicode-range` の宣言を持つ範囲として信じ、その旨を `[未カバー]` に出す。どのフォントも持たない文字は **FAIL（L1 の exit 1）** で、文字（`'α' U+03B1`）と照らしたフォントの名前を出す。自前のフォントに無い文字は、固定環境の描画後の実測で必ず `font-fallback` の失格（exit 1）になるので、同じ重さで先に止める（preflight の exit 1 は「警告つきで続行」だが、preflight は生成の前に L0 を流すだけでページを読まないので、この検査は L1 に置く）。読めないフォント（リモート・`/` で始まるサーバーの道・無いファイル・`unicode-range` の無い WOFF2）だけが持ちうる文字は、合格にも失格にもせず `[未カバー]` に文字を挙げる。`url` を持つ `@font-face` が無いページは照らさず、`[未カバー]` に書く。見ないこと：どの要素がどの family を使うか（cascade）。自前のフォントのどれかが持てば通すので、要素の使わない family だけが持つ文字はここを通り、描画後の実測が捕まえる。CSS の `content` の文字も読まない。
+
+**固定環境の 2 回の描画**：`--environment` を渡すと、各（配色, 幅）の組を 2 回描く。2 回目は再現の確認（`repeat_equal`。違えば `non-deterministic-render`）にだけ使い、失格・警告の判定、`measured`、ログの「計測」は 1 回目だけを数える（`scripts/render_runs.mjs`）。結果の `runs` 配列には両方が残る（ship が 2 回の一致を照らす）。
 
 **build folder のページ（サーバーを立てない）**：`node scripts/measure_render.mjs index.html --folder <build folder> --profile lp --manifest … --environment … --viewports … --schemes …`。測定が build folder を合成の origin（`https://build.invalid`）で自分で配り、フォントは URL でなく中身の SHA-256 で固定環境のファイルと照らす（固定したファイルを自前で置けば緑、別の中身は赤）。`file://` は固定環境で測れない。`--environment` が要る。受け取り証つきの書き方は `own-deliverable-route` の `references/outline-check.md`。
 

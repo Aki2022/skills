@@ -40,7 +40,7 @@ repo の git toplevel の `ux/design/` を正典として HTML / dashboard を�
 6. `media/<media>/media.yaml` / `rules.md` と必要なassetを読み、
    `references/context-composer.md` に従って生成する。媒体最低値はマニフェストを読む。
 6b. 変種（ブランド）を持つ design なら、HTML の `<html>` に `data-design-variant="b"` で使う変種を宣言する。宣言が無いと L2 は止まる（`references/validator.md`）。
-7. 生成後の L1（`scripts/audit_html.py <html> --manifest ux/design/.resolved/web.json`）は毎回実行する。L1 はコントラストを判定しない。描画後の実測は `scripts/measure_render.mjs <url> --profile <id> --manifest ...`（build folder は `--folder`。`references/validator.md`）。
+7. 生成後の L1（`scripts/audit_html.py <html> --manifest ux/design/.resolved/web.json`）は毎回実行する。L1 はコントラストを判定しない。本文の文字を自前の web フォントが持たなければ、文字とフォントを挙げて失格にする（`font-glyph-coverage`。描画後の font-fallback を先に止める。`references/validator.md`）。描画後の実測は `scripts/measure_render.mjs <url> --profile <id> --manifest ...`（build folder は `--folder`。`references/validator.md`）。
    描画の L2 は `references/validator.md` / `site-validation.md` に従い人間へ実施可否を確認する。
    ブラウザ利用時は `own-browser-route` と `playwright-cli` を使う。
 7b. 台本を使った場合、出力後に`infoarch-author evaluate --script <id>`を必ず実行する（check → dom → judge を順に走らせ、終了コードを 1 つにまとめる）。終了コード2なら、文言の書き換え（IA_DOM_COPY_DRIFT）・印の欠落・まとまりと文案の順序・文案のまとまり違い・印の外の文言・固定値の表示を直す。終了コード1の警告（未カバーの判定・要確認）は報告に残す。直せない時や未実施は未解決として報告する。

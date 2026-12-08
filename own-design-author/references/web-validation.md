@@ -9,8 +9,10 @@ L0を実行してから、工場は次を使う。L0/L1は確認不要、L2は�
 ```sh
 design-author check --repo .
 python3 <own-web-build>/scripts/audit_html.py index.html --manifest ux/design/.resolved/web.json --tailwind tailwind.config.cjs
-node <own-web-build>/scripts/measure_render.mjs <url> --profile lp --manifest ux/design/.resolved/web.json --viewports 375,1280 --schemes dark,light --json <report.json>
+node <own-web-build>/scripts/measure_render.mjs <url> --profile lp --manifest ux/design/.resolved/web.json --environment ux/design/render-environment.json --viewports <render-environment.jsonのviewportsの幅を順に> --schemes <render-environment.jsonのschemesを順に> --json <report.json>
 ```
+
+L2の`measure_render.mjs`は`--environment`・`--viewports`・`--schemes`を省かない。`--environment`を渡すと、`--viewports`は固定環境の`viewports`の`width`と、`--schemes`は`schemes`と、同じ順で同じでなければexit 2（`fixed_render.mjs`の`loadEnvironment`）。2つを省くとprofileの既定（`lp`は`375,1280`と`dark,light`）が使われ、固定環境の順が違えば同じくexit 2。例えば固定環境が`"viewports":[{"width":375,…},{"width":1280,…}]`・`"schemes":["light","dark"]`なら`--viewports 375,1280 --schemes light,dark`。build folderのページはURLの代わりにフォルダ内の相対パスと`--folder <build folder>`を渡す（`own-web-build/references/validator.md`）。`--environment`の無い単独計測は固定L2の代わりにならない（下の「描画後の実測のプロファイル」）。
 
 consumerはマニフェストの入力ハッシュを現行のux/design/と照合し（IAモジュールを宣言したrepoでは、IAの入力である docs/dictionary/*.json も照合する）、中央の判定policyと宣言したIA resolverのdigestも照合する。変更・追加・削除後の古い生成物を使わない。
 DTCGの再解決はしない。L1はブラウザを使わず、L2は既存のPlaywright環境を使う。
@@ -243,7 +245,7 @@ bodyと子孫のうち描画される色・背景・境界・outline・装飾線
 透明色と角ゼロも必要なら明示的なtokenにする。検査対象0件は失格。
 ## 描画後の実測のプロファイル
 
-実測の道具は `own-web-build/scripts/measure_render.mjs` の 1 つ。閾値と、成果物の型ごとのプロファイル（当てる検査・当てない検査と理由・測る幅と配色）は `references/measurement-profiles.json`、値の理由は `references/measurement-thresholds.md`。`--profile` を省く・知らないidを渡すと実行しない（exit 2）。結果の `measured`（`runs`・`targets`）は実際に測った件数で、0 件は失格（合格にしない）。当てない検査は結果の `skipped` に理由つきで残る。`validation.json` の `profile` が省かれた行は、レジストリの `endpoint_default` として読む。L2の起動は、測定が結果を書く前に止まったとき、その stderr の最後の1行（絶対パスは伏せる）を `missing` の理由に付ける。コントラストの計算は `scripts/contrast_kit.mjs` の1か所（L1の `audit_html.py` はコントラストを判定しない）。
+実測の道具は `own-web-build/scripts/measure_render.mjs` の 1 つ。閾値と、成果物の型ごとのプロファイル（当てる検査・当てない検査と理由・測る幅と配色）は `references/measurement-profiles.json`、値の理由は `references/measurement-thresholds.md`。`--profile` を省く・知らないidを渡すと実行しない（exit 2）。結果の `measured`（`runs`・`targets`）は実際に測った件数で、0 件は失格（合格にしない）。`runs` は判定した（配色, 幅）の組の数。固定環境は各組を2回描くが、2回目は再現の確認（`repeat_equal`）にだけ使い、判定・`measured`・ログの「計測」には数えない（結果の `runs` 配列には `repeat` 0 と 1 の両方が残る。ship が照らすため）。当てない検査は結果の `skipped` に理由つきで残る。`validation.json` の `profile` が省かれた行は、レジストリの `endpoint_default` として読む。L2の起動は、測定が結果を書く前に止まったとき、その stderr の最後の1行（絶対パスは伏せる）を `missing` の理由に付ける。コントラストの計算は `scripts/contrast_kit.mjs` の1か所（L1の `audit_html.py` はコントラストを判定しない）。
 
 コントラストとターゲットサイズは媒体minimumsを読む。axeのcolor-contrastと従来の実効コントラスト検査を併用し、
 axeで測れない対象は未検証として残す。失敗したaxe実行を合格にしない。
@@ -327,7 +329,7 @@ service workerはブロックし、各組合せを新しいcontextで実行す�
 環境指紋・実字体・glyph件数・時計・画素hashを結果JSONへ残し、終了時に環境設定とフォント・runtimeを再照合する。
 
 ```sh
-node <own-web-build>/scripts/measure_render.mjs <url> --profile lp --manifest ux/design/.resolved/web.json --environment ux/design/render-environment.json --viewports 375,1280 --schemes light,dark --json ux/design/.resolved/l2.json
+node <own-web-build>/scripts/measure_render.mjs <url> --profile lp --manifest ux/design/.resolved/web.json --environment ux/design/render-environment.json --viewports <render-environment.jsonのviewportsの幅を順に> --schemes <render-environment.jsonのschemesを順に> --json ux/design/.resolved/l2.json
 ```
 
 viewports/schemesの順序と集合もpinに一致必須。ブラウザ版・フォントhash・環境欠落はexit 2、

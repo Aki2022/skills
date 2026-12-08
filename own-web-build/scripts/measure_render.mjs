@@ -33,6 +33,7 @@ import { contrastKit, kitSource } from "../../own-design-author/scripts/contrast
 import { loadRegistry, profileOf } from "../../own-design-author/scripts/measurement_profiles.mjs";
 import {loadPlaywright as locateRuntime, pinnedVersion, locateCompanion} from "../../own-design-author/scripts/playwright_runtime.mjs";
 import {FOLDER_ORIGIN, openFolder, folderFile} from "../../own-design-author/scripts/folder_origin.mjs";
+import {judgedRuns, measuredCounts, measuredLine} from "./render_runs.mjs";
 
 // Playwright comes from the project, else the per-machine runtime of the version pinned in --environment.
 function loadPlaywright() {
@@ -769,7 +770,8 @@ const report = {
   state,
   applied: [...profileDef.applies],
   skipped: profileDef.skips.map((row) => ({id: row.id, reason: row.reason})),
-  // What was actually measured (completed runs, and the design targets they judged). Filled once the runs end.
+  // What was actually measured (the judged (scheme, viewport) pairs, a fixed run's reproducibility render not counted, and the
+  // design targets they judged). Filled once the runs end.
   measured: {runs: 0, targets: 0},
   measuredAt: fixed?fixed.config.clock:new Date().toISOString(),
   environment,
@@ -966,7 +968,7 @@ for (const scheme of schemes) {
   }
 }
 }
-report.measured = {runs: report.runs.length, targets: report.runs.reduce((n, r) => n + (r.design?.targetCount || 0), 0)};
+report.measured = measuredCounts(report.runs);
 if(fixed){
   stage='recheck';
   const reloaded=loadEnvironment(fixed.path,fixed.root,viewports,schemes);
@@ -976,7 +978,7 @@ if(fixed){
 } catch (error) {
   const failure=describeRenderFailure(error,stage);
   report.execution_error=failure.code;
-  report.measured = {runs: report.runs.length, targets: report.runs.reduce((n, r) => n + (r.design?.targetCount || 0), 0)};
+  report.measured = measuredCounts(report.runs);
   report.environment={...(report.environment||{}),repeat_equal:false};
   report.failures.push({id:'render-execution-failed',stage,error:failure.code,detail:failure.message,
     at:report.runs.length+' completed runs',...(Number.isInteger(error?.stateStep)?{state_step:error.stateStep}:{})});
@@ -995,7 +997,8 @@ const fail = (id, detail) => { if (applies.has(id)) report.failures.push({ id, .
 // 「常に赤い検査」になり、本物の欠陥が埋もれる。
 report.warnings = [];
 const warn = (id, detail) => { if (applies.has(id)) report.warnings.push({ id, ...detail }); };
-for (const r of report.runs) {
+// Each (scheme, viewport) pair is judged once: a fixed environment's second render is only compared (compareRepeats).
+for (const r of judgedRuns(report.runs)) {
   const at = `${r.scheme}/${r.width}px`;
   if (!r.design.targetCount) fail('zero-targets', {at});
   if (r.design.variantError) fail('design-palette', {at, variant_error:r.design.variantError});
@@ -1136,9 +1139,7 @@ const byId = report.failures.reduce((acc, f) => {
   return acc;
 }, {});
 console.log(`\n■ ${url}`);
-console.log(
-  `  計測: ${report.runs.map((r) => `${r.scheme}/${r.width}`).join(", ")}`,
-);
+console.log(measuredLine(report));
 if (!report.failures.length) {
   console.log("  失格なし\n");
 } else {

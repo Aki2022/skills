@@ -332,12 +332,15 @@ const makeNonce = () => { let n = ''; while (n.length < POLICY.echo.nonce_length
 // 役ごとの確認コードと「N 番目の見出し」。見出しは役ごとに別（見出しが足りるとき）。画像しか見ない役は、数えられる範囲（先頭 detail_index_max 個）から選ぶ。
 // 確かめ役（vf）は確認コードだけ（見出しは無い）。
 // images（画像の名前の並び）を渡すと、画像ごとの確認の文字も作る（render が画像の下の帯に描く。審査員は全部を写して返す）。
-export function buildEchoKey(headings, images = []) {
+// marked（1 から数えた見出しの番号の並び）を渡すと、その見出しだけから選ぶ（render が印を付けた見出し。先頭の数個は、印のある見出しの先頭から）。
+export function buildEchoKey(headings, images = [], marked = null) {
   if (!headings.length) throw new InputError('見出し（h1〜h3）が 1 つも無いページは、描画から読む細部を作れない');
   const max = POLICY.echo.detail_index_max ?? {};
   const used = new Set();
+  const cands = marked ? marked.map((n) => n - 1).filter((i) => i >= 0 && i < headings.length) : headings.map((_, i) => i);
+  if (!cands.length) throw new InputError('印のある見出しが 1 つも無い。審査員に写させる見出しを決められない');
   const pick = (limit) => {
-    const pool = Array.from({ length: Math.min(limit, headings.length) }, (_, i) => i);
+    const pool = cands.slice(0, limit);
     const free = pool.filter((i) => !used.has(i));
     const from = free.length ? free : pool;
     const idx = from[randomInt(from.length)];
@@ -375,7 +378,7 @@ function echoProblem(doc, role, key, { detail = true, images = [] } = {}) {
   const e = doc.echo;
   if (!e || typeof e !== 'object' || !isStr(e.nonce)) return 'echo.nonce が無い（渡した画像 nonce/<役>.png の確認コードを写していない）';
   if (normNonce(e.nonce) !== normNonce(k.nonce)) return 'nonce が違う（この役に渡した画像の確認コードではない。別の役の物か、写し間違い）';
-  if (detail && dice(e.detail, k.detail) < POLICY.echo.detail_similarity_min) return `detail が違う（${k.detail_index} 番目の見出しを、渡した画像かページから読んでいない）`;
+  if (detail && dice(e.detail, k.detail) < POLICY.echo.detail_similarity_min) return `detail が違う（#${k.detail_index} の印の見出しを、渡した画像かページから読んでいない）`;
   return imagesProblem(e, key, images);
 }
 

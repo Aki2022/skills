@@ -16,7 +16,7 @@
   "explain_score": { "needs_missing_for_4": [3], "needs_evidence_at_or_below": 2, "needs_a_finding": [0] },
   "advisory": { "role_min_percent": 70, "role_avg_min_percent": 75, "item_min": 2 },
   "echo": { "nonce_alphabet": "ABCDEFGHJKMNPQRSTUVWXYZ23456789", "nonce_length": 8, "detail_similarity_min": 0.8, "detail_index_max": { "ad": 3, "mk": 6, "tg": 6, "r1": 6 }, "image_code_length": 4 },
-  "slice": { "height_px": 1600, "overlap_px": 200, "code_band_px": 40 },
+  "slice": { "height_px": 1600, "overlap_px": 200, "code_band_px": 40, "min_tail_px": 400, "mark_gutter_px": 48 },
   "source_cap_bytes": 24000,
   "verify_source_cap_bytes": 400000,
   "off_limits": [

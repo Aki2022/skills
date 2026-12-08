@@ -79,7 +79,10 @@ async function drawOnce(browser, url, width, height, sliceH, overlap, files, pre
     return {
       title: document.title ?? '',
       h1: (document.querySelector('h1')?.textContent ?? document.querySelector('h2')?.textContent ?? '').trim(),
-      headings: [...document.querySelectorAll('h1,h2,h3')].map((h) => (h.innerText ?? h.textContent ?? '').trim()).filter(Boolean),
+      heads: [...document.querySelectorAll('h1,h2,h3')].map((h) => {
+        const r = h.getClientRects().length ? h.getBoundingClientRect() : null;
+        return { text: (h.innerText ?? h.textContent ?? '').trim(), top: r ? Math.round(r.top + window.scrollY) : null };
+      }),
       sections: [...new Set([...document.querySelectorAll('[data-section]')].map((e) => e.getAttribute('data-section')))],
       text: document.body?.innerText ?? '',
       badImages: [...document.images].filter((i) => !(i.complete && i.naturalWidth > 0)).map((i) => (i.getAttribute('src') ?? '').slice(0, 60)),
@@ -88,21 +91,43 @@ async function drawOnce(browser, url, width, height, sliceH, overlap, files, pre
     };
   });
   await page.waitForTimeout(300);
+  probe.headings = probe.heads.filter((h) => h.text).map((h) => h.text);
   for (const b of probe.badImages) failed.push(`image ${b} を読めない`);
   for (const f of probe.badFonts) failed.push(`font ${f} を読めない`);
   let n = 0;
   if (failed.length === 0) {
     // 隣どうしを overlap px 重ねる（1 枚の下の端の中身が、次の画像の上に続く。切れ目を崩れと読み違えないため）
-    for (let y = 0; ; y += sliceH - overlap) {
+    // 最後に細い帯が残るなら、前の画像に足す（policy の min_tail_px）。
+    for (const { y, h } of slicePlan(probe.height, sliceH, overlap, POLICY.slice.min_tail_px)) {
       n++;
-      const h = Math.min(sliceH, probe.height - y);
       const png = await page.screenshot({ fullPage: true, clip: { x: 0, y, width, height: h } });
-      files.push([`images/${prefix}-${String(n).padStart(2, '0')}.png`, png, width]);
-      if (y + h >= probe.height) break;
+      files.push([`images/${prefix}-${String(n).padStart(2, '0')}.png`, png, width, { y, h }]);
     }
   }
   await page.close();
   return { probe, failed: [...new Set(failed)], slices: n };
+}
+
+// 縦の切り方。隣どうしを overlap px 重ねる。最後の画像が足す新しい中身が minTail px に満たないなら、その分を前の画像に足して終える
+// （重なりだけの細い帯を 1 枚にしない。足した画像は height + minTail px より低い）。
+export function slicePlan(pageH, sliceH, overlap, minTail) {
+  const out = [];
+  for (let y = 0; ; y += sliceH - overlap) {
+    const rest = pageH - y;
+    if (rest <= sliceH || rest - sliceH < minTail) { out.push({ y, h: Math.max(1, rest) }); return out; }
+    out.push({ y, h: sliceH });
+  }
+}
+
+// 見出し（h1〜h3）の印：画像ごとに、その画像に頭が入る見出しの番号（ページの上からの順。1 から）と、画像の中の高さ。
+// 番号は 1280px の見出しの並び（buildEchoKey と同じ）。375px では同じ要素の位置を使う。下の端 24px に頭がある見出しは、次の画像に任せる。
+// 横に並んだ見出し（頭の高さの差が 24px 未満）には印を付けない（番号が重なって読めない。どれの印かも決まらない）。
+const MARK_PX = 24;
+function headingMarks(pcHeads, heads, slices, last) {
+  const order = pcHeads.map((h, i) => (h.text ? i : -1)).filter((i) => i >= 0);
+  const all = order.map((dom, i) => ({ n: i + 1, top: heads[dom]?.text ? heads[dom].top : null })).filter((m) => m.top !== null);
+  const alone = all.filter((m) => !all.some((o) => o !== m && Math.abs(o.top - m.top) < MARK_PX));
+  return slices.map(({ y, h }, k) => alone.filter((m) => m.top >= y && m.top < y + h - (k === last ? 0 : MARK_PX)).map((m) => ({ n: m.n, y: m.top - y })));
 }
 
 // 役ごとの確認コードの画像。文字列でプロンプトに書かせず、画像のファイルとして渡す。
@@ -115,10 +140,12 @@ async function nonceImage(browser, code) {
 }
 
 // 画像の下に帯を足し、画像の名前・確認の文字・続く先を描く（帯はページの外。審査員は確認の文字を全部写して返す）。
-async function stampImage(browser, png, width, label, band) {
-  const page = await browser.newPage({ viewport: { width, height: 100 } });
+// 左にも帯を足し、見出しの頭の高さに番号の印（#1・#2…）を描く。審査員は見出しを数えず、番号の印で探す（ラベルや小さな帯を見出しと数え違えた）。
+async function stampImage(browser, png, width, label, band, marks, gutter) {
+  const page = await browser.newPage({ viewport: { width: width + gutter, height: 100 } });
   const esc = (x) => String(x).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
-  await page.setContent(`<body style="margin:0;background:#fff"><img style="display:block;width:${width}px" src="data:image/png;base64,${png.toString('base64')}"><div style="box-sizing:border-box;height:${band}px;padding:0 10px;background:#222;color:#fff;font:700 18px/${band}px ui-monospace,Menlo,monospace;white-space:nowrap;overflow:hidden">${esc(label)}</div></body>`);
+  const tags = marks.map((m) => `<div style="position:absolute;left:0;top:${m.y}px;width:${gutter}px;text-align:center;font:700 16px/22px ui-monospace,Menlo,monospace">#${m.n}</div>`).join('');
+  await page.setContent(`<body style="margin:0;background:#fff"><div style="display:flex"><div style="position:relative;flex:none;width:${gutter}px;background:#222;color:#fff">${tags}</div><img style="display:block;width:${width}px" src="data:image/png;base64,${png.toString('base64')}"></div><div style="box-sizing:border-box;height:${band}px;padding:0 10px;background:#222;color:#fff;font:700 18px/${band}px ui-monospace,Menlo,monospace;white-space:nowrap;overflow:hidden">${esc(label)}</div></body>`);
   const out = await page.screenshot({ fullPage: true });
   await page.close();
   return out;
@@ -153,17 +180,25 @@ async function runRender(pos, opt) {
   const url = pathToFileURL(resolve(pagePath)).href;
   const files = [];
   let pc, sp, echoKey, nonces = [];
+  const marksByImage = {};
   try {
     pc = await drawOnce(browser, url, 1280, 800, sliceH, SL.overlap_px, files, 'pc');
     sp = await drawOnce(browser, url, 375, 700, sliceH, SL.overlap_px, files, 'sp');
     const reasons0 = [...pc.failed, ...sp.failed];
     if (!reasons0.length) {
       const names = files.map(([n]) => n.replace(/^images\//, ''));
-      echoKey = buildEchoKey(pc.probe.headings, names);
+      for (const [d, prefix] of [[pc, 'pc'], [sp, 'sp']]) {
+        const idx = files.map((f, i) => (f[0].startsWith(`images/${prefix}-`) ? i : -1)).filter((i) => i >= 0);
+        const marks = headingMarks(pc.probe.heads, d.probe.heads, idx.map((i) => files[i][3]), idx.length - 1);
+        idx.forEach((i, k) => { marksByImage[names[i]] = marks[k]; });
+      }
+      const marked = [...new Set(Object.values(marksByImage).flat().map((m) => m.n))].sort((a, b) => a - b);
+      if (!marked.length) throw new InputError('印を付けられる見出し（h1〜h3。横に並ばないもの）が 1 つも無い。審査員に写させる見出しを決められない');
+      echoKey = buildEchoKey(pc.probe.headings, names, marked);
       for (let i = 0; i < files.length; i++) {
         const [name, png, width] = files[i];
         const base = names[i].replace(/\.png$/, ''), next = names[i + 1]?.slice(0, 2) === base.slice(0, 2) ? names[i + 1].replace(/\.png$/, '') : null;
-        files[i] = [name, await stampImage(browser, png, width, `${base}  ${echoKey.images[names[i]]}  ${next ? `↓ ${next} に続く` : 'ページの終わり'}`, SL.code_band_px)];
+        files[i] = [name, await stampImage(browser, png, width, `${base}  ${echoKey.images[names[i]]}  ${next ? `↓ ${next} に続く` : 'ページの終わり'}`, SL.code_band_px, marksByImage[names[i]], SL.mark_gutter_px)];
       }
       for (const role of [...ROLE_IDS, 'vf']) nonces.push([`nonce/${role}.png`, await nonceImage(browser, echoKey.roles[role].nonce)]);
     }
@@ -183,13 +218,14 @@ async function runRender(pos, opt) {
     void: false, page: basename(pagePath), title, h1, content_sha256: sha, line: `${title} | ${h1} | ${sha.slice(0, 12)}`,
     slices: { pc: pc.slices, sp: sp.slices }, slice: { height_px: sliceH, overlap_px: SL.overlap_px, code_band_px: SL.code_band_px },
     page_height: { pc: pc.probe.height, sp: sp.probe.height }, sections: pc.probe.sections, images: files.map(([n]) => n.replace(/^images\//, '')), mode,
+    heading_marks: { gutter_px: SL.mark_gutter_px, images: marksByImage },
     ...(mode === 'diagnosis-only' ? { state_label: stateLabel } : {}),
   };
   writeFileSync(join(outDir, 'identity.json'), JSON.stringify(identity, null, 2) + '\n');
   writeFileSync(join(outDir, 'echo-key.json'), JSON.stringify(echoKey, null, 2) + '\n');
   writeFileSync(join(outDir, 'page-text.txt'), pc.probe.text);
-  say(`描画 1 回：pc ${pc.slices} 枚・sp ${sp.slices} 枚（${sliceH}px ずつ、隣と ${SL.overlap_px}px 重ねる。下の帯に画像ごとの確認の文字）。審査員に渡すのは images/ と、役ごとの nonce/<役>.png（identity.json・echo-key.json・page-text.txt は調整役のもの。渡さない）`);
-  say(`nonce の確認コードと「N 番目の見出し」は文字列でプロンプトに書かない（brief が書かない形で頼む文を作る）。確かめ役 vf の確認コードは nonce/vf.png。HTML を渡す役は、次に handout を作る`);
+  say(`描画 1 回：pc ${pc.slices} 枚・sp ${sp.slices} 枚（${sliceH}px ずつ、隣と ${SL.overlap_px}px 重ねる。下の帯に画像ごとの確認の文字、左の帯に見出しの番号の印）。審査員に渡すのは images/ と、役ごとの nonce/<役>.png（identity.json・echo-key.json・page-text.txt は調整役のもの。渡さない）`);
+  say(`nonce の確認コードと写す見出しの文字は文字列でプロンプトに書かない（brief が書かない形で頼む文を作る）。確かめ役 vf の確認コードは nonce/vf.png。HTML を渡す役は、次に handout を作る`);
   if (mode === 'diagnosis-only') say(`mode: ${stateLabel}。結果の行にそう書く（合否は付けない）。`);
   return 0;
 }

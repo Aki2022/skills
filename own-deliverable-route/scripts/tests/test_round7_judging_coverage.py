@@ -199,7 +199,7 @@ def test_render_overlaps_consecutive_slices_and_records_codes_per_image(pw_dir, 
     step = s['height_px'] - s['overlap_px']
     assert heights[:-1] == [s['height_px']] * (len(pcs) - 1)
     assert (len(pcs) - 1) * step + heights[-1] == page_h and len(pcs) >= 2, (heights, page_h)   # the last slice ends at the bottom; each step overlaps
-    assert png_size(out / 'images' / pcs[0])[0] == 1280
+    assert png_size(out / 'images' / pcs[0])[0] == 1280 + POLICY['slice']['mark_gutter_px']      # round 8: the page is 1280px; the heading marks sit left of it
     for code in key['images'].values():
         assert code not in (out / 'identity.json').read_text(encoding='utf-8') and code not in (out / 'page-text.txt').read_text(encoding='utf-8')
 

@@ -37,13 +37,20 @@ CODEX_BIN=$(command -v codex2 || command -v codex)
 
 ```bash
 "$CODEX_BIN" exec --sandbox workspace-write \
-  -c sandbox_workspace_write.network_access=true --cd "$PWD" "<prompt>" < /dev/null
+  -c sandbox_workspace_write.network_access=true --cd "<新しい一時dir>" \
+  --skip-git-repo-check "<prompt>" < /dev/null
 ```
 
 - 既定サンドボックス（`read-only`）はネットワークを遮断するので image_gen がブロックされる。
   **フルバイパスは不要** — `workspace-write` を維持したままネットワークだけ許可すれば正常動作する。
-- 作業ディレクトリが git リポジトリの外（一時ディレクトリ等）なら `--skip-git-repo-check` を足す。
-  無いと「Not inside a trusted directory」で即終了する。
+- `--cd` は毎回 repo の外の新しい一時 dir（終わったら消す）。`workspace-write` は `--cd` の下に書けるので、
+  repo を `--cd` にすると頼まれていない画像が repo に落ちる（2026-12-08 の LP 試行で本番フォルダに
+  2 枚置かれ、`--out` だけを回収していたので誰も気づかなかった）。アンカーは一時 dir の `anchors/` へ写す。
+- 一時 dir は git の外なので `--skip-git-repo-check` を常に足す。無いと「Not inside a trusted directory」で即終了する。
+- それでも書かれた場合に備え、実行の前後で `--workdir` の repo を比べる（git は `git status` の変更・未追跡、
+  git の外は dir の下を歩く）。`--out`・記録・`<CODEX_HOME>/generated_images` 以外の画像が増えた・変わったら exit 1。
+  消さない。画像以外は並行する作業と区別できないので警告だけにする（代わりに、画像を書く別の作業が
+  同じ repo で並行していると誤って止まる。止まる側に倒している）。
 - **`< /dev/null` は必須。** バックグラウンド実行で stdin を閉じないとハングする。
 - **`--dangerously-bypass-approvals-and-sandbox` は使わない。** 安全モードで動くうえ、
   Claude Code の分類器がこのフラグをハードブロックするため AI からは実行できない。

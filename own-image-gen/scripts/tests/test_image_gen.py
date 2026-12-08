@@ -41,6 +41,25 @@ DUMMY_CODEX = textwrap.dedent(
         if not os.path.isdir(cd):
             print(f"No such file or directory: {cd}")
             sys.exit(1)
+    if "--cd" in sys.argv:  # 本物の codex と同じく --cd の先へ移ってから動く
+        os.chdir(sys.argv[sys.argv.index("--cd") + 1])
+    if os.environ.get("DUMMY_ARGV_FILE"):  # 起動のされ方を記録する（--cd と作業 dir の検査用）
+        pathlib.Path(os.environ["DUMMY_ARGV_FILE"]).write_text(
+            chr(10).join([os.getcwd(), *sys.argv[1:-1]]))
+    # 頼まれていない書き込みの再現（2026-12-08 の LP 試行で実際に起きた）。
+    # 絶対パス: サンドボックスを越えて書けたとみなす。相対パス: 作業 dir（--cd）へ書く。
+    for p in filter(None, os.environ.get("DUMMY_STRAY", "").split(os.pathsep)):
+        q = pathlib.Path(p)
+        q.parent.mkdir(parents=True, exist_ok=True)
+        q.write_bytes(b"STRAY")
+    if os.environ.get("DUMMY_CHECK_ANCHORS") == "1":  # プロンプトのアンカーが作業 dir から読めるか
+        prompt = sys.argv[-1]
+        listing = prompt.split("edit-mode: ", 1)[1].split(". Match", 1)[0]
+        for a in listing.split(", "):
+            a = a.split(" (from ", 1)[0]
+            if not os.path.isfile(a):
+                print(f"anchor not readable from cwd: {a}")
+                sys.exit(1)
     sid = os.environ.get("DUMMY_SID") or str(uuid.uuid4())
     home = pathlib.Path(os.environ["DUMMY_CODEX_HOME"])
     d = home / "generated_images" / sid
@@ -204,8 +223,9 @@ class ImageGenTest(unittest.TestCase):
             self.assertEqual(rc, 0, log)
             self.assertIn("--skip-git-repo-check", log)
 
-    def test_skip_git_repo_check_absent_inside_repo(self):
-        """陰性対照: git リポジトリ内なら足さない（過剰に付けない）。"""
+    def test_skip_git_repo_check_present_even_inside_repo(self):
+        """codex は毎回 git の外の新しい一時 dir で動くので、repo の中から呼んでも
+        --skip-git-repo-check が載る（載らないと「Not inside a trusted directory」で即終了する）。"""
         with TemporaryDirectory() as t:
             tmp = Path(t)
             subprocess.run(["git", "init", "-q", str(tmp)], check=True)
@@ -214,7 +234,7 @@ class ImageGenTest(unittest.TestCase):
             rc, log = self._run(["--fields", str(fields), "--out", out,
                                  "--workdir", str(tmp), "--dry-run"], env)
             self.assertEqual(rc, 0, log)
-            self.assertNotIn("--skip-git-repo-check", log)
+            self.assertIn("--skip-git-repo-check", log)
 
     def test_no_out_is_exit2(self):
         with TemporaryDirectory() as t:
@@ -268,6 +288,143 @@ class ImageGenTest(unittest.TestCase):
             self.assertTrue((tmp / "out" / "hero.run.log").exists() and (tmp / "out" / "how.run.log").exists())
             self.assertIn("second-session", (tmp / "out" / "how.run.log").read_text())
             self.assertNotIn("second-session", (tmp / "out" / "hero.run.log").read_text())
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+
+def _make_repo(root: Path) -> Path:
+    """呼び出し側の repo を模す。本番フォルダに追跡済みの画像が 1 枚ある。"""
+    repo = root / "repo"
+    images = repo / "apps" / "landing-page" / "images"
+    images.mkdir(parents=True)
+    (images / "application-review.png").write_bytes(b"ORIGINAL")
+    _git(repo, "init", "-q")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t", "add", ".")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t", "commit", "-qm", "init")
+    return repo
+
+
+class StrayWriteTest(unittest.TestCase):
+    """頼まれていない書き込み（2026-12-08 の LP 試行）: codex が --out 以外の画像を
+    呼び出し側 repo の本番フォルダへ書き、窓口は --out だけを回収したので誰も気づかなかった。
+
+    防ぐ: codex は毎回 repo の外の新しい一時 dir で動かす（workspace-write の書ける場所に repo が入らない）。
+    気づく: 実行の前後で repo を比べ、--out と窓口自身の記録以外の画像が増えた・変わったら exit 1。
+    消さずに名前を出す（消すかどうかは呼び出し側が決める）。
+    """
+
+    MARKER = ImageGenTest.MARKER
+    _setup = ImageGenTest._setup
+    _run = ImageGenTest._run
+
+    def _run_in_repo(self, tmp: Path, repo: Path, env, extra=()):
+        fields = tmp / "fields.json"
+        out = repo / "out" / "a0.png"
+        return self._run(["--fields", str(fields), "--out", str(out), "--workdir", ".", *extra],
+                         env, cwd=repo), out
+
+    def test_codex_runs_in_a_fresh_temp_dir_outside_the_repo(self):
+        """防ぐ: codex の --cd と実際の作業 dir が repo の外にあり、終わったら片付いている。"""
+        with TemporaryDirectory() as t:
+            tmp = Path(t)
+            repo = _make_repo(tmp)
+            _, env = self._setup(tmp, n_images=1)
+            env["DUMMY_ARGV_FILE"] = str(tmp / "argv.txt")
+            (rc, log), out = self._run_in_repo(tmp, repo, env)
+            self.assertEqual(rc, 0, log)
+            lines = (tmp / "argv.txt").read_text().splitlines()
+            cwd, args = Path(lines[0]).resolve(), lines[1:]
+            cd = Path(args[args.index("--cd") + 1]).resolve()
+            self.assertEqual(cwd, cd)
+            for p in (repo.resolve(), out.parent.resolve()):
+                self.assertFalse(cd == p or p in cd.parents, f"--cd {cd} が {p} の中にある")
+            self.assertIn("--skip-git-repo-check", args)
+            self.assertFalse(cd.exists(), "一時 dir を残してはいけない")
+
+    def test_relative_stray_write_does_not_land_in_the_repo(self):
+        """防ぐ: codex が作業 dir に相対パスで書いても、repo には落ちない。"""
+        with TemporaryDirectory() as t:
+            tmp = Path(t)
+            repo = _make_repo(tmp)
+            _, env = self._setup(tmp, n_images=1)
+            env["DUMMY_STRAY"] = "apps/landing-page/images/hero-program-office.webp"
+            (rc, log), out = self._run_in_repo(tmp, repo, env)
+            self.assertEqual(rc, 0, log)
+            self.assertFalse((repo / "apps/landing-page/images/hero-program-office.webp").exists(),
+                             "codex の書き込みが repo の本番フォルダに落ちた")
+            self.assertTrue(out.exists())
+
+    def test_stray_image_writes_in_repo_fail_loudly_and_are_kept(self):
+        """気づく: サンドボックスを越えて repo に画像が増えた・変わったら exit 1、各ファイル名を出し、消さない。"""
+        with TemporaryDirectory() as t:
+            tmp = Path(t)
+            repo = _make_repo(tmp)
+            _, env = self._setup(tmp, n_images=1)
+            new = repo / "apps/landing-page/images/hero-program-office.webp"
+            changed = repo / "apps/landing-page/images/application-review.png"
+            env["DUMMY_STRAY"] = os.pathsep.join([str(new), str(changed)])
+            (rc, log), out = self._run_in_repo(tmp, repo, env)
+            self.assertEqual(rc, 1, log)
+            self.assertIn("apps/landing-page/images/hero-program-office.webp", log)
+            self.assertIn("apps/landing-page/images/application-review.png", log)
+            self.assertTrue(new.exists(), "頼まれていない書き込みを勝手に消してはいけない")
+            self.assertEqual(changed.read_bytes(), b"STRAY", "勝手に戻してはいけない")
+            self.assertNotIn("artifacts:", log, "失敗なのに成果物を報告してはいけない")
+
+    def test_already_dirty_files_are_not_flagged(self):
+        """陰性対照: 実行前から変わっていた画像・未追跡の画像、--out と記録は数えない。"""
+        with TemporaryDirectory() as t:
+            tmp = Path(t)
+            repo = _make_repo(tmp)
+            (repo / "apps/landing-page/images/application-review.png").write_bytes(b"EDITED-BEFORE")
+            (repo / "draft.webp").write_bytes(b"UNTRACKED-BEFORE")
+            _, env = self._setup(tmp, n_images=1)
+            (rc, log), out = self._run_in_repo(tmp, repo, env)
+            self.assertEqual(rc, 0, log)
+            self.assertIn("artifacts:", log)
+
+    def test_stray_non_image_write_is_a_warning_not_a_failure(self):
+        """並行して repo を触る他の作業を誤って止めないため、画像以外は警告だけ（名前は出す）。"""
+        with TemporaryDirectory() as t:
+            tmp = Path(t)
+            repo = _make_repo(tmp)
+            _, env = self._setup(tmp, n_images=1)
+            env["DUMMY_STRAY"] = str(repo / "notes" / "todo.txt")
+            (rc, log), out = self._run_in_repo(tmp, repo, env)
+            self.assertEqual(rc, 0, log)
+            self.assertIn("notes/todo.txt", log)
+            self.assertIn("警告", log)
+
+    def test_stray_image_write_outside_git_is_also_detected(self):
+        """気づく: --workdir が git の外でも、その下に増えた画像で exit 1。"""
+        with TemporaryDirectory() as t:
+            tmp = Path(t)
+            work = tmp / "site"
+            work.mkdir()
+            _, env = self._setup(tmp, n_images=1)
+            stray = work / "images" / "hero.webp"
+            env["DUMMY_STRAY"] = str(stray)
+            rc, log = self._run(["--fields", str(tmp / "fields.json"), "--out", str(work / "out" / "a0.png"),
+                                 "--workdir", str(work)], env, cwd=work)
+            self.assertEqual(rc, 1, log)
+            self.assertIn("images/hero.webp", log)
+            self.assertTrue(stray.exists())
+
+    def test_relative_anchor_is_readable_from_the_codex_work_dir(self):
+        """codex を一時 dir で動かしても、repo 相対で渡したアンカーを読める。プロンプトにローカルの絶対パスを書かない。"""
+        with TemporaryDirectory() as t:
+            tmp = Path(t)
+            repo = _make_repo(tmp)
+            _, env = self._setup(tmp, n_images=2)
+            env["DUMMY_CHECK_ANCHORS"] = "1"
+            anchor = "apps/landing-page/images/application-review.png"
+            (rc, log), out = self._run_in_repo(tmp, repo, env, extra=("--anchor", anchor, "--take-latest"))
+            self.assertEqual(rc, 0, log)
+            prompt = (repo / "out" / "a0.prompt.txt").read_text()
+            self.assertNotIn(str(tmp), prompt, "プロンプトにローカルの絶対パスを書いてはいけない")
+            self.assertNotIn(str(tmp.resolve()), prompt)
 
 
 if __name__ == "__main__":

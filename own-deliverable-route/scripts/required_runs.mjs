@@ -20,7 +20,9 @@ import { fileURLToPath } from 'node:url';
 export const REQUIRED_RUNS = {
   'pre-build': { pass: [0], warn: [1], fail: [], what: 'own-web-build の preflight.py（L0。終了コード 1 は警告つきで続行）' },
   'static-audit': { pass: [0], fail: [1], what: 'own-web-build の audit_html.py' },
-  'render-measure': { pass: [0], fail: [1], what: 'own-web-build の measure_render.mjs（LP は profile lp）' },
+  // render-measure は measure_items.py で走らせる（measure_render.mjs で測り、push 前の ITEMS と同じ判定で項目の検査も見る）。
+  // measure_render.mjs だけの受け取り証は、項目の検査を見ていないので未測定（2026-12-08、ここを通った LP が push 前に落ちた）。
+  'render-measure': { pass: [0], fail: [1], via: 'measure_items.py', what: 'own-web-build の measure_items.py（measure_render.mjs と項目の検査。LP は profile lp）' },
 };
 
 // 条件つきで必須になる検査。external-audit は、outline の regulated が規制ありのとき（決定が無い・壊れているときも。迷ったら規制あり）。
@@ -42,6 +44,7 @@ export function gateOf(required, runs, pageSha) {
     const spec = REQUIRED_RUNS[name] ?? CONDITIONAL_RUNS[name] ?? { pass: [0], fail: [1] };
     const r = runs?.[name];
     if (!r || typeof r.exit_code !== 'number') { unmeasured.push(name); detail[name] = '受け取り証が無い（走っていない）'; continue; }
+    if (spec.via && typeof r.command === 'string' && !r.command.split(' ').includes(spec.via)) { unmeasured.push(name); detail[name] = `${spec.via} で走らせていない（${r.command}）。項目の検査を見ていない`; continue; }
     if (r.page_sha256 && pageSha && r.page_sha256 !== pageSha) { unmeasured.push(name); detail[name] = '古いページを測った受け取り証（ページを直したあとに走っていない）'; continue; }
     if (spec.pass.includes(r.exit_code)) { passed.push(name); detail[name] = `終了コード ${r.exit_code}`; }
     else if ((spec.warn ?? []).includes(r.exit_code)) { passedWithWarnings.push(name); detail[name] = `終了コード ${r.exit_code}（警告つきで走った。続行してよい）`; }

@@ -166,7 +166,9 @@ def test_a_type_that_does_not_ask_for_a_scope_is_not_held_to_it(pw_dir, work):
 # ---------------------------------------------------------------- 1: required runs and receipts
 
 def receipts(path, runs, page_sha=None):
-    data = {'schema': 1, 'runs': {name: {'exit_code': code, 'command': 'x', **({'page_sha256': page_sha} if page_sha else {})} for name, code in runs.items()}}
+    # The command a real record keeps (its first three basenames); render-measure must come from measure_items.py.
+    command = {'render-measure': 'python3 measure_items.py index.html'}
+    data = {'schema': 1, 'runs': {name: {'exit_code': code, 'command': command.get(name, 'x'), **({'page_sha256': page_sha} if page_sha else {})} for name, code in runs.items()}}
     Path(path).write_text(json.dumps(data), encoding='utf-8')
     return path
 

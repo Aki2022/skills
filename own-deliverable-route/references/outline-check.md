@@ -72,13 +72,13 @@ repo では `ux/infoarch/directions/<成果物の id>.yaml` に置く（手順�
 
 ## 必須の検査と受け取り証（`required-runs`・`machine_gate`）
 
-`ux/design/` のある repo では、次の 3 つが必須：`pre-build`（`own-web-build` の `preflight.py`。終了コード 1 は警告つきで続行）・`static-audit`（`audit_html.py`）・`render-measure`（`measure_render.mjs`、LP は profile `lp`）。走らせるときは `required_runs.mjs record` で包み、終了コードをそのまま受け取りつつ、受け取り証を残す。`--page` を付けると、ページの sha256 も残る（ページを直したあとの古い受け取り証は「未測定」）。
+`ux/design/` のある repo では、次の 3 つが必須：`pre-build`（`own-web-build` の `preflight.py`。終了コード 1 は警告つきで続行）・`static-audit`（`audit_html.py`）・`render-measure`（`measure_items.py`。`measure_render.mjs` で測り、push 前の ITEMS と同じ判定で項目の検査も見る。LP は profile `lp`）。走らせるときは `required_runs.mjs record` で包み、終了コードをそのまま受け取りつつ、受け取り証を残す。`--page` を付けると、ページの sha256 も残る（ページを直したあとの古い受け取り証は「未測定」）。
 
 ```
 node scripts/required_runs.mjs record receipts.json pre-build -- python3 <own-web-build>/scripts/preflight.py --repo <repo>
 node scripts/required_runs.mjs record receipts.json static-audit --page index.html -- python3 <own-web-build>/scripts/audit_html.py index.html --manifest <repo>/ux/design/.resolved/web.json
 node scripts/required_runs.mjs record receipts.json render-measure --page <build folder>/index.html -- \
-  node <own-web-build>/scripts/measure_render.mjs index.html --folder <build folder> --profile lp \
+  python3 <own-web-build>/scripts/measure_items.py index.html --folder <build folder> --profile lp \
   --manifest <repo>/ux/design/.resolved/web.json --environment <repo>/ux/design/render-environment.json \
   --viewports 375,1280 --schemes dark,light
 node scripts/outline_check.mjs auto outline.yaml index.html --repo <repo> --receipts receipts.json --ledger ledger.json
@@ -86,6 +86,7 @@ node scripts/outline_check.mjs auto outline.yaml index.html --repo <repo> --rece
 
 `render-measure` の読み方（上の行は、`<…>` を埋めるだけで動く）：
 
+- **`measure_items.py` で走らせる**：`measure_render.mjs` は項目の検査（`dom:h1-title`・`dom:ol`・`dom:table-align` など）を集めるだけで落とさない。`measure_items.py` は同じ測定のあと、push 前の ITEMS と同じ関数で判定する。`measure_render.mjs` だけの受け取り証は「未測定」（2026-12-08、ここを通った LP が push 前に項目 3 つで落ちた）。
 - **ページは build folder の中の相対パス**（`index.html`）。`--folder <build folder>` で、測定が build folder を自分で配る（合成の origin `https://build.invalid`。サーバーは立てず、ポートも使わない。`judging.md` の「ローカルのサーバーも立てない」と両立する）。**`file://` の URL は固定環境で測れない**（フォントを URL で照らすので、自前で置いたフォントが必ず `font-fallback` で赤になる）。`--folder` は `--environment` と一緒に使う。
 - **フォントは URL でなく中身の SHA-256 で照らす**：固定環境が固定したファイル（repo のフォント・固定した CDN のファイル）と同じ中身を build folder に自前で置いたページは緑。別の中身は、固定環境が名指す URL に置いても赤（`font-fallback`、`rejected_fonts` の理由は `self-hosted font is not a pinned file`）。`fonts` の検査と同じ基準。
 - **`--environment`・`--viewports`・`--schemes` は省かない**：固定環境の `viewports` と `schemes` が、渡した値と同じ順で同じでなければ exit 2（profile `lp` の既定は `375,1280` と `dark,light`。固定環境がそれ以外なら、その値を渡す）。

@@ -85,7 +85,7 @@ node scripts/judging_kit.mjs decide briefing/answers --pack judge-pack --repo <r
 
 審査員に見せる前に、`scripts/outline_check.mjs` を通す（使い方・検査の名前・終了コードは `references/outline-check.md`）。落ちたページを採点させると、全員が同じ崩れを報告して終わる。機械では見えないもの（事実を述べる文に印が付いているか）は、審査員（`mk`）と手順書 9 の読み戻しで見る。
 
-- **必須の 3 つ（pre-build・static-audit・`own-web-build` の `measure_render.mjs`。LP は profile `lp`）は、`ux/design/` がある repo では必須**。走らせた証は受け取り証（`required_runs.mjs record`）で、台帳の `machine_gate` に出る。**走っていなければ「未測定」で、審査員を立てない**（台帳の `judging` が `blocked`。`render` も始めない）。pre-build の終了コード 1（警告つきで続行）は台帳の `passed_with_warnings` に出る。
+- **必須の 3 つ（pre-build・static-audit・`own-web-build` の `measure_items.py`。`measure_render.mjs` で測り、push 前の ITEMS と同じ判定もする。LP は profile `lp`）は、`ux/design/` がある repo では必須**。走らせた証は受け取り証（`required_runs.mjs record`）で、台帳の `machine_gate` に出る。**走っていなければ「未測定」で、審査員を立てない**（台帳の `judging` が `blocked`。`render` も始めない）。pre-build の終了コード 1（警告つきで続行）は台帳の `passed_with_warnings` に出る。
 - **直す前の診断**：台帳が `blocked`（赤・未測定）・`fail`・`draft` のときも、診断のためだけに審査を回してよい。**台帳を書き換えず**、`render ... --ledger ledger.json --diagnose` で描く。結果の行は、どの状態かをそのまま書く：`diagnosis-only (machine gate red: render-measure)`／`diagnosis-only (draft)`。合格・不合格にしない（事実が無いページの点を、skill の質のせいにして読まない）。`decide` は、診断のときも ready でないときも**終了コード 1**、理由は先頭の `reasons`、確定した所見は `diagnosis` にも出る。
 
 ## 点（参考値）

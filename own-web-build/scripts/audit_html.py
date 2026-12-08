@@ -145,10 +145,28 @@ def main(argv):
         configs = [repo / row['target'] for row in (manifest.get('tailwind_templates') or {}).get('configs', [])]
         configs.extend(args.tailwind)
         if not configs:
-            skipped = ('.git', 'node_modules', Path(layer_paths.rel('resolved')).name, '.venv')
-            for directory, dirs, files in os.walk(repo):
-                dirs[:] = [d for d in dirs if d not in skipped]
-                configs.extend(Path(directory) / name for name in files if name.startswith('tailwind.config.'))
+            # No project contract is declared: read the configs a build of each audited page can use (its directory
+            # and every directory above it up to the repository root), not every config in the repository. A stale
+            # config of an unrelated app is that app's drift, not this page's.
+            root = repo.resolve()
+            seen = set()
+            outside = [page for page in args.files if not Path(page).resolve().is_relative_to(root)]
+            if outside:
+                # Nothing above such a page tells which config its build uses; reading none would pass unchecked.
+                print(json.dumps({'exit_code': 2, 'errors': [
+                    'page is outside the repository: declare tailwind_templates or pass --tailwind'
+                ]}, ensure_ascii=False))
+                return 2
+            for page in args.files:
+                directory = Path(page).resolve().parent
+                while directory.is_relative_to(root):
+                    for config in sorted(directory.glob('tailwind.config.*')):
+                        if config.is_file() and config not in seen:
+                            seen.add(config)
+                            configs.append(config)
+                    if directory == root:
+                        break
+                    directory = directory.parent
         for config in configs:
             check_tailwind(config, manifest, repo=repo)
         all_ok = all([audit(p, manifest) for p in args.files])

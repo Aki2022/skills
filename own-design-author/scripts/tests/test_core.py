@@ -426,6 +426,53 @@ def test_l1_checks_real_generated_config_and_zero_targets(project):
     assert subprocess.run(argv, capture_output=True).returncode == 2
 
 
+def test_l1_without_declared_configs_checks_only_the_configs_that_govern_the_audited_page(project):
+    # With no project Tailwind contract declared, the audit reads the configs above the audited page (the ones its
+    # build can use), not every config in the repository: an unrelated app's stale config must not stop the audit of a
+    # page that does not use it, and a stale config above the page must still stop it.
+    root, _ = project
+    assert check(project)['exit_code'] == 1
+    audit = SKILL.parent / 'own-web-build/scripts/audit_html.py'
+    page_dir = root / 'build/lp'
+    page_dir.mkdir(parents=True)
+    html = page_dir / 'index.html'
+    html.write_text('<html lang="ja"><meta name="viewport"><main><h1>fixture</h1></main>'
+                    '<style>:focus-visible{} @media(min-width:1px){}</style></html>')
+    other = root / 'apps/web/tailwind.config.js'
+    other.parent.mkdir(parents=True)
+    other.write_text('module.exports = {theme: {colors: {primary: "black"}}}')
+    argv = [sys.executable, str(audit), str(html), '--manifest', str(lp.path(root, 'resolved', 'web.json'))]
+    run = subprocess.run(argv, capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
+    governing = page_dir / 'tailwind.config.js'
+    governing.write_text('module.exports = {theme: {colors: {primary: "black"}}}')
+    assert subprocess.run(argv, capture_output=True).returncode == 2
+    governing.write_bytes(lp.path(root, 'resolved', 'tailwind.config.cjs').read_bytes())
+    assert subprocess.run(argv, capture_output=True).returncode == 0
+    (root / 'tailwind.config.cjs').write_text('module.exports = {}')
+    assert subprocess.run(argv, capture_output=True).returncode == 2
+
+
+def test_l1_without_declared_configs_stops_for_a_page_outside_the_repository(project, tmp_path):
+    # Above a page outside the repository there is no config the audit can tell governs it, so reading none and
+    # passing would look like a checked page. With no contract declared and no --tailwind given, the audit stops.
+    root, _ = project
+    assert check(project)['exit_code'] == 1
+    audit = SKILL.parent / 'own-web-build/scripts/audit_html.py'
+    outside = tmp_path / 'elsewhere'
+    outside.mkdir()
+    html = outside / 'index.html'
+    html.write_text('<html lang="ja"><meta name="viewport"><main><h1>fixture</h1></main>'
+                    '<style>:focus-visible{} @media(min-width:1px){}</style></html>')
+    (outside / 'tailwind.config.js').write_text('module.exports = {}')
+    argv = [sys.executable, str(audit), str(html), '--manifest', str(lp.path(root, 'resolved', 'web.json'))]
+    run = subprocess.run(argv, capture_output=True, text=True)
+    assert run.returncode == 2, run.stdout + run.stderr
+    assert 'outside the repository' in run.stdout
+    explicit = argv + ['--tailwind', str(lp.path(root, 'resolved', 'tailwind.config.cjs'))]
+    assert subprocess.run(explicit, capture_output=True).returncode == 0
+
+
 @pytest.mark.skipif(os.environ.get('DESIGN_BROWSER_TEST') != '1', reason='explicit browser fixture run required')
 def test_real_l2_palette_empty_targets_and_layout_regression(project, tmp_path):
     root, _ = project

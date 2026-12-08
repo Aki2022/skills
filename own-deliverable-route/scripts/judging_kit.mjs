@@ -120,14 +120,14 @@ export function slicePlan(pageH, sliceH, overlap, minTail) {
 }
 
 // 見出し（h1〜h3）の印：画像ごとに、その画像に頭が入る見出しの番号（ページの上からの順。1 から）と、画像の中の高さ。
-// 番号は 1280px の見出しの並び（buildEchoKey と同じ）。375px では同じ要素の位置を使う。下の端 24px に頭がある見出しは、次の画像に任せる。
-// 横に並んだ見出し（頭の高さの差が 24px 未満）には印を付けない（番号が重なって読めない。どれの印かも決まらない）。
-const MARK_PX = 24;
+// 番号は 1280px の見出しの並び（buildEchoKey と同じ）。375px では同じ要素の位置を使う。下の端 mark_px に頭がある見出しは、次の画像に任せる。
+// 横に並んだ見出し（頭の高さの差が policy の slice.mark_px 未満）には印を付けない（番号が重なって読めない。どれの印かも決まらない）。
 function headingMarks(pcHeads, heads, slices, last) {
+  const MARK = POLICY.slice.mark_px;
   const order = pcHeads.map((h, i) => (h.text ? i : -1)).filter((i) => i >= 0);
   const all = order.map((dom, i) => ({ n: i + 1, top: heads[dom]?.text ? heads[dom].top : null })).filter((m) => m.top !== null);
-  const alone = all.filter((m) => !all.some((o) => o !== m && Math.abs(o.top - m.top) < MARK_PX));
-  return slices.map(({ y, h }, k) => alone.filter((m) => m.top >= y && m.top < y + h - (k === last ? 0 : MARK_PX)).map((m) => ({ n: m.n, y: m.top - y })));
+  const alone = all.filter((m) => !all.some((o) => o !== m && Math.abs(o.top - m.top) < MARK));
+  return slices.map(({ y, h }, k) => alone.filter((m) => m.top >= y && m.top < y + h - (k === last ? 0 : MARK)).map((m) => ({ n: m.n, y: m.top - y })));
 }
 
 // 役ごとの確認コードの画像。文字列でプロンプトに書かせず、画像のファイルとして渡す。

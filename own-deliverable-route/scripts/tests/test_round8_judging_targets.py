@@ -75,6 +75,7 @@ def plan(page_h, slice_h=S['height_px'], overlap=S['overlap_px'], tail=None):
 def test_the_tail_threshold_lives_in_the_policy():
     assert 0 < S['min_tail_px'] < S['height_px'] - S['overlap_px']
     assert 'min_tail_px' in KIT.read_text(encoding='utf-8')                                     # the kit reads it; it does not hard-code it
+    assert S['mark_px'] > 0 and 'mark_px' in KIT.read_text(encoding='utf-8') and 'MARK_PX = ' not in KIT.read_text(encoding='utf-8')
 
 
 def test_the_slice_plan_never_ends_in_a_thin_remainder_and_keeps_the_overlap():

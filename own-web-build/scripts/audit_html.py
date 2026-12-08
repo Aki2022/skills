@@ -47,11 +47,31 @@ class Targets(HTMLParser):
             self.count += 1
 
 
-def uses_external_styles(html):
-    """ページが外のスタイルを読み込むか：<link rel="stylesheet">（場所を問わない）か、src に tailwind を含む <script>。
-    どちらも無いページは、CSS をページの中にだけ書いていて、Tailwind のビルドを使えない。"""
+def _font_faces_only(path):
+    """ローカルの CSS が @font-face（と @charset・コメント）だけなら True。読めない・それ以外の規則があれば False。"""
+    try:
+        css = Path(path).read_text(encoding='utf-8')
+    except (OSError, UnicodeDecodeError):
+        return False
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    css = re.sub(r"@charset\s+[^;]*;", "", css, flags=re.I)
+    css = re.sub(r"@font-face\s*\{[^{}]*\}", "", css, flags=re.I)
+    return not css.strip()
+
+
+def uses_external_styles(html, base_dir):
+    """ページが外のスタイルを読み込むか：<link rel="stylesheet"> か、src に tailwind を含む <script>。
+    どちらも無いページは、CSS をページの中にだけ書いていて、Tailwind のビルドを使えない。
+    link 先がローカルで、中身が @font-face だけ（自前配信のフォント）なら、外のスタイルに数えない。
+    外の URL・読めないファイル・ほかの規則を含むファイルは、Tailwind の出力でありうるので数える。"""
     for tag in re.findall(r"<link\b[^>]*>", html, re.I):
-        if re.search(r'rel\s*=\s*["\']?stylesheet', tag, re.I):
+        if not re.search(r'rel\s*=\s*["\']?stylesheet', tag, re.I):
+            continue
+        m = re.search(r'href\s*=\s*["\']([^"\']+)["\']', tag, re.I)
+        href = m.group(1).strip() if m else ''
+        if not href or re.match(r"(https?:)?//", href):
+            return True
+        if not _font_faces_only(os.path.normpath(os.path.join(base_dir, href.split("?", 1)[0].split("#", 1)[0]))):
             return True
     return any(re.search(r'src\s*=\s*["\'][^"\']*tailwind', tag, re.I) for tag in re.findall(r"<script\b[^>]*>", html, re.I))
 
@@ -184,13 +204,13 @@ def main(argv):
             for page in args.files:
                 # A page that loads no stylesheet and no Tailwind script cannot use a Tailwind build: a config on its
                 # path is not this page's contract. Name it as not checked instead of stopping on another page's drift.
-                loads_styles = uses_external_styles(Path(page).read_text(encoding='utf-8'))
+                loads_styles = uses_external_styles(Path(page).read_text(encoding='utf-8'), os.path.dirname(os.path.abspath(page)))
                 directory = Path(page).resolve().parent
                 while directory.is_relative_to(root):
                     for config in sorted(directory.glob('tailwind.config.*')):
                         if not loads_styles:
                             print(f"[未照合] tailwind config not checked: {config.relative_to(root)} "
-                                  f"({Path(page).name} loads no stylesheet and no Tailwind script)")
+                                  f"({Path(page).name} loads no stylesheet other than font faces and no Tailwind script)")
                         elif config.is_file() and config not in seen:
                             seen.add(config)
                             configs.append(config)

@@ -47,3 +47,36 @@ def test_a_page_that_loads_a_tailwind_script_still_checks_the_config(project):
     root, _ = project
     assert check(project)['exit_code'] == 1
     assert run(root, page(root, '<script src="https://cdn.tailwindcss.com"></script>')).returncode == 2
+
+
+FONT_FACE = ('/* self-hosted fonts */\n@charset "utf-8";\n'
+             '@font-face{font-family:"Inter";src:url(Inter.woff2) format("woff2");font-display:swap}\n'
+             '@font-face{font-family:"Noto Sans JP";src:url(NotoSansJP.woff2) format("woff2");unicode-range:U+3000-9FFF}\n')
+
+
+def linked(root, css):
+    html = page(root, '<link rel="stylesheet" href="fonts/fonts.css">')
+    (html.parent / 'fonts').mkdir(exist_ok=True)
+    (html.parent / 'fonts/fonts.css').write_text(css)
+    return html
+
+
+def test_a_page_that_links_only_font_faces_does_not_check_the_config(project):
+    root, _ = project
+    assert check(project)['exit_code'] == 1
+    r = run(root, linked(root, FONT_FACE))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert 'apps/landing-page/tailwind.config.js' in r.stdout and 'not checked' in r.stdout
+
+
+def test_a_linked_stylesheet_with_any_rule_besides_font_faces_still_checks_the_config(project):
+    root, _ = project
+    assert check(project)['exit_code'] == 1
+    assert run(root, linked(root, FONT_FACE + '.p-4{padding:1rem}\n')).returncode == 2
+
+
+def test_a_linked_stylesheet_that_cannot_be_read_still_checks_the_config(project):
+    root, _ = project
+    assert check(project)['exit_code'] == 1
+    assert run(root, page(root, '<link rel="stylesheet" href="missing.css">')).returncode == 2
+    assert run(root, page(root, '<link rel="stylesheet" href="https://example.com/app.css">')).returncode == 2

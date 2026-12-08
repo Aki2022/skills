@@ -30,7 +30,7 @@ L1（audit_html.py）は、宣言した `configs` と `--tailwind` で渡した 
 （そのページのビルドが使える config。別のアプリの config は照らさない）。兄弟のフォルダなど、
 この道に無い config をページが使うなら、`configs` に宣言するか `--tailwind` で渡す。
 ページが repo の外にあり、宣言も `--tailwind` も無いときは、照らす config が決まらないので exit 2 で止まる。
-ページが外のスタイルを読み込まない（`<link rel="stylesheet">` も、src に tailwind を含む `<script>` も無く、CSS をページの中にだけ書く）ときは、そのページは Tailwind のビルドを使えないので、道の上の config を照らさない。照らさなかった config は `[未照合]` の行に名前を出す。
+ページが外のスタイルを読み込まない（`<link rel="stylesheet">` も、src に tailwind を含む `<script>` も無く、CSS をページの中にだけ書く。link 先がローカルで、中身が `@font-face` だけのファイルは外のスタイルに数えない）ときは、そのページは Tailwind のビルドを使えないので、道の上の config を照らさない。照らさなかった config は `[未照合]` の行に名前を出す。
 `theme` の末端は `{"$token":"color.primary"}`。構造上のCSS文字列は
 `{"$format":[{"$token":"duration.fast"}," ease"]}` のように組み立てる。
 数値・色の直書きは禁止。fontFamily/number/fontWeightは値、他はCSS表現を出力する。

@@ -436,7 +436,10 @@ def test_l1_without_declared_configs_checks_only_the_configs_that_govern_the_aud
     page_dir = root / 'build/lp'
     page_dir.mkdir(parents=True)
     html = page_dir / 'index.html'
-    html.write_text('<html lang="ja"><meta name="viewport"><main><h1>fixture</h1></main>'
+    # The page loads a built stylesheet, so a config on its path can govern it (an inline-only page cannot; see
+    # test_l1_self_contained_page.py).
+    (page_dir / 'app.css').write_text('body{}')
+    html.write_text('<html lang="ja"><meta name="viewport"><link rel="stylesheet" href="app.css"><main><h1>fixture</h1></main>'
                     '<style>:focus-visible{} @media(min-width:1px){}</style></html>')
     other = root / 'apps/web/tailwind.config.js'
     other.parent.mkdir(parents=True)

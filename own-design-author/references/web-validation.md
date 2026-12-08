@@ -23,6 +23,11 @@ axe-coreは `AXE_CORE_PATH`、無ければ対象repo、無ければPlaywrightを
 既定ではL0が `.resolved/tailwind.config.cjs` を生成する。プロジェクトごとの設定は
 `ux/design/tailwind.json` に `schema_version: 1` と `configs` を置く。各行は repo 相対の
 `target`（tailwind.config.js/cjs）・`content`・`theme`・`plugins` を持つ。
+L1（audit_html.py）は、宣言した `configs` と `--tailwind` で渡した config を照らす。どちらも無いときは、
+検査するページのフォルダから repo の根までの各フォルダにある `tailwind.config.*` だけを照らす
+（そのページのビルドが使える config。別のアプリの config は照らさない）。兄弟のフォルダなど、
+この道に無い config をページが使うなら、`configs` に宣言するか `--tailwind` で渡す。
+ページが repo の外にあり、宣言も `--tailwind` も無いときは、照らす config が決まらないので exit 2 で止まる。
 `theme` の末端は `{"$token":"color.primary"}`。構造上のCSS文字列は
 `{"$format":[{"$token":"duration.fast"}," ease"]}` のように組み立てる。
 数値・色の直書きは禁止。fontFamily/number/fontWeightは値、他はCSS表現を出力する。

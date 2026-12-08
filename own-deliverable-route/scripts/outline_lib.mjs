@@ -214,7 +214,7 @@ export function parseYaml(text) {
 // ------------------------------------------------------------------ outline
 
 const PLACEHOLDER = /^<.*>$/;
-const KNOWN_TOP = new Set(['id', 'type', 'brand', 'target', 'action', 'message', 'tone', 'sections', 'variant', 'facts', 'proof_scope']);
+const KNOWN_TOP = new Set(['id', 'type', 'brand', 'target', 'action', 'message', 'tone', 'sections', 'variant', 'facts', 'proof_scope', 'regulated']);
 
 export function loadOutline(path) {
   let text;
@@ -254,6 +254,8 @@ export function loadOutline(path) {
     variant: { base: null, changes: [] },
     facts: null,
     proofScope: [],
+    // regulated: 規制のある分野の決定（{field, why}）。形と一覧の照合は gate_lib の regulatedDecision（名前つきの検査で落とす）
+    regulated: y.regulated === undefined ? null : y.regulated,
     warnings,
   };
   // facts: 型が決める事実（types/<型>.md の `facts=`）ごとに、根拠の場所・「提案：質問」・「対象外：理由」のどれか 1 つ。
@@ -346,7 +348,8 @@ export function loadTypeSections(type, typesDir = DEFAULT_TYPES_DIR) {
     const omitNeeds = {};
     for (const m of text.matchAll(/<!--\s*outline_check:\s*omit_needs\s*=\s*([a-z0-9-]+):([a-z0-9,\s-]+?)\s*-->/g)) omitNeeds[m[1]] = m[2].split(',').map((x) => x.trim()).filter(Boolean);
     const total = /<!--\s*outline_check:\s*draft_open_total\s*=\s*(\d+)\s*-->/.exec(text);
-    return { omitNeeds, draftOpen: listOf(text, 'draft_when_open'), draftTotal: total ? Number(total[1]) : null, askFirst: listOf(text, 'ask_first'), proofScope: listOf(text, 'proof_scope'), proofScopeDecision: listOf(text, 'proof_scope_decision') };
+    return { omitNeeds, draftOpen: listOf(text, 'draft_when_open'), draftTotal: total ? Number(total[1]) : null, askFirst: listOf(text, 'ask_first'), proofScope: listOf(text, 'proof_scope'), proofScopeDecision: listOf(text, 'proof_scope_decision'),
+      regulatedRequired: /<!--\s*outline_check:\s*regulated\s*=\s*required\s*-->/.test(text) };
   };
   // 1) 見出し（##）に `type` を書いている表
   for (const f of files) {

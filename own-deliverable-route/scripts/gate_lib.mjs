@@ -5,9 +5,11 @@
 //   proofScopeProblems 証拠ごとの範囲：測定（who・n・when・how）か決定（who・when・where）がそろっているか
 //   shipState          出荷の状態（ship: ready／blocked (…)）。build_status の final は出荷できる意味ではない
 //   askFirst           オーナーへの質問の並び（third-party-data を先頭に）
+//   regulatedDecision  規制のある分野の決定（outline の regulated）。閉じた一覧は assets/regulated-fields.json だけが持つ
 // 線の値は型ファイルの `<!-- outline_check: … -->` が持つ（references/types/lp.md）。ここに値を書かない。
-import { existsSync, realpathSync } from 'node:fs';
-import { resolve, sep } from 'node:path';
+import { existsSync, realpathSync, readFileSync } from 'node:fs';
+import { resolve, sep, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 const MARK_OPEN = /^提案[：:]\s*(.*)$/s;
 const MARK_NA = /^対象外[：:]\s*(.*)$/s;
 const PLACEHOLDER = /^<.*>$/;
@@ -134,4 +136,35 @@ export function verdictOf({ ok, draft, gateStatus, failedChecks }) {
   const verdict = draft ? 'draft' : onlyGate ? 'unmeasured' : ok ? 'pass' : 'fail';
   const judging = !ok ? 'blocked' : draft ? 'diagnosis-only' : 'allowed';
   return { verdict, judging, unmeasuredOnly: onlyGate };
+}
+
+// ------------------------------------------------------------------ 規制のある分野（playbooks/persuade.md の 1・8）
+
+export const REGULATED_FIELDS_PATH = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'assets', 'regulated-fields.json');
+
+// 閉じた一覧の id（assets/regulated-fields.json）。ここに id を書き写さない。
+export function regulatedFieldIds(path = REGULATED_FIELDS_PATH) {
+  const j = JSON.parse(readFileSync(path, 'utf8'));
+  return { ids: j.fields.map((f) => f.id), none: j.none };
+}
+
+// raw: outline の regulated（{field: id か [id, …] か none, why: 1 行}）。required: 型が regulated=required か。
+// -> { required, state（regulated／none／missing／invalid）, fields, why, audit_required, problems }
+// 迷ったら規制あり：書いていない・壊れている決定でも、外部の監査（external-audit）は要る側に倒す。
+export function regulatedDecision(raw, required, list = regulatedFieldIds()) {
+  const out = (state, fields, why, problems) => ({ required, state, fields, why, audit_required: state !== 'none' && (required || raw !== null), problems });
+  if (raw === null || raw === undefined) return out('missing', [], null, required ? ['outline に regulated が無い（規制のある分野の id か none と、理由 1 行を regulated: {field: …, why: …} で書く。persuade-rules.md の 1）'] : []);
+  if (typeof raw !== 'object' || Array.isArray(raw)) return out('invalid', [], null, ['regulated は {field: …, why: …} で書く']);
+  const problems = [];
+  const why = typeof raw.why === 'string' ? raw.why.trim() : '';
+  const rawField = raw.field;
+  const fields = (Array.isArray(rawField) ? rawField : rawField === null || rawField === undefined ? [] : [rawField]).map((x) => String(x).trim()).filter(Boolean);
+  if (!fields.length || fields.some((f) => PLACEHOLDER.test(f))) problems.push(`regulated.field が無い（${list.ids.join('・')} か ${list.none}）`);
+  const unknown = fields.filter((f) => f !== list.none && !list.ids.includes(f) && !PLACEHOLDER.test(f));
+  if (unknown.length) problems.push(`regulated.field の ${unknown.join(', ')} は閉じた一覧に無い（${list.ids.join('・')} か ${list.none}。assets/regulated-fields.json）`);
+  if (fields.includes(list.none) && fields.length > 1) problems.push(`regulated.field の ${list.none} は、ほかの id と並べない`);
+  if (!why || PLACEHOLDER.test(why)) problems.push('regulated.why が無い（当たる理由か、どれにも当たらない理由を 1 行）');
+  for (const k of Object.keys(raw)) if (k !== 'field' && k !== 'why') problems.push(`regulated の知らないキー: ${k}`);
+  if (problems.length) return out('invalid', fields, why || null, problems);
+  return fields[0] === list.none ? out('none', [], why, []) : out('regulated', fields, why, []);
 }

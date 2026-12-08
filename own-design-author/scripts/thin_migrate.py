@@ -7,7 +7,8 @@ repository rules nothing references any more, and what the owner will have to ap
 writes the one file, design.yaml, atomically (all or nothing).
 
 retire-approvals removes ledger rows whose targets no longer exist (the item rows of a thin-layer repository, and rows of a
-deviation, prohibition or brand core that is gone). Like an approval it needs the owner's words and date, and it is bound to
+deviation, prohibition or brand core that is gone, of a page (screen) exclusion that is gone, and of a blueprint product
+item that no screen has any more). Like an approval it needs the owner's words and date, and it is bound to
 the plan that was reviewed (`plan_sha256`), so rows that appeared after the dry run are not retired unseen."""
 import copy
 import fcntl

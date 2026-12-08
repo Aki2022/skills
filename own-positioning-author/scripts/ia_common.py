@@ -22,6 +22,7 @@ if not (_DESIGN_SCRIPTS / 'layer_paths.py').is_file():
 if str(_DESIGN_SCRIPTS) not in sys.path:
     sys.path.append(str(_DESIGN_SCRIPTS))
 import layer_paths  # noqa: E402
+from dtcg import missing_dependency  # noqa: E402  (design's one message: which interpreter ran, and DESIGN_AUTHOR_PYTHON)
 
 VERSION = '0.4.0'
 INFO_ARCH_DIR = Path(layer_paths.rel('infoarch'))  # the repository-relative name only; a road that touches a repo uses layer_paths.path
@@ -44,7 +45,7 @@ def _loader():
     try:
         import yaml
     except ImportError as exc:  # same runtime contract as own-design-author: never auto-install
-        raise DependencyMissing('PyYAML is required; set DESIGN_AUTHOR_PYTHON to an interpreter that has it') from exc
+        raise DependencyMissing(missing_dependency('Reading YAML', 'PyYAML')) from exc
 
     class StrictLoader(yaml.SafeLoader):
         """Rejects duplicate keys (PyYAML keeps the last one silently) and keeps dates as strings."""
@@ -86,7 +87,7 @@ def validator_for(schema_name, refs=None):
     try:
         import jsonschema
     except ImportError as exc:
-        raise DependencyMissing('jsonschema is required; set DESIGN_AUTHOR_PYTHON to an interpreter that has it') from exc
+        raise DependencyMissing(missing_dependency('Schema validation', 'jsonschema')) from exc
     schema = load_ref(f'schema/{schema_name}', refs)
     cls = jsonschema.validators.validator_for(schema)
     cls.check_schema(schema)

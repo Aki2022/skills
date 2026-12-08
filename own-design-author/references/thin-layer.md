@@ -85,7 +85,7 @@ design-author retire-approvals --repo .                      # 既定は dry run
 design-author retire-approvals --repo . --apply --plan-sha256 <hash> --owner-words '…' --approved-on <日付>
 ```
 
-オーナーの言葉と日付が無ければ断る。見せた計画（`plan_sha256`）と違う行は外さない。外すのは、項目の行と、消えた逸脱・prohibition・ブランドの核の行。`check` や `approve` が黙って呼ぶことはない。
+オーナーの言葉と日付が無ければ断る。見せた計画（`plan_sha256`）と違う行は外さない。外すのは、項目の行と、消えた逸脱・prohibition・ブランドの核の行、消えた画面の行（除外をやめた・画面一覧ごと消した画面の `ds:web:page:`、blueprint の画面がもう持たないプロダクトの項目の `ia:item:`）。消えた画面の行は L0 では警告で、`approval target absent` では止めない。画面一覧（`pages.excluded`）や blueprint が読めない間は、生きている承認を消えたと取り違えないよう、その行を外す候補に出さない。`check` や `approve` が黙って呼ぶことはない。
 
 ## 移行（`migrate-thin`）
 

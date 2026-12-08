@@ -10,9 +10,12 @@ while [ -L "$script_file" ]; do
   esac
 done
 script_dir=$(CDPATH= cd -- "$(dirname -- "$script_file")" && pwd)
-py="${DESIGN_AUTHOR_PYTHON:-python3}"
-if ! command -v "$py" >/dev/null 2>&1; then
-  printf '{"exit_code": 2, "error": "interpreter not found: set DESIGN_AUTHOR_PYTHON to a Python with PyYAML and jsonschema"}\n'
+# The interpreter with PyYAML and jsonschema is found by own-design-author's one rule (DESIGN_AUTHOR_PYTHON, then the
+# default places under the data dir, then python3 on PATH when it has them; references/contract.md "Runtime"). Nothing is
+# installed; when nothing is found the resolver stops with exit 2 and says how to provide one.
+resolver="$script_dir/../../own-design-author/scripts/dependency-python"
+if [ ! -x "$resolver" ]; then
+  printf '{"exit_code": 2, "errors": ["own-design-author/scripts/dependency-python is missing next to this skill: it is the one rule that finds the Python with PyYAML and jsonschema. Restore the sibling skill own-design-author"]}\n'
   exit 2
 fi
-exec "$py" "$script_dir/positioning_author.py" "$@"
+exec "$resolver" --run "$script_dir/positioning_author.py" "$@"

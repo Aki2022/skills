@@ -12,6 +12,8 @@ media/html の type: constraint を機械検証する。LLMの自己申告に頼
 
 検証範囲:
   - 完全に機械判定できる構造制約（lang / viewport / landmark / svg-label / focus / img-alt）
+  - 本文の文字を自前の web フォント（url を持つ @font-face）が持つか（font-glyph-coverage。glyph_coverage.py）。
+    持たない文字は描画後の実測で必ず font-fallback になるので、ここで文字とフォントの名前を挙げて FAIL にする
 外部 <link rel="stylesheet"> のローカルCSSも読み、@media/focus を評価する
 （実サイトのように CSS を別ファイルに分けても誤検出しない）。
 コントラストはここでは判定しない。描画後の実測（own-web-build の measure_render.mjs）だけが持ち、
@@ -31,6 +33,8 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'own-design-author/scripts'))
 from resolved_contract import load_manifest, check_tailwind, check_asset_exports
 import layer_paths
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import glyph_coverage
 
 
 class Targets(HTMLParser):
@@ -46,7 +50,12 @@ class Targets(HTMLParser):
 def load_linked_css(html, base_dir):
     """<link rel="stylesheet" href="..."> のローカルCSSを読み、結合テキストを返す。
     http(s):// や // で始まる外部URLはスキップ（読めないため誤検出しない）。"""
-    css_parts = []
+    return "\n".join(css for css, _ in linked_stylesheets(html, base_dir))
+
+
+def linked_stylesheets(html, base_dir):
+    """読めたローカルの stylesheet を (CSS, そのファイルの dir) で返す。CSS の url() はファイルの dir から解く。"""
+    sheets = []
     for tag in re.findall(r"<link\b[^>]*>", html, re.I):
         if not re.search(r'rel\s*=\s*["\']?stylesheet', tag, re.I):
             continue
@@ -60,10 +69,10 @@ def load_linked_css(html, base_dir):
         path = os.path.normpath(os.path.join(base_dir, href))
         try:
             with open(path, encoding="utf-8") as f:
-                css_parts.append(f.read())
+                sheets.append((f.read(), os.path.dirname(path)))
         except (OSError, UnicodeDecodeError):
             continue  # 読めないCSSは黙ってスキップ（[自己点検]に委ねる）
-    return "\n".join(css_parts)
+    return sheets
 
 
 # ---------- structural constraints ----------
@@ -110,8 +119,12 @@ def audit(path, manifest):
     with open(path, encoding="utf-8") as f:
         html = f.read()
     base_dir = os.path.dirname(os.path.abspath(path))
-    linked_css = load_linked_css(html, base_dir)
+    sheets = linked_stylesheets(html, base_dir)
+    linked_css = "\n".join(css for css, _ in sheets)
     results = check_structure(html, linked_css)
+    inline = [(css, base_dir) for css in re.findall(r"<style\b[^>]*>(.*?)</style>", html, re.I | re.S)]
+    glyph_results, glyph_notes = glyph_coverage.report(html, inline + sheets, base_dir)
+    results.extend(glyph_results)
     targets = Targets()
     targets.feed(html)
     results.append((targets.count > 0, f"HTML targets: {targets.count}"))
@@ -124,6 +137,8 @@ def audit(path, manifest):
             failed += 1
     print("  [未カバー] コントラスト: 描画後の実測（measure_render.mjs）だけが判定する。L1 の合格は文字の読みやすさを保証しない")
     print("  [未カバー] computed palette / axe / dynamic themes: L2 required")
+    for note in glyph_notes:
+        print(f"  [未カバー] {note}")
     for ident in manifest.get("coverage", {}).get("uncovered", []):
         print(f"  [未カバー] {ident}: no executed rule runner")
     print(f"  -> {len(results) - failed}/{len(results)} passed, {failed} failed")

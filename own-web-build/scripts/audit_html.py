@@ -47,6 +47,15 @@ class Targets(HTMLParser):
             self.count += 1
 
 
+def uses_external_styles(html):
+    """ページが外のスタイルを読み込むか：<link rel="stylesheet">（場所を問わない）か、src に tailwind を含む <script>。
+    どちらも無いページは、CSS をページの中にだけ書いていて、Tailwind のビルドを使えない。"""
+    for tag in re.findall(r"<link\b[^>]*>", html, re.I):
+        if re.search(r'rel\s*=\s*["\']?stylesheet', tag, re.I):
+            return True
+    return any(re.search(r'src\s*=\s*["\'][^"\']*tailwind', tag, re.I) for tag in re.findall(r"<script\b[^>]*>", html, re.I))
+
+
 def load_linked_css(html, base_dir):
     """<link rel="stylesheet" href="..."> のローカルCSSを読み、結合テキストを返す。
     http(s):// や // で始まる外部URLはスキップ（読めないため誤検出しない）。"""
@@ -173,10 +182,16 @@ def main(argv):
                 ]}, ensure_ascii=False))
                 return 2
             for page in args.files:
+                # A page that loads no stylesheet and no Tailwind script cannot use a Tailwind build: a config on its
+                # path is not this page's contract. Name it as not checked instead of stopping on another page's drift.
+                loads_styles = uses_external_styles(Path(page).read_text(encoding='utf-8'))
                 directory = Path(page).resolve().parent
                 while directory.is_relative_to(root):
                     for config in sorted(directory.glob('tailwind.config.*')):
-                        if config.is_file() and config not in seen:
+                        if not loads_styles:
+                            print(f"[未照合] tailwind config not checked: {config.relative_to(root)} "
+                                  f"({Path(page).name} loads no stylesheet and no Tailwind script)")
+                        elif config.is_file() and config not in seen:
                             seen.add(config)
                             configs.append(config)
                     if directory == root:

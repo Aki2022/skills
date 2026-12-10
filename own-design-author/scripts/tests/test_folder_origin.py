@@ -113,11 +113,11 @@ def site(project, tmp_path):
     (build / 'index.html').write_text(page)
     (build / 'assets/fonts/site.woff2').write_bytes(pinned)
 
-    def measure(*extra, page_arg='index.html', environment=True, profile='lp'):
+    def measure(*extra, page_arg='index.html', environment=True, profile='lp', viewports='375,1280', schemes='dark,light'):
         output = root / 'folder-test.json'
         output.unlink(missing_ok=True)
         argv = [NODE, str(MEASURE), page_arg, '--manifest', str(lp.path(root, 'resolved', 'web.json')), '--profile', profile,
-                '--viewports', '375,1280', '--schemes', 'dark,light', '--json', str(output)]
+                '--viewports', viewports, '--schemes', schemes, '--json', str(output)]
         if environment:
             argv += ['--environment', str(lp.path(root, 'render_environment'))]
         run = subprocess.run([*argv, *extra], cwd=root, env=env, capture_output=True, text=True)
@@ -138,6 +138,24 @@ def test_a_page_that_self_hosts_the_pinned_font_goes_green_from_the_folder(site)
     assert evidence['font_glyphs'] > 0 and evidence['fallbacks'] == [] and evidence['rejected_font_requests'] == 0
     assert evidence['font_sources'] == [{'family': os.environ.get('DESIGN_TEST_FONT_FAMILY', 'Inter'), 'sha256s': [hashlib.sha256(pinned).hexdigest()]}]
     assert data['environment']['repeat_equal'] is True
+
+
+@BROWSER
+def test_the_flags_may_name_the_environments_set_in_another_order_and_the_run_follows_the_environment(site):
+    measure, build, *_ = site                              # the environment pins 375,1280 and dark,light
+    run, data = measure('--folder', str(build), viewports='1280,375', schemes='light,dark')
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert [(r['repeat'], r['scheme'], r['width']) for r in data['runs']] == [(rep, s, w) for rep in (0, 1) for s in ('dark', 'light') for w in (375, 1280)]
+    assert data['environment']['repeat_equal'] is True
+
+
+@BROWSER
+def test_a_different_set_stops_with_the_cause_and_writes_no_report(site):
+    measure, build, *_ = site
+    run, data = measure('--folder', str(build), viewports='375,768', schemes='light,dark')
+    assert run.returncode == 2 and data is None, run.stdout + run.stderr
+    last = [line for line in run.stderr.splitlines() if line.strip()][-1]
+    assert 'viewports-mismatch' in last and '375,1280' in last and '375,768' in last, run.stderr
 
 
 @BROWSER

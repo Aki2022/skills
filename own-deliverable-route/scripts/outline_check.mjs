@@ -22,7 +22,7 @@ import { draftState, omitNeedsProblems, proofScopeProblems, askFirst, verdictOf,
 import { REQUIRED_RUNS, gateOf, readReceipts, sha256File } from './required_runs.mjs';
 import { checkFonts } from './fonts_source.mjs';
 import { loadChromium, PW_HELP } from './pw_loader.mjs';
-import { repeatedFacts, faqDuplication, faqIsDuplicative, deadActions, ungroundedPromises, FAIL_AT_SECTIONS } from './page_checks.mjs';
+import { repeatedFacts, faqDuplication, faqIsDuplicative, deadActions, ungroundedPromises, rawEmails, FAIL_AT_SECTIONS } from './page_checks.mjs';
 
 const say = (s = '') => process.stderr.write(s + '\n');
 
@@ -374,15 +374,22 @@ async function runCheck(pos, opt) {
   //     規制ありのときの external-audit（repo に関係なく必須）
   let gate;
   const designRuns = repoDir && existsSync(layerPath(repoDir, 'design_dir')) ? Object.keys(REQUIRED_RUNS) : [];
-  const requiredRuns = [...designRuns, ...(regulated.audit_required ? ['external-audit'] : [])];
+  // 走らせた監査は、規制ありでなくても拘束する（受け取り証があれば、直しも記録もされていない page-text の所見で赤になる）
+  const receiptRuns = readReceipts(opt.receipts ? resolve(opt.receipts) : null);
+  const requiredRuns = [...designRuns, ...(regulated.audit_required || receiptRuns['external-audit'] ? ['external-audit'] : [])];
   if (requiredRuns.length === 0) gate = { required: [], passed: [], passed_with_warnings: [], failed: [], unmeasured: [], status: repoDir ? 'not_required' : 'unchecked', detail: {} };
   else {
-    gate = gateOf(requiredRuns, readReceipts(opt.receipts ? resolve(opt.receipts) : null), sha256File(resolve(pagePath)));
+    gate = gateOf(requiredRuns, receiptRuns, sha256File(resolve(pagePath)));
     record('required-runs', gate.status === 'passed', gate.status === 'passed' ? `必須の検査 ${gate.required.length} 件が走った: ${gate.passed.join(', ')}${gate.passed_with_warnings.length ? `（警告つき: ${gate.passed_with_warnings.join(', ')}）` : ''}`
       : `${gate.status === 'failed' ? '赤' : '未測定'}の必須の検査: ${[...gate.failed, ...gate.unmeasured].map((n) => `${n}（${gate.detail[n]}）`).join('／')}。`
         + `${gate.unmeasured.length ? '走っていない検査は「確かめていない」で、合格にしない。理由を ledger に残し、引き渡しの先頭にそう書き、審査員を立てない（playbooks/persuade.md の 8）。' : ''}`
         + `${gate.unmeasured.includes('external-audit') ? '外部の基準の監査は、own-website-audit の報告（Target の行に page_sha256）を required_runs.mjs record … external-audit --page <html> -- node required_runs.mjs audit-report <報告> --page <html> で残す（references/outline-check.md）。' : ''}`);
   }
+
+  // 連絡先：ページに生のメールアドレスがあるとき、outline の raw_contact.allowed に許される根拠が要る（persuade-rules.md の 5）。警告だけ（落とさない）
+  const emails = rawEmails(html);
+  const rawContact = { emails: emails.count, masked: emails.masked, allowed: !!outline.rawContact?.allowed, reason: outline.rawContact?.allowed ?? null };
+  if (emails.count && !rawContact.allowed) warnings.push(`raw-contact: ページに生のメールアドレスが ${emails.count} 件ある（${emails.masked.join(', ')}）。outline に raw_contact: {allowed: <repo のガードが許している根拠>} が無い。連絡先は、公開済みの連絡ページかプライバシーポリシーの連絡先の記事へのリンクにする。repo のガードが止めるなら、例外を足さず、オーナーへの質問にする（persuade-rules.md の 5）`);
 
   // 行動の送り先：約束した先に、行動が実際にはつながっていない（同じページの印・空の href）
   const dead = deadActions(wide.actions);
@@ -413,6 +420,7 @@ async function runCheck(pos, opt) {
     build_status: draft.draft ? 'draft' : 'final', draft_reasons: draft.reasons,
     machine_gate: gate, fonts,
     regulated: { required: regulated.required, state: regulated.state, fields: regulated.fields, why: regulated.why, audit_required: regulated.audit_required },
+    raw_contact: rawContact,
     verdict: verdict.verdict, judging: verdict.judging,
     brand_core: brandCore,
     dead_actions: dead,

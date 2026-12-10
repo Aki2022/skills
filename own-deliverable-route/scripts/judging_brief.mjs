@@ -4,7 +4,7 @@
 // 渡すのは、設定の `gets` が挙げたものと、確認コードの画像・schema・prompt.md だけ。調整役のファイル
 // （identity.json・echo-key.json・page-text.txt・proof-map.json・handout.json）は、どこにも写さない。
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, cpSync, rmSync, statSync, copyFileSync } from 'node:fs';
-import { join, resolve, dirname } from 'node:path';
+import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { InputError } from './outline_lib.mjs';
 import { POLICY, JUDGES_PATH, CRITERIA_PATH, RUBRIC_PATH, readJson, norm, evaluateRun, findingKey, verifyHandout, elementProofIds, readSource, partName } from './judging_lib.mjs';
@@ -151,7 +151,7 @@ export function briefRun({ pack, out, handout = null, target = null, types = nul
         build_note: isStr(note) ? note.trim() : '', prior_findings: priorBlock(role, prior, k.detail), slice_note,
       };
       vars.common = fill(commonTemplate, vars, 'judge-prompts/_common.md');
-      plan.push({ id, role, j, folder, answer, prompt: fill(template, vars, j.prompt) });
+      plan.push({ id, role, slot: n, j, folder, answer, prompt: fill(template, vars, j.prompt) });
     }
   }
   mkdirSync(join(outAbs, 'answers'), { recursive: true });
@@ -171,9 +171,13 @@ export function briefRun({ pack, out, handout = null, target = null, types = nul
     copyNonce(pack, p.folder, p.role);
     copyFileSync(SCHEMA_PATH, join(p.folder, 'schema.json'));
     writeFileSync(join(p.folder, 'prompt.md'), p.prompt);
+    writeFileSync(join(p.folder, 'answer-path.txt'), `${p.answer}\n`);      // 返事を書く場所は、この 1 つだけ（prompt.md にも同じ絶対パスがある）
     jobs.push({ id: p.id, role: p.role, model: p.j.model, folder: p.folder, prompt: join(p.folder, 'prompt.md'), answer: p.answer });
   }
   writeFileSync(join(outAbs, 'jobs.json'), JSON.stringify(jobs, null, 2) + '\n');
+  // 名簿：この巡で返事が要る役 × 回数。ここで決める。decide は名簿にある返事だけを数え、無い返事を役と回で報告する（黙って少ない採点で集計しない）。
+  const expected = plan.map((p) => ({ id: p.id, role: p.role, slot: p.slot, file: basename(p.answer) }));
+  writeFileSync(join(outAbs, 'roster.json'), JSON.stringify({ schema: 1, expected }, null, 2) + '\n');
   return { jobs, out: outAbs };
 }
 

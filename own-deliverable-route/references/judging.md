@@ -22,7 +22,7 @@ title: 審査（説得する成果物）
 
 - **所見は候補で、確かめ役が崩そうとして崩せなかったときだけ確定する。** 画像の所見（`visual-breakage`）は、2 回以上の採点が同じ所見を挙げたとき（確かめ役は画像を見ない）。それ以外の 4 種類は、確かめ役（`vf`）が `upheld` と返したとき（`overclaim` は、返した `source_quote` がその文の引き先に機械で見つかること）。**引用がページにあるだけでは確定しない。1 回の採点が言っただけでも確定しない**（値は `assets/judging-policy.json` の `confirmation`）。同じ所見は（kind・引用か節）でまとめ、数えるのは 1 件。`r1` の `lost` の節も候補になる。
 - **確かめ役の裁定**：`refuted`（`finding-criteria.md` の「当たらない」に当たる。`rule` が要る。`support_source`・`support_quote` を書いたら、引き先にそのまま見つかること。**作った根拠では所見を消さない**＝見つからなければ棄却を受け取らず未解決）→ 数えず、`refuted_findings` に rule つきで報告。`cannot-tell`・裁定が無い・返事が無効（確認コードが違う）・機械で確かめられない裁定 → `unresolved_findings`（人が確かめる所）。
-- **ready は、確定した所見が 0 件で、候補がすべて確かめられ（棄却か、確定でない）、未解決が 0 件のとき。** 確定が 1 つでもあれば `not-ready`。候補が確かめ待ち（`--verify` なし）か未解決が残れば `unverified`（exit 1。ready と書かない）。証拠が示せない所見（引用がページに無い・引き先が無い・その役が挙げられない種類）は棄却し、報告に残す。数えない・隠さない。覚え書き（`advisories`：`proof-gap`・`unread-source`・`other`）は数えず、判定に影響しない。
+- **ready は、確定した所見が 0 件で、候補がすべて確かめられ（棄却か、確定でない）、未解決が 0 件のとき。** 確定が 1 つでもあれば `not-ready`。候補が確かめ待ち（`--verify` なし）か未解決が残れば `unverified`（exit 1。ready と書かない）。証拠が示せない所見（引用がページに無い・引き先が無い・その役が挙げられない種類）は棄却し、報告に残す。数えない・隠さない。覚え書き（`advisories`：`proof-gap`・`unread-source`・`other`）は数えず、判定に影響しない。ただし**読まれないままにしない**：`decide` が `advisory_summary`（kind・節ごとの件数）を出し、調整役は次の巡の前に読む（下の「回数と、指摘の分け方」）。
 - **点は参考値。** 各項目は採点の中央値、役の合計はその和。参考の線（70%・平均 75%・項目 2 点。`assets/judging-policy.json`）に届かない所は報告に出し、巡ごとに比べる（`decide --prev`）。**合計と中央値は合否に使わない。**
 - **水準に届かない項目（`below-standard`）だけは、点から所見になる。** 見逃しを塞ぐ項目（A1 は 2 点以下、M8 は 1 点以下。項目と線は policy の `below_standard.items`）に、有効な採点の 2 回以上が線以下を付けたら、道具が確定した所見として数える（`basis: two-scorings`）。線は、`rubric.md` のその点の条件が「公開できる形でない」と言っている最も高い点（A1 の 2 点＝ひな形か下書きに見える、M8 の 1 点＝型の節が 1 つ無い）。**ほかの項目の低い点は、これまでどおり参考値**（オーナーが受け入れたページにも 2 点の項目があった）。1 回だけなら `unconfirmed_findings`。審査員は書かない（`decide` が点から作る）。**どの項目が数えられるかは、審査員に渡す `rubric.md` に書かない**（知ると点を寄せる）。場所は、その採点の `evidence`。なぜ足したか：オーナーが出さないと言ったページ（罫線の箱だけで絵が無い版）に、見た目の審査員 2 人が A1 に 2 点を付けたのに、所見が 0 件で「not ready」と示せなかった（5 種類の所見に「崩れてはいないが公開の水準に届かない」が無かった）。**限界：オーナーが出してよいと言った基準ページがまだ無いので、この線が良いページを落とさないかは確かめていない**（下の「なぜ点で決めないか」の 2 つ目は、合計の線で起きた同じ失敗）。
 
@@ -66,7 +66,7 @@ node scripts/judging_kit.mjs render auto index.html judge-pack --ledger ledger.j
 node scripts/judging_kit.mjs handout index.html judge-pack handout --repo <repo>      # mk・tg・r1 に HTML を渡す役がいるとき
 node scripts/judging_kit.mjs verify-handout judge-pack handout/page/index.html
 node scripts/judging_kit.mjs brief judge-pack briefing --handout handout --target target.txt [--note <組んでいる間の決まり>] [--prev decision.json]
-# briefing/jobs.json の各行を、そのモデルで立てる（頼む文は prompt.md）。審査員の返事は briefing/answers/ に書かれる
+# briefing/jobs.json の各行を、そのモデルで立てる（頼む文は prompt.md）。審査員の返事は briefing/answers/ に書かれる（返事の置き場は 1 か所：briefing/answers/<役>-<n>.json。briefing/roster.json が、そろうはずの返事の一覧）
 node scripts/judging_kit.mjs verify judge-pack briefing/answers
 node scripts/judging_kit.mjs candidates briefing/answers --pack judge-pack --out verifier --handout handout --repo <repo>
 # verifier/jobs.json の確かめ役を立てる（候補が 0 件なら要らない）。返事は verifier/answers/vf-1.json
@@ -86,6 +86,7 @@ node scripts/judging_kit.mjs decide briefing/answers --pack judge-pack --repo <r
 審査員に見せる前に、`scripts/outline_check.mjs` を通す（使い方・検査の名前・終了コードは `references/outline-check.md`）。落ちたページを採点させると、全員が同じ崩れを報告して終わる。機械では見えないもの（事実を述べる文に印が付いているか）は、審査員（`mk`）と手順書 9 の読み戻しで見る。
 
 - **必須の 3 つ（pre-build・static-audit・`own-web-build` の `measure_items.py`。`measure_render.mjs` で測り、push 前の ITEMS と同じ判定もする。LP は profile `lp`）は、`ux/design/` がある repo では必須**。走らせた証は受け取り証（`required_runs.mjs record`）で、台帳の `machine_gate` に出る。**走っていなければ「未測定」で、審査員を立てない**（台帳の `judging` が `blocked`。`render` も始めない）。pre-build の終了コード 1（警告つきで続行）は台帳の `passed_with_warnings` に出る。
+- **外の基準の監査の `page-text` の所見は、審査の巡の前に片付ける**：直す（直したら監査し直す）か、`audit-dispositions.json` に `accepted`・`deferred` と理由で記録する。残っていれば `external-audit` が赤で、上の門が落ちて審査員を立てない（巡ごとに、監査がすでに挙げた所見を見つけ直さない。形は `outline-check.md`）。
 - **直す前の診断**：台帳が `blocked`（赤・未測定）・`fail`・`draft` のときも、診断のためだけに審査を回してよい。**台帳を書き換えず**、`render ... --ledger ledger.json --diagnose` で描く。結果の行は、どの状態かをそのまま書く：`diagnosis-only (machine gate red: render-measure)`／`diagnosis-only (draft)`。合格・不合格にしない（事実が無いページの点を、skill の質のせいにして読まない）。`decide` は、診断のときも ready でないときも**終了コード 1**、理由は先頭の `reasons`、確定した所見は `diagnosis` にも出る。
 
 ## 点（参考値）
@@ -95,6 +96,7 @@ node scripts/judging_kit.mjs decide briefing/answers --pack judge-pack --repo <r
 
 ## 回数と、指摘の分け方
 
+- **覚え書きは次の巡の前に読む**：`decide` の `advisory_summary`（`total`・`by_kind`・`groups`＝kind と節ごとの件数と引用）を、調整役が次の巡の前に読む。本物のミス（印の無い事実の文、読めなかった引き先など）は、その巡の直す一覧に入れる。審査員は覚え書きを所見にできないので、読まなければ誰にも拾われない。
 - 回数の上限は 3 巡。確定した所見が前の巡から減らなければ（`decide --prev` の `stalled`）、上限の前でも終える。落ちたまま終えたら、仕上がりの門でそう報告する。
 - 成果物のミス・表記：巡の中で直す。
 - 型・手順書・プラクティスの変更に及ぶ指摘：ページを直して逃げない。保留の一覧に積み、仕上がりの門で見せる。

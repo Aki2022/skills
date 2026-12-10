@@ -15,7 +15,9 @@
  * 反映されず「実際にどう見えているか」を測れない（v1 でこの誤りを踏んだ）。
  *
  * 使い方:
- *   node measure_render.mjs <url> --profile <id> --manifest ux/design/.resolved/web.json [--viewports 375,1280] [--schemes dark,light] [--json out.json] [--state '{"name":"open","steps":[{"click":"#open"}]}'] [--target-label <env or env#state>]
+ *   node measure_render.mjs <url> --profile <id> --manifest ux/design/.resolved/web.json [--viewports <widths>] [--schemes <schemes>] [--json out.json] [--state '{"name":"open","steps":[{"click":"#open"}]}'] [--target-label <env or env#state>]
+ *   --viewports / --schemes: with --environment, copy the fixed environment's `viewports` widths and `schemes` (the same set, any order: the run follows the environment's order).
+ *     A different set stops with exit 2 and one stderr line naming the cause (viewports-mismatch / schemes-mismatch print the pinned and the given values).
  *   --target-label: the gate's name for this render. Only a thin-layer repository's deviations scoped to targets read it.
  *
  * 閾値とプロファイル（当てる検査・当てない検査と理由・幅と配色）は own-design-author/references/measurement-profiles.json。
@@ -46,7 +48,7 @@ const args = process.argv.slice(2);
 const positional = (() => { for (let i = 0; i < args.length; i++) { if (args[i].startsWith("--")) { i++; continue; } return args[i]; } return undefined; })();
 let url = positional;
 if (!url) {
-  console.error(`使い方: node measure_render.mjs <url> --profile <id> --manifest ${layerRel('resolved', 'web.json')} [--viewports 375,1280]`);
+  console.error(`使い方: node measure_render.mjs <url> --profile <id> --manifest ${layerRel('resolved', 'web.json')} [--viewports <widths>]`);
   console.error(`build folder のページ（サーバーを立てない）: node measure_render.mjs <ページの相対パス> --folder <build folder> --profile <id> --manifest … --environment ${layerRel('render_environment')} --viewports … --schemes …`);
   process.exit(2);
 }
@@ -99,11 +101,11 @@ try {
   manifest = loadManifest(manifestPath);
 }
 catch { console.error('resolved manifest unavailable, invalid or stale; rerun L0'); process.exit(2); }
-const viewports = (viewportsFlag ?? profileDef.viewports.join(","))
+let viewports = (viewportsFlag ?? profileDef.viewports.join(","))
   .split(",")
   .map((v) => Number(v.trim()))
   .filter(Boolean);
-const schemes = (schemesFlag ?? profileDef.schemes.join(",")).split(",").filter(Boolean);
+let schemes = (schemesFlag ?? profileDef.schemes.join(",")).split(",").filter(Boolean);
 if (!viewports.length || !schemes.length) { console.error('zero measurement runs'); process.exit(2); }
 // The checks this profile applies; a check outside it is never evaluated and is reported as skipped with its reason.
 const applies = new Set(profileDef.applies);
@@ -756,9 +758,15 @@ let fixed=null,environment=null;
 try {
   if(flag('environment',null)){
     fixed=loadEnvironment(flag('environment',null),repoRoot,viewports,schemes);
-
+    // The flags only have to name the environment's set; the run follows the environment's own order (the order the ship contract expects).
+    viewports=fixed.config.viewports.map(v=>v.width);schemes=[...fixed.config.schemes];
   }
-} catch {console.error('fixed rendering environment unavailable or mismatched');process.exit(2);}
+} catch(error) {
+  // One line, with the cause: the launcher of a stopped measurement shows only the last stderr line.
+  const first=String(error&&error.message||'').split('\n')[0];
+  console.error(error&&error.code&&String(first).startsWith('render-environment ')||String(first).startsWith('LAYER_LAYOUT_FOREIGN_ROOT')?first:'render-environment unavailable: '+(first||'unknown cause'));
+  process.exit(2);
+}
 let browser;
 try{browser=await chromium.launch(fixed?fixedLaunchOptions(chromium):{});}
 catch{console.error('browser runtime unavailable');process.exit(2);}

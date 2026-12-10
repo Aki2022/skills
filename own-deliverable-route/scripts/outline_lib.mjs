@@ -214,7 +214,7 @@ export function parseYaml(text) {
 // ------------------------------------------------------------------ outline
 
 const PLACEHOLDER = /^<.*>$/;
-const KNOWN_TOP = new Set(['id', 'type', 'brand', 'target', 'action', 'message', 'tone', 'sections', 'variant', 'facts', 'proof_scope', 'regulated']);
+const KNOWN_TOP = new Set(['id', 'type', 'brand', 'target', 'action', 'message', 'tone', 'sections', 'variant', 'facts', 'proof_scope', 'regulated', 'raw_contact']);
 
 export function loadOutline(path) {
   let text;
@@ -256,8 +256,16 @@ export function loadOutline(path) {
     proofScope: [],
     // regulated: 規制のある分野の決定（{field, why}）。形と一覧の照合は gate_lib の regulatedDecision（名前つきの検査で落とす）
     regulated: y.regulated === undefined ? null : y.regulated,
+    // raw_contact: ページに生のメールアドレスを書いてよい理由（repo のガードが許している根拠）。{allowed: <理由>}。空・テンプレートのままは「記録なし」
+    rawContact: null,
     warnings,
   };
+  if (y.raw_contact !== null && y.raw_contact !== undefined) {
+    const rc = obj(y.raw_contact, 'raw_contact');
+    if (rc.allowed !== null && rc.allowed !== undefined && typeof rc.allowed !== 'string') fail('outline の raw_contact.allowed は文字列（理由）でなければならない');
+    const reason = (rc.allowed ?? '').trim();
+    out.rawContact = { allowed: reason && !PLACEHOLDER.test(reason) ? reason : null };
+  }
   // facts: 型が決める事実（types/<型>.md の `facts=`）ごとに、根拠の場所・「提案：質問」・「対象外：理由」のどれか 1 つ。
   if (y.facts !== null && y.facts !== undefined) {
     const f = obj(y.facts, 'facts');

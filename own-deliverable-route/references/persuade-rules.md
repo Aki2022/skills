@@ -33,3 +33,10 @@ title: 説得する成果物の手順書が引く決まり（規制のある分�
 ## 4. 提案の核の色の出どころ（手順 2）
 
 repo の提案（`ux/design/proposals/brand-core.yaml`）の色の token は、**repo の token（`ux/design/tokens/`）に既にあればそこ**、無ければ提案の token のファイル `proposals/brand-core.tokens.json` にある。後者のファイルは、色がまだ repo の token に無いときだけ在る（無いのが普通のこともある）。`colour-source` は両方を読み、台帳の `brand_core.colour_places`（`repo_tokens`・`core_tokens_file`・`unresolved` の色の数）と `proposal_tokens_file` がどちらから取ったかを書く。ファイルを書くのは提案を作る側（`own-design-author` の提案の形）で、ページ側で作らない。
+
+## 5. 運営者の連絡先（メール・電話・人名）
+
+- **つなぐ先は、すでに公開している連絡の場所**（連絡ページ・問い合わせフォーム・プライバシーポリシーの連絡窓口）。ボタンや文の中は、そこへのリンクにする（行き先の根拠は 2 と同じ）。
+- **メールアドレス・電話番号・人名を本文に直接書くのは、repo のガード（個人情報の検査など）がすでにそれを許している形のときだけ。** 許されるか分からなければ書かず、リンクにする。許す場合は outline に `raw_contact: {allowed: <許される理由 1 行>}` と書く。
+- **この skill は allowlist（ガードの例外）を提案も追加もしない。** 直接書きたい理由があるなら、オーナーへの質問（`facts.open`）に「連絡先を直接書くか、公開済みの連絡の場所につなぐか」と積んで止まる。
+- 機械：ページに生のメールアドレスがあり、outline に `raw_contact.allowed` の理由が無いと、`outline_check` が `raw-contact` の警告を出す（落とさない。控えの `raw_contact` に、件数と伏せた形が出る。`outline-check.md`）。

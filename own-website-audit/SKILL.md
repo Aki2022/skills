@@ -164,6 +164,8 @@ Use this structure:
 
 ## Findings
 ### [P0|P1|P2|P3] <short title>
+- Id: <stable id within this report, e.g. F-1>
+- Scope: <page-text | other>
 - Category: <Compliance / Marketing / SEO / Design UX / Accessibility / Technical Measurement>
 - Evidence: <specific page, element, text, screenshot, source file, or observed behavior>
 - Impact: <why this matters>
@@ -179,6 +181,8 @@ Use this structure:
 ## Suggested Next Checks
 - <Browser/device tests, Lighthouse, Search Console, Ads preview, GTM debug, legal review, etc.>
 ```
+
+Every finding carries `Id` (unique in the report) and `Scope`: `page-text` for copy on the page that the author can reword, otherwise `other`. A caller that gates on the audit reads only these two lines per finding.
 
 Keep the report evidence-based. Do not invent policy failures or metrics that were not observed. If browsing, live testing, or source access is unavailable, state the limitation and audit the available artifact.
 

@@ -9,10 +9,10 @@ L0を実行してから、工場は次を使う。L0/L1は確認不要、L2は�
 ```sh
 design-author check --repo .
 python3 <own-web-build>/scripts/audit_html.py index.html --manifest ux/design/.resolved/web.json --tailwind tailwind.config.cjs
-node <own-web-build>/scripts/measure_render.mjs <url> --profile lp --manifest ux/design/.resolved/web.json --environment ux/design/render-environment.json --viewports <render-environment.jsonのviewportsの幅を順に> --schemes <render-environment.jsonのschemesを順に> --json <report.json>
+node <own-web-build>/scripts/measure_render.mjs <url> --profile lp --manifest ux/design/.resolved/web.json --environment ux/design/render-environment.json --viewports <render-environment.jsonのviewportsの幅> --schemes <render-environment.jsonのschemes> --json <report.json>
 ```
 
-L2の`measure_render.mjs`は`--environment`・`--viewports`・`--schemes`を省かない。`--environment`を渡すと、`--viewports`は固定環境の`viewports`の`width`と、`--schemes`は`schemes`と、同じ順で同じでなければexit 2（`fixed_render.mjs`の`loadEnvironment`）。2つを省くとprofileの既定（`lp`は`375,1280`と`dark,light`）が使われ、固定環境の順が違えば同じくexit 2。例えば固定環境が`"viewports":[{"width":375,…},{"width":1280,…}]`・`"schemes":["light","dark"]`なら`--viewports 375,1280 --schemes light,dark`。build folderのページはURLの代わりにフォルダ内の相対パスと`--folder <build folder>`を渡す（`own-web-build/references/validator.md`）。`--environment`の無い単独計測は固定L2の代わりにならない（下の「描画後の実測のプロファイル」）。
+L2の`measure_render.mjs`は`--environment`・`--viewports`・`--schemes`を省かない。値は固定環境（`render-environment.json`）からそのまま写す：`--viewports`は`viewports`の`width`、`--schemes`は`schemes`。**順序は問わない**（各(scheme, viewport)の組は別の新しい文脈で描いて組ごとに判定するので、順序は結果を変えない）。同じ集合ならどの順でも受け付け、実行は固定環境の順で行う（`runs`もその順）。集合が違えばexit 2で、最後のstderr行が`viewports-mismatch`か`schemes-mismatch`と、固定環境の値・渡した値を出す（`fixed_render.mjs`の`loadEnvironment`）。2つを省くとprofileの既定（`lp`は`375,1280`と`dark,light`）が使われ、固定環境と集合が違えば同じくexit 2。exit 2の原因は他に`environment-location`（固定環境のファイルがrepoのものでない）・`environment-unreadable`・`environment-schema`・`fonts-missing`・`fonts-mismatch`があり、それぞれ1行で名指しする。build folderのページはURLの代わりにフォルダ内の相対パスと`--folder <build folder>`を渡す（`own-web-build/references/validator.md`）。`--environment`の無い単独計測は固定L2の代わりにならない（下の「描画後の実測のプロファイル」）。
 
 consumerはマニフェストの入力ハッシュを現行のux/design/と照合し（IAモジュールを宣言したrepoでは、IAの入力である docs/dictionary/*.json も照合する）、中央の判定policyと宣言したIA resolverのdigestも照合する。変更・追加・削除後の古い生成物を使わない。
 DTCGの再解決はしない。L1はブラウザを使わず、L2は既存のPlaywright環境を使う。
@@ -330,10 +330,10 @@ service workerはブロックし、各組合せを新しいcontextで実行す�
 環境指紋・実字体・glyph件数・時計・画素hashを結果JSONへ残し、終了時に環境設定とフォント・runtimeを再照合する。
 
 ```sh
-node <own-web-build>/scripts/measure_render.mjs <url> --profile lp --manifest ux/design/.resolved/web.json --environment ux/design/render-environment.json --viewports <render-environment.jsonのviewportsの幅を順に> --schemes <render-environment.jsonのschemesを順に> --json ux/design/.resolved/l2.json
+node <own-web-build>/scripts/measure_render.mjs <url> --profile lp --manifest ux/design/.resolved/web.json --environment ux/design/render-environment.json --viewports <render-environment.jsonのviewportsの幅> --schemes <render-environment.jsonのschemes> --json ux/design/.resolved/l2.json
 ```
 
-viewports/schemesの順序と集合もpinに一致必須。ブラウザ版・フォントhash・環境欠落はexit 2、
+viewports/schemesの集合はpinに一致必須（順序は問わない。実行は固定環境の順）。ブラウザ版・フォントhash・環境欠落はexit 2、
 測定の不一致や実fallbackはexit 1。API一次資料は[時計](https://playwright.dev/docs/clock)と
 [CDP字体情報](https://chromedevtools.github.io/devtools-protocol/tot/CSS/#method-getPlatformFontsForNode)。
 実ブラウザfixtureの追加条件はDESIGN_TEST_FONTに既存Inter woff2のパスを渡すこと。通常lintのskipを実測と報告しない。

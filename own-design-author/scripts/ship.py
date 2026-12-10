@@ -39,9 +39,14 @@ def json_command(argv,root,env):
     result=subprocess.run(argv,cwd=root,env=env,capture_output=True,text=True)
     try:data=json.loads(result.stdout)
     except (ValueError,TypeError) as exc:raise ValueError('invalid validation JSON') from exc
-    if not isinstance(data,dict) or type(data.get('exit_code')) is not int or data['exit_code']!=result.returncode or result.returncode not in (0,1,2):
+    if not isinstance(data,dict) or type(data.get('exit_code')) is not int or data['exit_code']!=result.returncode or result.returncode not in (0,1,2,3):  # 3: validation.json is an input error (web_check)
         raise ValueError('validation exit status mismatch')
     return data
+
+
+def validation_errors(web):
+    """What a failed design-check run tells the person who pushed: an input error (exit 3) carries its own message, the rest one generic line."""
+    return web['errors'] if web.get('exit_code')==3 and web.get('errors') else ['L0/L1/L2 validation failed']
 
 
 def command(argv,root,env,*,purpose="ship"):
@@ -152,7 +157,7 @@ def gate(root,name,channel,catalogs,*,deploy=False,source_commit=None,predicted=
         validator=bound_env.get('DESIGN_CHECK_COMMAND') or str(SCRIPT/'design-check')
         web=json_command([validator,'--repo',str(root),'--catalog-dir',str(catalogs)],root,bound_env)
         if web['exit_code'] not in (0,1) or web.get('errors'):
-            return {'exit_code':2,'errors':['L0/L1/L2 validation failed'],'validation':web}
+            return {'exit_code':2,'errors':validation_errors(web),'validation':web}
         evidence=validate_web_result(root,web,bound_urls)
         if any(process.poll() is not None for process in processes):raise ValueError('bound render server exited during validation')
     if clean_commit(root)!=(commit,tree) or (not local and artifact_hashes(root,channel['artifacts'])!=before):

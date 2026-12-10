@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run real L0 -> L1 -> L2. Rendering requires caller authorization before invocation."""
+"""Run real L0 -> L1 -> L2. Rendering requires caller authorization before invocation. Exit 3: validation.json is an input error (named, not a rendering failure)."""
 import argparse
 import copy
 import json
@@ -15,7 +15,7 @@ import measurement_profiles
 import thin_layer
 from design_author import check_design, git_root, inside, read_data, CATALOG
 from reporting import empty_report,stage,skip
-from page_inventory import check_pages
+from page_inventory import check_pages, PAGES_REQUIRED, PAGES_OPTIONAL
 from afm_judge import judge, AfmUnavailable
 from item_checks import L2_GATED
 
@@ -26,9 +26,52 @@ def layer_file(root,key):
     return inside(layers,PurePosixPath(layer_paths.rel(key)).relative_to(layer_paths.LAYERS_ROOT))
 
 
-def validation_endpoint(row):
-    if not isinstance(row,dict) or not {'env'}<=set(row)<={'env','profile','states','measurement_hosts'} or not isinstance(row.get('env'),str):
-        raise ValueError('rendering URL must name an environment variable, an optional profile, optional states and optional measurement hosts')
+class ValidationInputError(ValueError):
+    """validation.json cannot be read as written: a key in the wrong place, an unusable row or host. An input error (exit 3),
+    never the rendering-endpoint line: the message names the key or row and where the fix goes."""
+
+
+# The keys validation.json may carry: what the readers consume, what the real files use and what the fixtures write.
+TOP_REQUIRED=('schema_version','html','urls','viewports','schemes')
+TOP_OPTIONAL=('pages','parallel')
+ROW_KEYS=('env','profile','states','measurement_hosts')
+
+
+def key_home(key):
+    """Where a key that validation.json knows belongs ('in a urls[] row'), or None for a key it does not know."""
+    if key in ROW_KEYS:return 'in a urls[] row'
+    if key in TOP_REQUIRED+TOP_OPTIONAL:return 'at the top level'
+    if key in PAGES_REQUIRED+PAGES_OPTIONAL:return 'in pages'
+    return None
+
+
+def unknown_key(key,place,allowed):
+    home=key_home(key)
+    return f'unknown key "{key}" {place}; '+(f'{key} belongs {home}' if home else 'allowed: '+', '.join(allowed))
+
+
+def check_row(row,ref):
+    """One `urls[]` row: an object of known keys that names its environment variable. `ref` says which row (urls[2])."""
+    if not isinstance(row,dict):raise ValidationInputError(f'{ref}: a row is an object such as {{"env": "DESIGN_WEB_URL"}}')
+    for key in row:
+        if key not in ROW_KEYS:raise ValidationInputError(unknown_key(key,'in '+ref,ROW_KEYS))
+    if not isinstance(row.get('env'),str):raise ValidationInputError(f'{ref}: "env" must name an environment variable (a string)')
+
+
+def check_validation_keys(config):
+    """The reader of validation.json: unknown keys (top level and rows), missing keys and unusable rows are input errors that say what and where."""
+    if not isinstance(config,dict):raise ValidationInputError('the file must be a JSON object')
+    for key in config:
+        if key not in TOP_REQUIRED+TOP_OPTIONAL:raise ValidationInputError(unknown_key(key,'at the top level',TOP_REQUIRED+TOP_OPTIONAL))
+    missing=[k for k in TOP_REQUIRED if k not in config]
+    if missing:raise ValidationInputError('missing key '+', '.join(f'"{k}"' for k in missing)+' at the top level')
+    if config['schema_version']!=1:raise ValidationInputError('schema_version must be 1')
+    if isinstance(config['urls'],list):
+        for index,row in enumerate(config['urls']):check_row(row,f'urls[{index}]')
+
+
+def validation_endpoint(row,ref='urls[]'):
+    check_row(row,ref)
     # A row without a profile means the registry's endpoint default (kept so older validation files still read); the
     # profile ids themselves are the registry's, never spelled here.
     profile=row.get('profile',measurement_profiles.load()['endpoint_default'])
@@ -36,11 +79,12 @@ def validation_endpoint(row):
     return row['env'],profile
 
 
-def validation_hosts(row):
-    """The measurement hosts a rendering URL declares (the page's tag hosts; the outline's `measurement.hosts` is their source), or None.
+def validation_hosts(row,ref='urls[]'):
+    """The measurement hosts a rendering URL declares (the page's tag hosts; the outline's `measurement.hosts` must equal them: own-infoarch-author's check), or None.
     An unusable list is an error: a declared host that is silently dropped would send the tag to the network at push time."""
     if 'measurement_hosts' not in row:return None
-    return measurement_hosts.parse_host_list(row['measurement_hosts'])
+    try:return measurement_hosts.parse_host_list(row['measurement_hosts'])
+    except ValueError as error:raise ValidationInputError(f'{ref}: {error}') from error
 
 
 def host_field(hosts):
@@ -82,18 +126,21 @@ def state_steps(steps):
 def render_targets(config):
     """Every render the gate runs: each URL as declared, then each of its named states as `<env>#<state>`."""
     targets=[]
-    for row in config['urls']:
-        env,profile=validation_endpoint(row)
-        hosts=validation_hosts(row)
+    for index,row in enumerate(config['urls']):
+        ref=f'urls[{index}]'
+        env,profile=validation_endpoint(row,ref)
+        hosts=validation_hosts(row,ref)
         targets.append({'label':env,'env':env,'profile':profile,'state':None,**host_field(hosts)})
         states=row.get('states')
         if states is None:continue
         if not isinstance(states,dict) or not states:
-            raise ValueError('states must name at least one state')
+            raise ValidationInputError(f'{ref}: states must name at least one state')
         for name,steps in states.items():
             if not isinstance(name,str) or not STATE_NAME.fullmatch(name):
-                raise ValueError('state names use lowercase letters, digits and hyphens')
-            targets.append({'label':env+'#'+name,'env':env,'profile':profile,'state':{'name':name,'steps':state_steps(steps)},**host_field(hosts)})
+                raise ValidationInputError(f'{ref}: state names use lowercase letters, digits and hyphens')
+            try:steps=state_steps(steps)
+            except ValueError as error:raise ValidationInputError(f'{ref}: state "{name}": {error}') from error
+            targets.append({'label':env+'#'+name,'env':env,'profile':profile,'state':{'name':name,'steps':steps},**host_field(hosts)})
     return targets
 
 
@@ -297,8 +344,7 @@ def main():
             report['errors']=l0['errors']
             print(json.dumps(report,ensure_ascii=False));return 2
         config=read_data(layer_file(root,'validation'))
-        if not isinstance(config,dict) or set(config)-{'pages','parallel'}!={'schema_version','html','urls','viewports','schemes'} or config['schema_version']!=1:
-            raise ValueError('invalid validation configuration')
+        check_validation_keys(config)
         parallel=config.get('parallel',1)
         if type(parallel) is not int or parallel<1:raise ValueError('validation parallel must be a positive integer')
         inventory=check_pages(root,config)
@@ -435,6 +481,10 @@ def main():
         report['exit_code']=2
         report['errors'].append(str(error))
         report['report']['missing'].append({'id':'layout','reason':'repository layout not readable by this version'})
+    except ValidationInputError as error:  # an input error, named before the catch-all below folds it into the rendering-endpoint line
+        report['exit_code']=3
+        report['errors'].append('validation input error in validation.json: '+str(error))
+        report['report']['missing'].append({'id':'validation-input','reason':report['errors'][-1]})
     except (ValueError,OSError,KeyError,TypeError):
         report['errors'].append('validation input, runtime dependency or rendering endpoint unavailable')
         report['report']['missing'].append({'id':'validation','reason':'input, runtime dependency or rendering endpoint unavailable'})

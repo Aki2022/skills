@@ -166,6 +166,10 @@ v5 の木（旧い名前 `info_arch.yaml` の版 3（今の置き場所は `ux/p
 | IA_APPROVALS_INVALID | `ux/approvals.yaml` が読めない・symlink・design の `verify_rows` を通らない（重複キー・項目の過不足・承認者・日付・ハッシュ）。何も承認済みとして数えない |
 | IA_PAGES_OUTPUT_NOT_INVENTORIED（警告） | 出荷チャネルの HTML の成果物が、ux/design/validation.json の pages（covered・excluded）に無い（design の検査が見ていない） |
 | IA_PAGES_OUTPUT_EXCLUDED_BY_DESIGN（info） | design が対象外にした成果物。IA の検査は続ける（ページの宣言は一本化しない。ADR-20261115-design-ia-two-skills-shared-base） |
+| IA_MEASUREMENT_HOSTS_DRIFT | outline（`directions/<id>.yaml`）の `measurement.hosts` と、その成果物を描く validation.json の `urls[]` の行の `measurement_hosts` が違う。outline のみ・validation.json のみのホストを名指す。outline に `measurement` が無ければ宣言なし（行にホストがあれば食い違い）。対応は、台本の id＝outline の id、台本の HTML の成果物＝`pages.covered` のキー、その URL の env＝行 |
+| IA_MEASUREMENT_HOSTS_MALFORMED | `urls[]` の行の `measurement_hosts` が、ホストの規則（own-design-author の `measurement_hosts.py`）を満たさない。両側に同じ不正なホストがあっても、等しいとして通さない（比べない）。outline 側は `IA_SCHEMA` |
+| IA_MEASUREMENT_HOSTS_NO_ROW（警告） | outline がホストを宣言しているが、validation.json のどの行もそのページを描かない（pre-push は突き合わせない） |
+| IA_MEASUREMENT_HOSTS_ROW_UNPAIRED（警告） | 行にホストがあるが、それを宣言する outline が無い（理由と同意の場所を持つ宣言が無い） |
 | IA_NO_CHANNELS / IA_NO_OUTLINES / IA_CHANNEL_NAME / IA_CHANNEL_FILE / IA_OUTLINE_FILE / IA_OUTLINE_ID | 対象 0 件・名前の不一致・読まれないファイル |
 | IA_OUTLINE_CHANNEL / IA_OUTLINE_OUTPUT_UNDECLARED | 宣言の無いチャネル・チャネルの outputs に一致しない成果物 |
 | IA_OUTLINE_REF_BROKEN / IA_OUTLINE_REF_EMPTY | 台本の参照切れ（メッセージ・比べる相手・文案の `refs`・固定値）（墓標なら先を案内）・空欄の原子を参照（参照の表は `check.outline_refs` の 1 か所） |

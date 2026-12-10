@@ -15,6 +15,8 @@ import subprocess
 from urllib.parse import urlsplit
 
 MISSING = 'page inventory not declared; pages outside validation.json are not detected'
+PAGES_REQUIRED = ('sources', 'covered', 'excluded')
+PAGES_OPTIONAL = ('routes',)  # the keys of validation.json `pages`: web_check names a misplaced key by them
 
 
 def _files(root, pattern):
@@ -67,7 +69,7 @@ def check_pages(root, config, paths=None):
     pages = config.get('pages')
     if pages is None:
         return {'errors': [], 'warnings': [MISSING], 'pages': 0}
-    if not isinstance(pages, dict) or not {'sources', 'covered', 'excluded'} <= set(pages) <= {'sources', 'covered', 'excluded', 'routes'}:
+    if not isinstance(pages, dict) or not set(PAGES_REQUIRED) <= set(pages) <= set(PAGES_REQUIRED + PAGES_OPTIONAL):
         return {'errors': ['page inventory must declare sources, covered and excluded (and optionally routes)'], 'warnings': [], 'pages': 0}
     routes = pages.get('routes', {})
     if not isinstance(routes, dict) or any(not isinstance(v, str) or not v.startswith('/') for v in routes.values()):

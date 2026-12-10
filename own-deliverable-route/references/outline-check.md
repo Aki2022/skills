@@ -184,7 +184,7 @@ measurement:
 - **ホストは完全一致**（サブドメインは別のホスト）。宣言が通す範囲を狭く保つため、ワイルドカードは使えない。タグが実際に呼ぶホストを 1 つずつ書く。
 - **3 つとも要る**。`reason`・`consent` が無い、`consent` が場所でない、ホストが裸のホスト名でないと宣言は無効で、そのホストへのリクエストも未宣言として落ちる。`--repo` があれば `consent` の repo のパスは実在しなければ落ちる（根拠の読み方は `facts` と同じ 1 つ）。
 - **使わないホストは宣言しない**：どの幅でも呼ばれない宣言は古い宣言として落ちる。この検査が見るのは読み込み時の通信だけで、同意の後に読み込むタグのホストは見えない（宣言しない。同意の仕組みは `reason` に書く）。
-- **描画にも同じ宣言を渡す**：`measure_items.py`・`measure_render.mjs` に `--measurement-hosts <a,b>`（`--environment` と一緒に。outline の `hosts` と同じ値）。宣言したホストは空の応答を返してネットワークへ出さず（測定がタグに左右されない）、回数を報告の `measurement` に残す。宣言していない外のホストは止めて、失格 `undeclared-remote-request`。push 前の描画には、`validation.json` の URL の行に `measurement_hosts: [<同じホスト>]` を書く（書かないと、push 前の描画はタグをネットワークへ出す）。outline と 2 つの値は人が合わせる（機械で突き合わせていない）。`static-audit`（`audit_html.py`）はホストを見ないので、宣言したタグでは止まらない。
+- **描画にも同じ宣言を渡す**：`measure_items.py`・`measure_render.mjs` に `--measurement-hosts <a,b>`（`--environment` と一緒に。outline の `hosts` と同じ値）。宣言したホストは空の応答を返してネットワークへ出さず（測定がタグに左右されない）、回数を報告の `measurement` に残す。宣言していない外のホストは止めて、失格 `undeclared-remote-request`。push 前の描画には、`validation.json` の `urls[]` の行（その URL を描く行。トップレベルではない）に `measurement_hosts: [<同じホスト>]` を書く（書かないと、push 前の描画はタグをネットワークへ出す）。outline と行の 2 つは、`infoarch-author check`（push 前の L0 でも走る）が同じ集合かを突き合わせ、片方だけのホストと書き方の不正を名指しで落とす（`IA_MEASUREMENT_HOSTS_DRIFT`・`IA_MEASUREMENT_HOSTS_MALFORMED`）。outline に `measurement` が無いなら宣言なしで、行にホストがあれば食い違い。`static-audit`（`audit_html.py`）はホストを見ないので、宣言したタグでは止まらない。
 
 イベントの名前は id だけから作る。節が見られた：`<outline の id>.<節の id>.view`。主の行動が押された：`<outline の id>.<行動の id>.click`（どの節のボタンかは、property の `section` に入れる）。
 

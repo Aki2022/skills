@@ -21,6 +21,7 @@ from pathlib import Path
 
 import common  # noqa: F401  (puts the sibling skills' scripts on sys.path)
 import layer_paths
+import measurement_hosts  # own-design-author's: the one host rule (a sibling of layer_paths on sys.path)
 import blueprint
 import dictionary
 import direction
@@ -340,6 +341,73 @@ def check_pages(m, report):
                            f'{oid}: 出荷される {out} が {layer_paths.rel("validation")} の pages（covered・excluded）に無い。design の検査が見ていない', rel)
 
 
+# ---- the outline's measurement hosts against validation.json (one set, written in two places) ----------------------
+
+def _names(hosts):
+    return ', '.join(hosts) if hosts else '(なし)'
+
+
+def check_measurement_hosts(m, report):
+    """The outline's `measurement.hosts` and the `measurement_hosts` of every validation.json row that renders its page are one set.
+
+    The pre-push render reads the row, the route's checks and the build-time render read the outline: written twice, they drift.
+    The outline is the page's declaration (hosts, reason, consent), so an outline with no `measurement` declares no hosts and a row
+    that lists some differs from it. A row's list is held to the host rule first (a malformed list is never compared). The pairing is
+    the page inventory's: the outline's id is its script's id, the script's HTML outputs are `pages.covered` keys, their URL envs
+    name the `urls[]` rows. An outline with hosts that no row renders, and a row with hosts that no outline pairs, are warnings
+    (nothing compares them), never a silent pass."""
+    path = layer_paths.path(m.root, 'validation')
+    if not path.is_file():
+        return
+    try:
+        config = json.loads(path.read_text(encoding='utf-8'))
+    except ValueError:
+        return  # design's own check reports a malformed validation.json
+    rows = config.get('urls') if isinstance(config, dict) else None
+    if not isinstance(rows, list):
+        return
+    vrel = layer_paths.rel('validation')
+    pages = config.get('pages') if isinstance(config.get('pages'), dict) else {}
+    covered = pages.get('covered') if isinstance(pages.get('covered'), dict) else {}
+    named = [(i, r) for i, r in enumerate(rows) if isinstance(r, dict) and 'measurement_hosts' in r]
+    usable, by_env = {}, {}
+    for i, r in enumerate(rows):
+        if isinstance(r, dict) and isinstance(r.get('env'), str):
+            by_env.setdefault(r['env'], []).append((i, r))
+    for i, r in named:
+        try:
+            usable[i] = measurement_hosts.parse_host_list(r['measurement_hosts'])
+        except ValueError as exc:
+            report.add('fail', 'IA_MEASUREMENT_HOSTS_MALFORMED', f'{vrel} の urls[{i}]（{r.get("env")}）: {exc}', vrel)
+    paired = set()
+    for did, (drel, d) in sorted(m.directions.items()):
+        declared = (d.get('measurement') or {}).get('hosts') or []
+        script = m.outlines.get(did)
+        outputs = [out for out in (script[1]['outputs'] if script else []) if out.lower().endswith(HTML_SUFFIXES)]
+        envs = list(dict.fromkeys(e for out in outputs for e in (covered.get(out) or []) if isinstance(e, str) and e != 'html'))
+        paired_rows = [(i, r) for env in envs for i, r in by_env.get(env, [])]
+        if not paired_rows:
+            if declared:
+                report.add('warn', 'IA_MEASUREMENT_HOSTS_NO_ROW',
+                           f'{did}: outline の measurement.hosts（{_names(declared)}）を、{vrel} のどの urls[] の行も描かない。pre-push はこの宣言と突き合わせない', drel)
+            continue
+        for i, r in paired_rows:
+            paired.add(i)
+            if i in {n for n, _ in named} and i not in usable:
+                continue  # malformed: reported above, not compared
+            mine = usable.get(i, [])
+            only_outline, only_row = sorted(set(declared) - set(mine)), sorted(set(mine) - set(declared))
+            if only_outline or only_row:
+                note = '' if declared else '（outline に measurement が無い＝宣言なし。計測タグを入れるなら outline の measurement に hosts・reason・consent を書く）'
+                report.add('fail', 'IA_MEASUREMENT_HOSTS_DRIFT',
+                           f'{did}: outline の measurement.hosts と {vrel} の urls[{i}]（{r["env"]}）の measurement_hosts が違う。'
+                           f'outline のみ: {_names(only_outline)}／validation.json のみ: {_names(only_row)}。同じ集合に揃える{note}', drel)
+    for i in sorted(set(usable) - paired):
+        report.add('warn', 'IA_MEASUREMENT_HOSTS_ROW_UNPAIRED',
+                   f'{vrel} の urls[{i}]（{rows[i].get("env")}）の measurement_hosts（{_names(usable[i])}）に対応する outline が無い。'
+                   'outline の measurement（hosts・reason・consent）に宣言し、描画する URL の pages.covered に載せる', vrel)
+
+
 # ---- expiry ------------------------------------------------------------------------------
 
 # INFO_ARCH.md is prose that refers to atoms by id and holds no value (SPEC-information-architecture-standardization,
@@ -446,6 +514,7 @@ def check(root, date):
     check_blueprint(m, report, approved, rows)
     check_expiry(m, report, date)
     check_pages(m, report)
+    check_measurement_hosts(m, report)
     check_info_arch_refs(m, report)
     # The script side (channels, outlines = scripts, blocks) and the blueprint side (screens, items) are counted apart: a product
     # UI has screens and items and no outline, a deliverable has outlines and no blueprint. The bridge (ia_module) refuses

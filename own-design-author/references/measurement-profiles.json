@@ -103,6 +103,9 @@
     "render-execution-failed": {
       "lane": "fail"
     },
+    "undeclared-remote-request": {
+      "lane": "fail"
+    },
     "fold-cta": {
       "lane": "fail"
     },
@@ -159,6 +162,7 @@
         "font-fallback",
         "render-environment-mismatch",
         "render-execution-failed",
+        "undeclared-remote-request",
         "fold-cta",
         "contrast-over-image",
         "image-sunk",
@@ -206,6 +210,7 @@
         "font-fallback",
         "render-environment-mismatch",
         "render-execution-failed",
+        "undeclared-remote-request",
         "contrast-over-image",
         "image-sunk",
         "image-unverified",

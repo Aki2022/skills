@@ -18,7 +18,8 @@ import { pathToFileURL } from 'node:url';
 import { InputError, loadOutline, loadTypeSections, expectedSections, scanColours, diffLedgers, checkFacts, DEFAULT_TYPES_DIR } from './outline_lib.mjs';
 import { resolveBrandCore, colourLiterals, normaliseColour } from './brand_source.mjs';
 import { layerPath, layerRel } from '../../own-design-author/scripts/layer_paths.mjs';
-import { draftState, omitNeedsProblems, proofScopeProblems, askFirst, verdictOf, factCheck, shipState, proofRefs, regulatedDecision } from './gate_lib.mjs';
+import { draftState, omitNeedsProblems, proofScopeProblems, askFirst, verdictOf, factCheck, shipState, proofRefs, regulatedDecision, measurementDecision } from './gate_lib.mjs';
+import { classify, stubFor } from '../../own-design-author/scripts/measurement_hosts.mjs';
 import { REQUIRED_RUNS, gateOf, readReceipts, sha256File } from './required_runs.mjs';
 import { checkFonts } from './fonts_source.mjs';
 import { loadChromium, PW_HELP } from './pw_loader.mjs';
@@ -68,12 +69,19 @@ function runDiff(pos) {
 const norm = (s) => (s ?? '').replace(/\s+/g, ' ').trim();
 const head = (s, n = 40) => norm(s).slice(0, n);
 
-async function measure(browser, url, width, height) {
+// declared: outline の measurement.hosts（宣言が完全なときだけ）。宣言したホストへのリクエストは、ネットワークへ出さず空の応答で返して数える。
+// それ以外の外へのリクエストは、止めて external に数える（宣言していない）。
+async function measure(browser, url, width, height, declared = new Set()) {
   const page = await browser.newPage({ viewport: { width, height } });
-  const external = [], failedImages = [], failedFonts = [];
+  const external = [], failedImages = [], failedFonts = [], measurementHits = {};
   await page.route('**/*', (r) => {
     const u = r.request().url();
     if (/^(file|data|blob|about):/i.test(u)) return r.continue();
+    const c = classify(u, declared);
+    if (c.kind === 'declared') {
+      measurementHits[c.host] = (measurementHits[c.host] ?? 0) + 1;
+      return r.fulfill(stubFor(r.request().resourceType()));
+    }
     external.push(u);
     return r.abort();
   });
@@ -185,7 +193,7 @@ async function measure(browser, url, width, height) {
     };
   });
   await page.close();
-  return { ...dom, external, failedImages, failedFonts };
+  return { ...dom, external, failedImages, failedFonts, measurementHits };
 }
 
 async function runCheck(pos, opt) {
@@ -202,10 +210,13 @@ async function runCheck(pos, opt) {
   let browser;
   try { browser = await chromium.launch(); } catch (e) { throw new InputError(`ブラウザを起動できない: ${String(e.message).split('\n')[0]}。ブラウザ本体は playwright 自身の共有キャッシュにある（${PW_HELP}）`); }
   const url = pathToFileURL(resolve(pagePath)).href;
+  // 計測タグのホストの宣言（outline の measurement）。不完全な宣言は何も宣言していないのと同じ（そのホストへのリクエストも未宣言として落とす）
+  const measurementDecl = measurementDecision(outline.measurement, { repoDir });
+  const declaredHosts = new Set(measurementDecl.state === 'declared' ? measurementDecl.hosts : []);
   let wide, narrow;
   try {
-    wide = await measure(browser, url, 1280, 800);
-    narrow = await measure(browser, url, 375, 700);
+    wide = await measure(browser, url, 1280, 800, declaredHosts);
+    narrow = await measure(browser, url, 375, 700, declaredHosts);
   } finally { await browser.close(); }
 
   if (wide.sections.length === 0) throw new InputError('節の印（data-section）が 1 つも無い。印の無いページは検査できない（合格にしない）');
@@ -251,9 +262,17 @@ async function runCheck(pos, opt) {
   const bad = [...new Set([...wide.images, ...narrow.images].filter((i) => !i.ok).map((i) => i.src.slice(0, 60)).concat(wide.failedImages, narrow.failedImages))];
   record('images', bad.length === 0, bad.length ? `読み込めない画像: ${bad.join(', ')}` : `画像 ${wide.images.length} 枚すべて読み込めた`);
 
-  // 5. 外のネットワーク
+  // 5. 外のネットワーク：宣言していないホストへのリクエストが 0。宣言（outline の measurement）は、完全で、実際に呼ばれているものだけが通る
   const ext = [...new Set([...wide.external, ...narrow.external])];
-  record('network', ext.length === 0, ext.length ? `外へのリクエスト ${ext.length} 件: ${ext.slice(0, 3).map((u) => u.slice(0, 80)).join(', ')}` : '外へのリクエスト 0');
+  const hits = Object.fromEntries([...declaredHosts].map((h) => [h, { wide: wide.measurementHits[h] ?? 0, narrow: narrow.measurementHits[h] ?? 0 }]));
+  const stale = [...declaredHosts].filter((h) => hits[h].wide + hits[h].narrow === 0);
+  const netProblems = [];
+  if (measurementDecl.state === 'invalid') netProblems.push(`計測の宣言（measurement）が不完全で、何も宣言していない扱い: ${measurementDecl.problems.join('／')}`);
+  if (ext.length) netProblems.push(`宣言していない外へのリクエスト ${ext.length} 件: ${ext.slice(0, 3).map((u) => u.slice(0, 80)).join(', ')}${measurementDecl.state === 'none' ? '（計測タグなら outline の measurement に、ホスト・理由・同意の場所を宣言する。references/outline-check.md）' : ''}`);
+  if (stale.length) netProblems.push(`宣言したホストが使われていない（古い宣言）: ${stale.join(', ')}（ページが呼ばないホストは宣言から消す）`);
+  const hitText = Object.entries(hits).map(([h, n]) => `${h} 1280px ${n.wide}・375px ${n.narrow}`).join(' / ');
+  record('network', netProblems.length === 0, netProblems.length ? netProblems.join('／')
+    : declaredHosts.size ? `外へのリクエスト 0（宣言した計測ホストへは空の応答を返し、ネットワークへ出していない: ${hitText}）` : '外へのリクエスト 0');
 
   // 6. data-proof の中身
   const emptyProofs = wide.proofs.filter((p) => proofRefs(p.source).length === 0);
@@ -376,7 +395,7 @@ async function runCheck(pos, opt) {
   const designRuns = repoDir && existsSync(layerPath(repoDir, 'design_dir')) ? Object.keys(REQUIRED_RUNS) : [];
   // 走らせた監査は、規制ありでなくても拘束する（受け取り証があれば、直しも記録もされていない page-text の所見で赤になる）
   const receiptRuns = readReceipts(opt.receipts ? resolve(opt.receipts) : null);
-  const requiredRuns = [...designRuns, ...(regulated.audit_required || receiptRuns['external-audit'] ? ['external-audit'] : [])];
+  const requiredRuns = [...designRuns, ...(regulated.audit_required || receiptRuns['external-audit'] ? ['external-audit'] : []), ...(receiptRuns['deploy-layout'] ? ['deploy-layout'] : [])];
   if (requiredRuns.length === 0) gate = { required: [], passed: [], passed_with_warnings: [], failed: [], unmeasured: [], status: repoDir ? 'not_required' : 'unchecked', detail: {} };
   else {
     gate = gateOf(requiredRuns, receiptRuns, sha256File(resolve(pagePath)));
@@ -421,6 +440,7 @@ async function runCheck(pos, opt) {
     machine_gate: gate, fonts,
     regulated: { required: regulated.required, state: regulated.state, fields: regulated.fields, why: regulated.why, audit_required: regulated.audit_required },
     raw_contact: rawContact,
+    measurement: { state: measurementDecl.state, hosts: hits, reason: measurementDecl.reason, consent: measurementDecl.consent, undeclared: ext, stale, problems: measurementDecl.problems },
     verdict: verdict.verdict, judging: verdict.judging,
     brand_core: brandCore,
     dead_actions: dead,

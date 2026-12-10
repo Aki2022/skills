@@ -49,7 +49,7 @@ repo では `ux/infoarch/directions/<成果物の id>.yaml` に置く（手順�
 | `action` | `data-action` が outline の `action.id` のボタンが、1280px と 375px のそれぞれで、ヘッダー（節の印の外）を除いて見える状態で N 以上。ボタンの文言（`value` か本文）が `action.label` と同じ |
 | `overflow` | 1280px と 375px で、横のはみ出しが 0 |
 | `images` | 画像がすべて読み込める（遅延読み込みの画像も含めて確かめる） |
-| `network` | 外のネットワークへのリクエストが 0（`file:` `data:` `blob:` 以外は止めて数える） |
+| `network` | 宣言していない外のホストへのリクエストが 0（`file:` `data:` `blob:` `about:` 以外は止めて数える）。計測タグのホストは outline の `measurement` で宣言する（「計測の宣言と名前」）。宣言が不完全・宣言したホストが 1280px でも 375px でも呼ばれていない（古い宣言）・未宣言のホストへのリクエストが残る、のどれでも落ちる。宣言したホストへは空の応答を返し（ネットワークへ出さない）、ホストごとの回数を行と控えの `measurement.hosts` に残す |
 | `proof-nonempty` | `data-proof` の値がすべて空でない（空白だけも空） |
 | `colour-by-name` | 色の書き直しが、custom property の定義の外に無い（下） |
 | `core-order` | `--repo` があるとき。使った核が、`ux/design/brand-core.yaml`（記録）→ `ux/design/proposals/brand-core.yaml`（提案）→ 作業フォルダの案、の順で決まっている。repo に核があるのに、作業フォルダに内容の違う `brand-core.yaml` か、提案値の token（記録があるとき）がある＝別の核・新しい色を起こしている、と落ちる |
@@ -90,6 +90,7 @@ node scripts/outline_check.mjs auto outline.yaml index.html --repo <repo> --rece
 - **ページは build folder の中の相対パス**（`index.html`）。`--folder <build folder>` で、測定が build folder を自分で配る（合成の origin `https://build.invalid`。サーバーは立てず、ポートも使わない。`judging.md` の「ローカルのサーバーも立てない」と両立する）。**`file://` の URL は固定環境で測れない**（フォントを URL で照らすので、自前で置いたフォントが必ず `font-fallback` で赤になる）。`--folder` は `--environment` と一緒に使う。
 - **フォントは URL でなく中身の SHA-256 で照らす**：固定環境が固定したファイル（repo のフォント・固定した CDN のファイル）と同じ中身を build folder に自前で置いたページは緑。別の中身は、固定環境が名指す URL に置いても赤（`font-fallback`、`rejected_fonts` の理由は `self-hosted font is not a pinned file`）。`fonts` の検査と同じ基準。
 - **`--environment`・`--viewports`・`--schemes` は省かない**：渡した `viewports` と `schemes` が、固定環境の集合と違えば exit 2。原因は 1 行ずつ分かれる（`viewports-mismatch`・`schemes-mismatch`・`fonts-missing`・`fonts-mismatch`・環境の場所・読めない・形の違い。期待と渡した値を並べて出す）。**順序は問わない**：同じ集合なら任意の順で受け取り、実行は固定環境の順で行う（profile `lp` の既定は `375,1280` と `dark,light`）。
+- **計測タグのあるページ**は `--measurement-hosts <outline の measurement.hosts>` を足す（詳細は「計測の宣言と名前」）。
 - **Playwright の探し方**は `--environment` が固定した版で決まる（`OWN_PLAYWRIGHT_DIR` → project → 端末の共通置き場 `${OWN_PLAYWRIGHT_HOME:-~/.cache/own-playwright}/<版>`。`auto` と同じ順）。自動では入れない。見つからなければ、入れるコマンドを添えて exit 2。
 
 **規制ありのときの `external-audit`**：outline の `regulated` が規制あり（か、決定が無い・壊れている）なら、repo に関係なく `external-audit` も必須になる。外の基準の監査は agent の review（`own-website-audit`）なので、受け取り証は、報告がこのページのものかを確かめる `audit-report` を包んで残す。報告は `own-website-audit` の形（見出し `# Website Audit Report`）で、Target の行に測ったページの sha256 を `page_sha256: <hex>` と書く（`shasum -a 256 index.html`）。報告が無い・見出しが無い・このページの sha256 が無いと終了コード 2（走っていない）。**指摘の `page-text` の所見は、審査の巡の前に片付ける**（下の「監査の所見の記録」）。
@@ -135,7 +136,7 @@ node scripts/required_runs.mjs record receipts.json external-audit --page index.
 
 ## 控え（ledger）
 
-`id`・`type`・`brand`・`target`・`tone`・`variant`（`base` と `changes`）・`action`（outline の id と文言）・`message`（`id`・`value`・`proofs`・`compares`）・`expected_sections`・`sections`（`id` と `order`）・`actions`（`id`・`label`・`section`・見えるか）・`proofs`（`section`・本文の頭・`source`）・`proof_sources`・`facts`（決める事実の件数と、聞く id）・`brand_core`（`source`＝`record`・`proposal`・`derived`・`none`・`unchecked`、読んだ token）・`dead_actions`・`ungrounded_promises`・`raw_contact`・`repeated_facts`・`faq`・`proposals`・`samples`・`counts`・`blockers`・`checks`・`warnings`・`ok`、そして `build_status`（`final`／`draft`。**final は「決まっていない事実が線を超えない」だけで、出荷できる意味ではない**）・`ship`（出荷の状態。`state`＝`ready`／`blocked`、`line`＝`ship: blocked (unapproved core 1, proposals 2, samples 1, open facts 1)` の 1 行、`items`。出荷の前に止まるもの（下の `blockers`）と、`verdict` が `pass` でないことを数える。標準エラーの最後の行も同じ）・`draft_reasons`・`machine_gate`（`required`・`passed`・`passed_with_warnings`・`failed`・`unmeasured`・`status`）・`fonts`（`required`・`self_hosted`・`deviations`）・`regulated`（`required`・`state`＝`regulated`／`none`／`missing`／`invalid`・`fields`・`why`・`audit_required`）・`verdict`（`draft`・`unmeasured`・`pass`・`fail`）・`judging`（`allowed`・`diagnosis-only`・`blocked`）。
+`id`・`type`・`brand`・`target`・`tone`・`variant`（`base` と `changes`）・`action`（outline の id と文言）・`message`（`id`・`value`・`proofs`・`compares`）・`expected_sections`・`sections`（`id` と `order`）・`actions`（`id`・`label`・`section`・見えるか）・`proofs`（`section`・本文の頭・`source`）・`proof_sources`・`facts`（決める事実の件数と、聞く id）・`brand_core`（`source`＝`record`・`proposal`・`derived`・`none`・`unchecked`、読んだ token）・`dead_actions`・`ungrounded_promises`・`raw_contact`・`measurement`（`state`＝`none`／`declared`／`invalid`、`hosts`＝宣言したホストごとの `wide`・`narrow` の回数、`reason`・`consent`・`undeclared`・`stale`・`problems`）・`repeated_facts`・`faq`・`proposals`・`samples`・`counts`・`blockers`・`checks`・`warnings`・`ok`、そして `build_status`（`final`／`draft`。**final は「決まっていない事実が線を超えない」だけで、出荷できる意味ではない**）・`ship`（出荷の状態。`state`＝`ready`／`blocked`、`line`＝`ship: blocked (unapproved core 1, proposals 2, samples 1, open facts 1)` の 1 行、`items`。出荷の前に止まるもの（下の `blockers`）と、`verdict` が `pass` でないことを数える。標準エラーの最後の行も同じ）・`draft_reasons`・`machine_gate`（`required`・`passed`・`passed_with_warnings`・`failed`・`unmeasured`・`status`）・`fonts`（`required`・`self_hosted`・`deviations`）・`regulated`（`required`・`state`＝`regulated`／`none`／`missing`／`invalid`・`fields`・`why`・`audit_required`）・`verdict`（`draft`・`unmeasured`・`pass`・`fail`）・`judging`（`allowed`・`diagnosis-only`・`blocked`）。
 
 出荷の前に止まるものは `blockers`：`sample`・`proposal`（`data-sample`・`data-proposal` の数）、`core`（核が提案か作業フォルダの案＝未承認なら 1。記録の承認は `design-author check` が見る）、`dead_action`（つながっていない行動）、`ungrounded_promise`（根拠の無い約束）、`open_facts`（オーナーに聞く事実）。これは検査の合否には入らない。1 つでも残っていれば、出荷の承認依頼を作らない。
 
@@ -148,6 +149,17 @@ A（もと）と B（変種）の控えを比べる。見る軸は 3 つ：`mess
 - 宣言したのに違いが見えないとき、B の `variant.base` が A の id と違うときは、警告。
 - 控えに入らない文言の違い（見出しや本文）は見えない。ページどうしの差分で記録する（`playbooks/persuade.md`）。
 
+### 配信ビルドの出力を確かめる（`deploy_check.mjs`）
+
+見るのは配信される形（配信ビルドの出力フォルダ）で、ソースの木ではない。ビルドが自前フォントのフォルダなどを落とすと、本番は測った版と違う書体で出るのに、ここまでの検査（ソースと測定の build folder を見る）には映らない。
+
+```
+node scripts/required_runs.mjs record receipts.json deploy-layout -- \
+  node scripts/deploy_check.mjs <配信ビルドの出力> index.html --repo <repo>
+```
+
+`page`（ページが出力にある）・`references`（ページと、手元の CSS を再帰的に読んだ `link`・`script`・`img`/`srcset`・メディア・`url()`・`@import` が指す手元のファイルが、出力に全部ある。根からの `/x` は出力の根に解く。外のホスト・`data:`・`#`・`mailto:`・`<a>` の行き先はファイルとして数えない）・`fonts-bytes`（自前の `@font-face` のファイルが、固定環境が pin した SHA-256 と同じ中身。測った書体と同じバイト）。`--repo`（か `--environment <render-environment.json>`）が無ければ fonts-bytes は確かめられず、終了コード 3（未確認。合格にしない）。0 合格／1 落ちた／2 入力エラー。受け取り証を残すと、`outline_check` の控えはその結果に拘束される（赤なら `machine_gate.failed`。残さなければ要求しない）。
+
 ### 変種を作るとき（A/B）
 
 もとの outline を写し、`variant.base` にもとの id、`variant.changes` に変える所を書く（`message.value`・`sections.order`・`sections.presence`・`action.label`）。変えてよいのは、主のメッセージ・節（順と有無）・行動の文言。それぞれ 8 の検査を通し、控えを比べる：
@@ -158,6 +170,22 @@ node scripts/outline_check.mjs --diff ledgerA.json ledgerB.json
 
 宣言していない違いがあれば「宣言していない違いあり」と出て、exit 1。比較の報告にもそう書く。見出しや本文だけの違いは控えに入らないので、ページどうしの差分で記録する。
 
-### 計測の名前
+### 計測の宣言と名前
 
-イベントの名前は id だけから作る。節が見られた：`<outline の id>.<節の id>.view`。主の行動が押された：`<outline の id>.<行動の id>.click`（どの節のボタンかは、property の `section` に入れる）。この skill が決めるのは名前だけ。計測をページにつなぐこと（送り先・タグ・同意）は扱わない。
+計測タグ（タグマネージャー・解析。外のホストのスクリプトと noscript の iframe など）を持つページは、outline に宣言する。宣言の無い外へのリクエストは `network` が落とす。
+
+```yaml
+measurement:
+  hosts: [tags.example.com]   # ページが呼ぶホスト。小文字の裸のホスト名を 1 つずつ（スキーム・パス・ポート・ワイルドカード・IP は不可）
+  reason: <なぜ計測するか・誰が決めたか 1 行>
+  consent: <同意・告知を書いた場所：公開済みのポリシーの記事の URL・repo のパス。「提案：…」は不可>
+```
+
+- **ホストは完全一致**（サブドメインは別のホスト）。宣言が通す範囲を狭く保つため、ワイルドカードは使えない。タグが実際に呼ぶホストを 1 つずつ書く。
+- **3 つとも要る**。`reason`・`consent` が無い、`consent` が場所でない、ホストが裸のホスト名でないと宣言は無効で、そのホストへのリクエストも未宣言として落ちる。`--repo` があれば `consent` の repo のパスは実在しなければ落ちる（根拠の読み方は `facts` と同じ 1 つ）。
+- **使わないホストは宣言しない**：どの幅でも呼ばれない宣言は古い宣言として落ちる。この検査が見るのは読み込み時の通信だけで、同意の後に読み込むタグのホストは見えない（宣言しない。同意の仕組みは `reason` に書く）。
+- **描画にも同じ宣言を渡す**：`measure_items.py`・`measure_render.mjs` に `--measurement-hosts <a,b>`（`--environment` と一緒に。outline の `hosts` と同じ値）。宣言したホストは空の応答を返してネットワークへ出さず（測定がタグに左右されない）、回数を報告の `measurement` に残す。宣言していない外のホストは止めて、失格 `undeclared-remote-request`。push 前の描画には、`validation.json` の URL の行に `measurement_hosts: [<同じホスト>]` を書く（書かないと、push 前の描画はタグをネットワークへ出す）。outline と 2 つの値は人が合わせる（機械で突き合わせていない）。`static-audit`（`audit_html.py`）はホストを見ないので、宣言したタグでは止まらない。
+
+イベントの名前は id だけから作る。節が見られた：`<outline の id>.<節の id>.view`。主の行動が押された：`<outline の id>.<行動の id>.click`（どの節のボタンかは、property の `section` に入れる）。
+
+**タグマネージャーにつなぐ**（ベンダーに依らない書き方。設定画面の操作はそのツールの文書に従う）：ページはイベントを dataLayer 風の配列に積む。例：`(window.dataLayer ||= []).push({event: '<outline の id>.<行動の id>.click', section: '<節の id>'})`。タグマネージャー側で、そのイベント名をトリガーに取り、送り先のタグを発火させる。名前は id だけから作るので、見出しや本文を直しても計測は壊れない。送り先のホストは `measurement.hosts` に書く。

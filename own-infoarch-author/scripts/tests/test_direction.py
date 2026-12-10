@@ -864,6 +864,35 @@ def test_the_schema_accepts_the_regulated_decision_and_rejects_a_malformed_one()
         raise AssertionError(f'accepted a malformed regulated: {bad}')
 
 
+MEASUREMENT = {'hosts': ['tags.measure.example'], 'reason': 'タグマネージャーで計測する（オーナー決定）', 'consent': 'docs/evidence/measure.md'}
+
+
+def test_an_outline_that_declares_measurement_hosts_passes_the_placement_check_and_a_malformed_one_fails(tmp_path):
+    """measurement ({hosts, reason, consent}) is the route's key (outline_check's network check reads it). The placement check must not reject
+    it as an unknown key; whether the consent place exists and whether the host is requested is the route's. Here only the shape,
+    with the same host rule as own-design-author's measurement_hosts."""
+    write_directions(tmp_path, {**copy.deepcopy(DIRECTION), 'measurement': MEASUREMENT})
+    rc, report = run_check(tmp_path)
+    assert rc != 2 and 'IA_SCHEMA' not in codes(report), report
+    for n, bad in enumerate([
+        {**MEASUREMENT, 'hosts': ['https://tags.measure.example']}, {**MEASUREMENT, 'hosts': ['*.measure.example']}, {**MEASUREMENT, 'hosts': []},
+        {**MEASUREMENT, 'hosts': ['Tags.Measure.Example']}, {k: v for k, v in MEASUREMENT.items() if k != 'reason'},
+        {k: v for k, v in MEASUREMENT.items() if k != 'consent'}, {**MEASUREMENT, 'vendor': 'x'}, {**MEASUREMENT, 'reason': '<理由>'},
+    ]):
+        root = tmp_path / f'bad{n}'
+        root.mkdir()
+        write_directions(root, {**copy.deepcopy(DIRECTION), 'measurement': bad})
+        rc, report = run_check(root)
+        assert rc == 2 and 'IA_SCHEMA' in codes(report), (bad, report)
+
+
+def test_an_outline_that_records_a_raw_contact_reason_passes_the_placement_check(tmp_path):
+    """raw_contact ({allowed: <reason>}) is the route's key (persuade-rules 5); the placement check must not reject it either."""
+    write_directions(tmp_path, {**copy.deepcopy(DIRECTION), 'raw_contact': {'allowed': 'repo のガードが許している運営者の連絡先'}})
+    rc, report = run_check(tmp_path)
+    assert rc != 2 and 'IA_SCHEMA' not in codes(report), report
+
+
 def test_the_template_left_unfilled_fails_the_check(tmp_path):
     text = (ROUTE / 'assets/outline.template.yaml').read_text(encoding='utf-8').replace('id: <成果物の id。例：lp-university>', 'id: lp-template')
     base = write_directions(tmp_path)

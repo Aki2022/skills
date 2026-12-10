@@ -56,7 +56,7 @@ repo外・design内・隠しpath・symlink先への配置を拒否し、途中�
 `design-check --repo .` は実L0→L1→L2を順に呼ぶ。L0失格なら後段へ進まない。
 `ux/design/validation.json` は `schema_version: 1`、非空の `html`（repo相対path）、
 `urls`（`{"env":"DESIGN_WEB_URL"}`等）、正の整数の `viewports`、`schemes`（light/dark）を持つ。
-各URLにprofile: lp|product-uiを任意指定でき、省略時はlp。操作後の状態は任意の`states`で宣言する（「操作の後の状態」）。product-uiでは広告LPの最初の画面のCTAだけを適用外としてskippedへ理由付きで残し、色・a11y・字体・固定描画の制約を維持する。関連付いたcheckbox/radioのlabelは、入力を包含する連続した矩形と実hit mapが有効な時だけ操作領域に含む。
+各URLにprofile: lp|product-uiを任意指定でき、省略時はlp。操作後の状態は任意の`states`で宣言する（「操作の後の状態」）。計測タグを持つページの行は、任意の`measurement_hosts`（呼ぶホストの裸のホスト名の配列。outlineの`measurement.hosts`と同じ値）を足す。pre-pushの描画がそのまま`--measurement-hosts`を渡し、宣言したホストは空の応答を返してネットワークへ出さず、宣言していない外のホストは止めて失格`undeclared-remote-request`にする。書き方が不正な配列は黙って捨てず、検査がエラーにする（`measurement_hosts.mjs`・`.py`が規則の1か所）。product-uiでは広告LPの最初の画面のCTAだけを適用外としてskippedへ理由付きで残し、色・a11y・字体・固定描画の制約を維持する。関連付いたcheckbox/radioのlabelは、入力を包含する連続した矩形と実hit mapが有効な時だけ操作領域に含む。
 URLは実行時の環境変数で渡す。既存Nodeは `DESIGN_AUDIT_NODE`、Pythonは
 `DESIGN_AUTHOR_PYTHON` で選ぶ。L2を含むため、人間の実施確認を得てから実行する。
 各L2はux/design/render-environment.jsonを必須とし、固定環境で2回実行する。JSONは `.resolved/l2-<index>.json` に保存し、未カバーを集約出力する。実行前に前回の同名レポートを削除し、環境不一致や新規レポート欠落を古い成功で埋めない。

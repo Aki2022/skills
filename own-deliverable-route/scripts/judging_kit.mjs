@@ -16,9 +16,10 @@
 //       設定（assets/judges.json）から、役ごと・回ごとの作業フォルダ <out-dir>/<役>-<n>/（渡すものと prompt.md）と jobs.json を作る。調整役は頼む文を書かない。
 //   candidates <judging-dir> --pack <pack-dir> --out <vf-dir> [--handout <handout-dir>] [--repo <repo>] [--judges <judges.json>]
 //       確かめが要る所見の候補を <vf-dir>/vf-1/ に作る（確かめ役 vf に渡す）。調整役の対応表は <vf-dir>/candidates-key.json。
-//   verify <pack-dir> <judging-dir>               返事ごとの echo（その役の画像の確認コードと見出し）が合うか。
-//   decide <judging-dir> --pack <pack-dir> [--repo <repo>] [--calibration <calibration.json>] [--prev <decision.json>] [--verify <vf-dir>] [--jobs <jobs.json>] [--out <decision.json>]
+//   verify <pack-dir> <judging-dir> [--roster <roster.json>]   返事ごとの echo（その役の画像の確認コードと見出し）が合うか。名簿にあって無い返事も出す。
+//   decide <judging-dir> --pack <pack-dir> [--repo <repo>] [--calibration <calibration.json>] [--prev <decision.json>] [--verify <vf-dir>] [--jobs <jobs.json>] [--roster <roster.json>] [--workdir <dir>] [--out <decision.json>]
 //       審査員の返事（1 ファイル＝1 回の採点）から、所見を数えて判定する。点は参考値。確かめが要る所見は、--verify の確かめ役の裁定が upheld のときだけ確定する。
+//       名簿（brief が書く roster.json。既定は <judging-dir> の隣）にある返事だけを数え、無い返事は役と回で報告して incomplete にする。別の場所にある返事の形の JSON（<workdir>。既定は <judging-dir> の親）は misplaced と報告する（使わない）。
 //   calibrate <reference-set.json> <calibration-dir> [--repo <repo>] [--out <calibration.json>]   （--repo だけでも可：置き場は policy）
 //   reference add <reference-set.json> --id <id> --page <repo の中のパス> --judgement acceptable|not-acceptable --owner-words <言葉> --judged-on YYYY-MM-DD
 // 終了コード：0 続けてよい（render 成功・echo 一致・ready・calibrated か基準なし）／1 無効・ready でない（unverified を含む）・照合に失敗／2 入力エラー・描画が無効・審査を始められない。
@@ -272,28 +273,34 @@ function runCandidates(pos, opt) {
   return 0;
 }
 
-function runVerify(pos) {
-  if (pos.length !== 2) throw new InputError('使い方: node judging_kit.mjs verify <pack-dir> <judging-dir>');
+function runVerify(pos, opt) {
+  if (pos.length !== 2) throw new InputError('使い方: node judging_kit.mjs verify <pack-dir> <judging-dir> [--roster <roster.json>]');
   let bad = 0;
-  for (const e of scoringEchoes(pos[1], pos[0])) {
+  const { echoes, roster } = scoringEchoes(pos[1], pos[0], opt.roster ?? null);
+  for (const e of echoes) {
     if (e.void) { bad++; out(`VOID ${e.file}: ${e.void}。この採点は無効（渡した材料を見ていない）`); } else out(`OK ${e.file}: echo が一致`);
   }
+  for (const m of roster.missing) { bad++; out(`MISSING ${m.file}: ${m.role} の ${m.slot} 回目の返事が無い（${m.reason}）。決まった場所に書かれていない`); }
+  for (const f of roster.unexpected) out(`UNEXPECTED ${f}: 名簿に無い返事（数えない）`);
+  if (!roster.recorded) { bad++; out('NO-ROSTER: 名簿（brief が書く roster.json）が無い。返事が全部そろったか確かめられない'); }
   return bad ? 1 : 0;
 }
 
 function runDecide(pos, opt) {
-  if (pos.length !== 1 || !opt.pack) throw new InputError('使い方: node judging_kit.mjs decide <judging-dir> --pack <pack-dir> [--repo <repo>] [--calibration <calibration.json>] [--prev <decision.json>] [--verify <vf-dir>] [--jobs <jobs.json>] [--out <decision.json>]');
+  if (pos.length !== 1 || !opt.pack) throw new InputError('使い方: node judging_kit.mjs decide <judging-dir> --pack <pack-dir> [--repo <repo>] [--calibration <calibration.json>] [--prev <decision.json>] [--verify <vf-dir>] [--jobs <jobs.json>] [--roster <roster.json>] [--workdir <dir>] [--out <decision.json>]');
   const d = decideRun({
     dir: pos[0], pack: opt.pack, repo: opt.repo ?? null,
     calibration: opt.calibration ? readJson(opt.calibration, '基準ページの照合の結果') : null,
     prev: opt.prev ? readJson(opt.prev, '前の巡の判定') : null,
-    verify: opt.verify ?? null,
+    verify: opt.verify ?? null, rosterPath: opt.roster ?? null, workdir: opt.workdir ?? null,
     jobs: (opt.jobs ?? []).flatMap((x) => x.split(',')).map((x) => x.trim()).filter(Boolean),
   });
   const json = JSON.stringify(d, null, 2) + '\n';
   if (opt.out) writeFileSync(opt.out, json);
   out(json.trimEnd());
   say(`結果: ${d.label}${d.reasons.length ? `\n  ${d.reasons.slice(0, 8).join('\n  ')}` : ''}`);
+  const adv = d.advisory_summary;
+  if (adv.total) say(`覚え書き ${adv.total} 件（${Object.entries(adv.by_kind).map(([k, n]) => `${k} ${n}`).join('・')}）。数えないが、次の巡の前に読む（場所ごとの数は advisory_summary.groups）。本物の欠陥は直す一覧に写す`);
   return d.verdict === 'ready' ? 0 : 1;
 }
 
@@ -320,7 +327,7 @@ function runReference(pos, opt) {
 
 // ------------------------------------------------------------------ main
 
-const VALUE_OPTS = new Set(['ledger', 'repo', 'slice', 'pack', 'calibration', 'prev', 'out', 'id', 'page', 'judgement', 'owner-words', 'judged-on', 'handout', 'target', 'types', 'note', 'judges', 'verify', 'find', 'jobs']);
+const VALUE_OPTS = new Set(['ledger', 'repo', 'slice', 'pack', 'calibration', 'prev', 'out', 'id', 'page', 'judgement', 'owner-words', 'judged-on', 'handout', 'target', 'types', 'note', 'judges', 'verify', 'find', 'jobs', 'roster', 'workdir']);
 const REPEAT_OPTS = new Set(['jobs']);                 // 何度書いてもよい（値を集める）
 const FLAG_OPTS = new Set(['diagnose']);
 

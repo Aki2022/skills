@@ -5,13 +5,17 @@
 //       <command> を走らせ、終了コードをそのまま返し、<name> の受け取り証を書く（同じ名前は最後の 1 回が残る）。
 //       起動できない・シグナルで終わったときは、終了コード 2（走れなかった）として残す。
 //       --page を付けると、そのページの sha256 も残す（ページを直したあとの古い受け取り証を、測ったことにしない）。
-//   node required_runs.mjs audit-report <report.md> --page <html>
+//   node required_runs.mjs audit-report <report.md> --page <html> [--dispositions <audit-dispositions.json>]
 //       外部の基準の監査（own-website-audit。agent の review）の報告が、このページのものかを確かめる。external-audit の受け取り証は
 //       これを record で包んで残す。0＝報告があり、見出し「Website Audit Report」と、このページの page_sha256 を書いている／2＝それ以外（走っていない）。
+//       さらに、報告の所見（各所見の Id と Scope）のうち Scope が page-text のものが、直されて（最新の監査に無い）いるか、
+//       audit-dispositions.json（既定は報告と同じフォルダ）に accepted か deferred で理由つきで記録されているかを見る。
+//       どちらでもない page-text の所見が 1 件でもあれば 1（走って赤。審査の巡を始めない）。形が悪い報告・記録は 2。
 //
 // outline_check.mjs は --receipts でこの受け取り証を読み、必須の検査の受け取り証が無い・走れなかった（終了コード 2）・
 // 古いものは「未測定」として控え（ledger）の machine_gate に名前つきで書く。未測定のまま「合格」にしない。
 import { readFileSync, writeFileSync, existsSync, realpathSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -27,7 +31,7 @@ export const REQUIRED_RUNS = {
 
 // 条件つきで必須になる検査。external-audit は、outline の regulated が規制ありのとき（決定が無い・壊れているときも。迷ったら規制あり）。
 export const CONDITIONAL_RUNS = {
-  'external-audit': { pass: [0], fail: [], what: 'own-website-audit の外部基準の監査（報告を audit-report で確かめる）' },
+  'external-audit': { pass: [0], fail: [1], what: 'own-website-audit の外部基準の監査（報告を audit-report で確かめる。終了コード 1 は、直しも記録もされていない page-text の所見がある）' },
 };
 
 export const sha256File = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
@@ -74,11 +78,70 @@ function record(argv) {
   return code;
 }
 
+// 報告の所見（## Findings の下の「### [P0〜P3] 題」。各所見に「- Id:」と「- Scope:」の行）。Id は報告の中で 1 つだけ、Scope は page-text か other。
+// 形が悪い報告は、所見を取りこぼして緑にならないよう、読めた振りをせず止める（Error を投げる）。
+export const SCOPES = ['page-text', 'other'];
+const normTitle = (t) => String(t ?? '').normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+
+export function parseFindings(text) {
+  const lines = text.split('\n');
+  const start = lines.findIndex((l) => /^##\s+Findings\b/.test(l));
+  if (start < 0) return [];
+  const out = [];
+  let cur = null;
+  for (const l of lines.slice(start + 1)) {
+    if (/^##\s/.test(l) && !/^###/.test(l)) break;
+    const h = l.match(/^###\s+\[(P[0-3])\]\s*(.*)$/);
+    if (h) { cur = { priority: h[1], title: h[2].trim(), id: null, scope: null }; out.push(cur); continue; }
+    if (!cur) continue;
+    const id = l.match(/^\s*[-*]\s*Id:\s*(.+?)\s*$/i), sc = l.match(/^\s*[-*]\s*Scope:\s*(.+?)\s*$/i);
+    if (id && cur.id === null) cur.id = id[1];
+    if (sc && cur.scope === null) cur.scope = sc[1].trim().toLowerCase();
+  }
+  const seen = new Set();
+  for (const f of out) {
+    if (!f.id) throw new Error(`所見「${f.title.slice(0, 30)}」に「- Id:」の行が無い（own-website-audit の報告の形。所見ごとに Id と Scope を書く）`);
+    if (!SCOPES.includes(f.scope)) throw new Error(`所見 ${f.id} の Scope が ${f.scope === null ? '無い' : `「${f.scope}」`}。${SCOPES.join(' か ')} のどちらか（ページの文言＝page-text、それ以外＝other）`);
+    if (seen.has(f.id)) throw new Error(`所見の Id ${f.id} が報告の中で重なっている（Id は 1 つの所見に 1 つ）`);
+    seen.add(f.id);
+  }
+  return out;
+}
+
+// 記録の形：{schema: 1, dispositions: [{id, title, state: accepted|deferred, reason}]}。fixed は state ではない（直った所見は次の監査に載らない）。
+export const DISPOSITION_STATES = ['accepted', 'deferred'];
+
+export function loadDispositions(path) {
+  if (!existsSync(path)) return [];
+  let doc;
+  try { doc = JSON.parse(readFileSync(path, 'utf8')); } catch { throw new Error(`${path.split('/').pop()} を JSON として読めない`); }
+  if (!doc || !Array.isArray(doc.dispositions)) throw new Error(`${path.split('/').pop()} に dispositions（配列）が要る`);
+  return doc.dispositions.map((d) => {
+    if (!d || typeof d.id !== 'string' || !d.id.trim()) throw new Error(`${path.split('/').pop()} の項目に id が要る`);
+    if (!DISPOSITION_STATES.includes(d.state)) throw new Error(`${d.id} の state が「${d.state}」。${DISPOSITION_STATES.join(' か ')} のどちらか（fixed は書かない。直した所見は、監査し直した報告から消える）`);
+    if (typeof d.title !== 'string' || !d.title.trim()) throw new Error(`${d.id} に title が要る（どの所見への記録かを、監査し直したあとも照らすため）`);
+    return d;
+  });
+}
+
+// page-text の所見のうち、直されても（最新の監査に無い）記録されてもいないもの。記録は、id と title が合い、理由があるものだけ。
+export function openPageText(findings, dispositions) {
+  return findings.filter((f) => f.scope === 'page-text').map((f) => {
+    const d = dispositions.find((x) => x.id === f.id);
+    if (!d) return { ...f, why: '記録が無い' };
+    if (normTitle(d.title) !== normTitle(f.title)) return { ...f, why: `記録の title が、今の監査の所見の題と違う（記録は「${d.title}」。id が別の所見を指すようになった。記録し直す）` };
+    if (typeof d.reason !== 'string' || !d.reason.trim()) return { ...f, why: '記録に理由が無い（accepted・deferred には理由が要る）' };
+    return null;
+  }).filter(Boolean);
+}
+
 function auditReport(argv) {
-  const usage = '使い方: node required_runs.mjs audit-report <report.md> --page <html>';
-  const pi = argv.indexOf('--page');
-  const report = argv.find((a, i) => i !== pi && i !== pi + 1);
-  const page = pi >= 0 ? argv[pi + 1] : null;
+  const usage = '使い方: node required_runs.mjs audit-report <report.md> --page <html> [--dispositions <audit-dispositions.json>]';
+  const opts = new Set(['--page', '--dispositions']);
+  const val = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : null; };
+  const pageArg = val('--page'), dispArg = val('--dispositions');
+  const report = argv.find((a, i) => !opts.has(a) && !opts.has(argv[i - 1]));
+  const page = pageArg;
   if (!report || !page) { console.error(usage); return 2; }
   if (!existsSync(page)) { console.error(`ページが無い: ${page}`); return 2; }
   if (!existsSync(report)) { console.error(`監査の報告が無い: ${report.split('/').pop()}（外部の基準の監査は走っていない）`); return 2; }
@@ -86,6 +149,19 @@ function auditReport(argv) {
   if (!/^#\s+Website Audit Report\b/m.test(text)) { console.error('監査の報告ではない：見出し「# Website Audit Report」が無い（own-website-audit の報告の形）'); return 2; }
   const sha = sha256File(page);
   if (!new RegExp(`page_sha256:\\s*${sha}\\b`).test(text)) { console.error(`報告が、このページのものではない：page_sha256: ${sha} が無い（Target の行に書く。ページを直したら監査し直す）`); return 2; }
+  let open;
+  try {
+    const findings = parseFindings(text);
+    const dispositions = loadDispositions(dispArg ?? join(dirname(resolve(report)), 'audit-dispositions.json'));
+    const ids = new Set(findings.map((f) => f.id));
+    for (const d of dispositions) if (!ids.has(d.id)) console.error(`注意: 記録 ${d.id} は、この報告に無い所見（直された所見か、Id が変わった）。数えない`);
+    open = openPageText(findings, dispositions);
+  } catch (e) { console.error(`監査の報告か記録の形が悪い: ${e.message}`); return 2; }
+  if (open.length) {
+    console.error(`外の基準の監査：このページの page-text の所見が ${open.length} 件、直されても、audit-dispositions.json に accepted か deferred で理由つきで記録されてもいない。審査の巡の前に、直す（直したら監査し直す）か記録する（オーナーの判断・法務への確認など、理由を書く）:`);
+    for (const f of open) console.error(`  - ${f.id} [${f.priority}] ${f.title}（${f.why}）`);
+    return 1;
+  }
   return 0;
 }
 

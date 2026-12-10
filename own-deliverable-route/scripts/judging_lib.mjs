@@ -464,22 +464,85 @@ function sameFinding(a, b) {
 
 // ------------------------------------------------------------------ decide
 
-function loadScorings(dir, key, ident, ctx, notes) {
+// 名簿（roster）：brief が、役 × 回数を決めたときに書く（<briefing>/roster.json）。decide は、名簿にある返事だけを数える。
+// 名簿に無い返事は数えない（unexpected）。名簿にあって無い返事は、役と回の名前で報告する（missing）。名簿が無ければ ready にしない。
+export function loadRoster(dir, rosterPath = null) {
+  const path = rosterPath ? resolve(rosterPath) : join(dirname(resolve(dir)), 'roster.json');
+  if (!existsSync(path)) return { recorded: false, expected: [] };
+  const doc = readJson(path, '審査員の名簿（roster.json）');
+  if (!Array.isArray(doc.expected) || !doc.expected.length) throw new InputError('名簿（roster.json）に expected（役ごと・回ごとの返事の一覧）が要る');
+  const files = new Set();
+  const expected = doc.expected.map((e) => {
+    if (!POLICY.roles[e?.role] || !Number.isInteger(e.slot) || e.slot < 1 || !isStr(e.file) || e.file.includes('/') || !e.file.endsWith('.json') || files.has(e.file)) {
+      throw new InputError(`名簿（roster.json）の項目が読めない（role・slot・file が要る。file は重複しない .json の名前）: ${JSON.stringify(e).slice(0, 80)}`);
+    }
+    files.add(e.file);
+    return { id: isStr(e.id) ? e.id : `${e.role}-${e.slot}`, role: e.role, slot: e.slot, file: e.file };
+  });
+  return { recorded: true, expected };
+}
+
+const REPLY_SHAPED = (doc) => !!doc && typeof doc === 'object' && !Array.isArray(doc) && [...ROLE_IDS, 'vf'].includes(doc.role) && !!doc.echo && typeof doc.echo === 'object';
+const SCAN_DEPTH = 5, SCAN_MAX_FILES = 2000, SCAN_MAX_BYTES = 2_000_000;
+
+// 審査の作業フォルダの下で、返事の形をした JSON を探す（answers/ の外にあるもの）。使わない。報告するだけ。
+export function findMisplaced(root, skipDir) {
+  const found = [];
+  let seen = 0, capped = false;
+  const walk = (d, depth) => {
+    if (depth > SCAN_DEPTH || capped) return;
+    let ents;
+    try { ents = readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)); } catch { return; }
+    for (const ent of ents) {
+      const p = join(d, ent.name);
+      if (ent.isSymbolicLink()) continue;
+      if (ent.isDirectory()) { if (resolve(p) !== skipDir && ent.name !== 'node_modules' && ent.name !== '.git') walk(p, depth + 1); continue; }
+      if (!ent.isFile() || !ent.name.endsWith('.json')) continue;
+      if (++seen > SCAN_MAX_FILES) { capped = true; return; }
+      let doc;
+      try { if (statSync(p).size > SCAN_MAX_BYTES) continue; doc = JSON.parse(readFileSync(p, 'utf8')); } catch { continue; }
+      if (REPLY_SHAPED(doc)) found.push({ path: relative(root, p).split(sep).join('/'), role: doc.role });
+    }
+  };
+  walk(root, 0);
+  return { found, capped };
+}
+
+function loadScorings(dir, key, ident, ctx, notes, roster = null) {
   if (!existsSync(dir) || !statSync(dir).isDirectory()) throw new InputError(`審査員の返事のフォルダが無い: ${basename(dir)}`);
   const files = readdirSync(dir).filter((f) => f.endsWith('.json')).sort();
-  const scorings = [];
+  const slots = roster?.recorded ? new Map(roster.expected.map((e) => [e.file, e])) : null;
+  const scorings = [], unexpected = [], wrongRole = [], unreadable = [];
   for (const file of files) {
+    if (slots && !slots.has(file)) { unexpected.push(file); notes.push(`${file}: 名簿（roster.json）に無い返事（数えていない）`); continue; }
     let doc;
-    try { doc = JSON.parse(readFileSync(join(dir, file), 'utf8')); } catch { notes.push(`${file}: JSON として読めない（数えていない）`); continue; }
+    try { doc = JSON.parse(readFileSync(join(dir, file), 'utf8')); } catch { unreadable.push(file); notes.push(`${file}: JSON として読めない（数えていない）`); continue; }
     const role = doc?.role;
-    if (!POLICY.roles[role]) { notes.push(`${file}: role が ${ROLE_IDS.join('・')} のどれでもない（数えていない）`); continue; }
+    if (!POLICY.roles[role]) { notes.push(`${file}: role が ${ROLE_IDS.join('・')} のどれでもない（数えていない）`); if (slots) wrongRole.push({ file, expected_role: slots.get(file).role, role: role ?? null }); continue; }
+    if (slots && slots.get(file).role !== role) { wrongRole.push({ file, expected_role: slots.get(file).role, role }); notes.push(`${file}: 名簿では ${slots.get(file).role} の返事の名前だが、中の role は ${role}（数えていない）`); continue; }
     const sc = { file, role, doc, ignored: Object.keys(doc).filter((k) => !ALLOWED_FIELDS.has(k)) };
     const echo = echoProblem(doc, role, key, { images: ident.images ?? [] });
     if (echo) sc.void = echo;
     else sc.invalid = scaleProblems(doc, role, ident);
     scorings.push(sc);
   }
-  return scorings;
+  return { scorings, unexpected, wrongRole, unreadable };
+}
+
+// 名簿と、実際にあった返事を突き合わせる。無い返事は役と回で名指しし、別の場所にある返事は報告だけする（使わない）。
+function rosterReport(roster, ls, dir, workdir) {
+  const present = new Set(ls.scorings.map((s) => s.file));
+  const wrong = new Set(ls.wrongRole.map((w) => w.file)), bad = new Set(ls.unreadable);
+  const missing = roster.expected.filter((e) => !present.has(e.file)).map((e) => ({ ...e, reason: wrong.has(e.file) ? 'wrong-role' : bad.has(e.file) ? 'unreadable' : 'absent' }));
+  const root = workdir ? resolve(workdir) : dirname(resolve(dir));
+  const scan = existsSync(root) ? findMisplaced(root, resolve(dir)) : { found: [], capped: false };
+  const open = [...missing];
+  const misplaced = scan.found.map((m) => { const slot = open.find((x) => x.role === m.role); if (slot) open.splice(open.indexOf(slot), 1); return { ...m, may_fill: slot?.file ?? null }; });
+  return {
+    recorded: roster.recorded, expected: roster.expected.length, present: roster.recorded ? roster.expected.length - missing.length : present.size,
+    missing, misplaced, unexpected: ls.unexpected, wrong_role: ls.wrongRole,
+    incomplete_roles: [...new Set(missing.map((m) => m.role))].sort(), scan_capped: scan.capped,
+  };
 }
 
 function profileOf(valid, role) {
@@ -497,10 +560,12 @@ function profileOf(valid, role) {
 }
 
 // 返事ごとの echo の確かめだけ（verify 用）。
-export function scoringEchoes(dir, pack) {
+export function scoringEchoes(dir, pack, rosterPath = null) {
   const ident = readJson(join(pack, 'identity.json'), 'identity');
   const key = readJson(join(pack, 'echo-key.json'), 'echo の鍵（echo-key.json）');
-  return loadScorings(dir, key, ident, {}, []).map((s) => ({ file: s.file, role: s.role, void: s.void ?? null }));
+  const roster = loadRoster(dir, rosterPath);
+  const ls = loadScorings(dir, key, ident, {}, [], roster);
+  return { echoes: ls.scorings.map((s) => ({ file: s.file, role: s.role, void: s.void ?? null })), roster: rosterReport(roster, ls, dir, null) };
 }
 
 const label = (g) => g.quote ?? g.section ?? g.image ?? g.item;
@@ -610,9 +675,22 @@ function judgeCandidates(cands, verifyDir, key, ctx, notes) {
 
 // ------------------------------------------------------------------ decide
 
+// 覚え書きは数えない・判定に影響しない。だが誰も読まなかった（1 巡で 17〜24 件）。kind と場所（節・引き先）で数えて、読む入口にする。
+export function summarizeAdvisories(list) {
+  const by_kind = {}, groups = new Map();
+  for (const a of list) {
+    by_kind[a.kind] = (by_kind[a.kind] ?? 0) + 1;
+    const where = a.section ?? a.source ?? '(場所なし)';
+    const k = `${a.kind}\u0000${where}`;
+    if (!groups.has(k)) groups.set(k, { kind: a.kind, where, count: 0 });
+    groups.get(k).count++;
+  }
+  return { total: list.length, by_kind, groups: [...groups.values()].sort((x, y) => y.count - x.count || x.kind.localeCompare(y.kind) || x.where.localeCompare(y.where)) };
+}
+
 // 判定の核。キャリブレーションと mode は含まない（decideRun が足す）。基準ページの審査にも同じ関数を使う。
 // verify（candidates が作った確かめ役のフォルダ）が無いと、確かめが要る所見は「確かめ待ち」のまま確定しない。
-export function evaluateRun({ dir, pack, repo = null, verify = null }) {
+export function evaluateRun({ dir, pack, repo = null, verify = null, rosterPath = null, workdir = null }) {
   const ident = readJson(join(pack, 'identity.json'), 'identity');
   const key = readJson(join(pack, 'echo-key.json'), 'echo の鍵（echo-key.json）');
   const pageTextPath = join(pack, 'page-text.txt');
@@ -625,7 +703,10 @@ export function evaluateRun({ dir, pack, repo = null, verify = null }) {
     repo: repo ? resolve(repo) : null,
   };
   if (ctx.pageText == null) notes.push('page-text.txt が無い: quote がページにあるかを確かめていない');
-  const scorings = loadScorings(dir, key, ident, ctx, notes);
+  const roster0 = loadRoster(dir, rosterPath);
+  const ls = loadScorings(dir, key, ident, ctx, notes, roster0);
+  const scorings = ls.scorings;
+  const roster = rosterReport(roster0, ls, dir, workdir);
 
   const groups = [], rejected = [], advisories = [];
   const addFinding = (sc, raw) => {
@@ -640,7 +721,7 @@ export function evaluateRun({ dir, pack, repo = null, verify = null }) {
     const quote = isStr(raw.quote) ? raw.quote.trim() : null;
     const k = `${raw.kind}|${quote ? norm(quote) : `-|${norm(raw.source ?? raw.note)}`}`;
     let a = advisories.find((x) => x.k === k);
-    if (!a) { a = { k, kind: raw.kind, quote, source: isStr(raw.source) ? raw.source.trim() : null, note: raw.note.trim(), reported_by: [] }; advisories.push(a); }
+    if (!a) { a = { k, kind: raw.kind, quote, source: isStr(raw.source) ? raw.source.trim() : null, section: isStr(raw.section) ? raw.section.trim() : null, note: raw.note.trim(), reported_by: [] }; advisories.push(a); }
     if (!a.reported_by.includes(sc.file)) a.reported_by.push(sc.file);
   };
   for (const sc of scorings) {
@@ -708,24 +789,33 @@ export function evaluateRun({ dir, pack, repo = null, verify = null }) {
     if (low.length >= BS.need_scorings) confirmed.push({ ...f, basis: ['two-scorings'] });
     else unconfirmed.push(f);
   }
-  const incomplete = [...Object.entries(roles), ['r1', reader]].filter(([, r]) => r.valid_scorings < POLICY.min_scorings_per_role).map(([role]) => role);
+  const short = [...Object.entries(roles), ['r1', reader]].filter(([, r]) => r.valid_scorings < POLICY.min_scorings_per_role).map(([role]) => role);
+  // 名簿にあって届いていない返事のある役も incomplete（有効な採点が線に届いていても、あるものだけで集計しない）。名簿が無ければ、揃ったか分からないので ready にしない。
+  const incomplete = [...new Set([...short, ...roster.incomplete_roles])];
+  if (!roster.recorded) incomplete.push('roster');
   for (const r of Object.values(roles)) delete r.valid;
   delete reader.valid;
 
   const reasons = confirmed.map((g) => `${g.kind}: 「${String(label(g)).slice(0, 40)}」 ${g.note}`);
   for (const g of unresolved) reasons.push(`未解決（人が確かめる所）: ${g.kind}「${String(label(g)).slice(0, 40)}」 ${g.reason}`);
   if (awaiting.length) reasons.push(`確かめ待ち ${awaiting.length} 件（candidates で確かめ役に渡し、返事を decide --verify に渡す）`);
-  for (const role of incomplete) reasons.push(`${role}: 有効な採点が ${(role === 'r1' ? reader : roles[role]).valid_scorings} 回（${POLICY.min_scorings_per_role} 回が要る）`);
+  for (const role of short) reasons.push(`${role}: 有効な採点が ${(role === 'r1' ? reader : roles[role]).valid_scorings} 回（${POLICY.min_scorings_per_role} 回が要る）`);
+  for (const m of roster.missing) reasons.push(`返事が無い: ${m.role} の ${m.slot} 回目（${m.file}。${{ absent: '書かれていない', unreadable: '読めない', 'wrong-role': '中の role が違う' }[m.reason]}）。${m.role} は incomplete`);
+  for (const m of roster.misplaced) reasons.push(`別の場所にある返事（misplaced。数えていない）: ${m.path}（${m.role}）${m.may_fill ? `。${m.may_fill} の場所に書き直すか、審査員をやり直す` : ''}`);
+  if (roster.unexpected.length) reasons.push(`名簿に無い返事（数えていない）: ${roster.unexpected.join('・')}`);
+  if (!roster.recorded) reasons.push('名簿（brief が書く roster.json）が無い。審査員の返事が全部そろったか確かめられないので ready にしない（brief からやり直すか、--roster で渡す）');
   const unverified = awaiting.length > 0 || unresolved.length > 0;
   const base = confirmed.length ? 'not-ready' : unverified ? 'unverified' : incomplete.length ? 'incomplete' : 'ready';
   const vfAnswers = verify && existsSync(join(verify, 'answers')) ? readdirSync(join(verify, 'answers')).filter((f) => /^vf-.*\.json$/.test(f)).sort() : [];
-  return { base, reasons, confirmed, unconfirmed, rejected, refuted, unresolved, awaiting, candidates, advisories: advisories.map(({ k, ...a }) => a), roles, reader, notes, incomplete, ident, answerFiles: [...scorings.map((s) => s.file), ...vfAnswers] };
+  const advisoryList = advisories.map(({ k, ...a }) => a);
+  return { base, reasons, confirmed, unconfirmed, rejected, refuted, unresolved, awaiting, candidates, advisories: advisoryList, advisory_summary: summarizeAdvisories(advisoryList), roster, roles, reader, notes, incomplete, ident, answerFiles: [...scorings.map((s) => s.file), ...vfAnswers] };
 }
 
-const baseText = (e) => e.base === 'ready' ? 'ready'
+const gapText = (e) => (e.roster.missing.length ? `／返事が足りない ${e.roster.missing.length} 件（${e.roster.missing.map((m) => m.id).join('・')}）` : '');
+const baseText = (e) => (e.base === 'ready' ? 'ready'
   : e.base === 'not-ready' ? `not ready: 確定した所見 ${e.confirmed.length} 件`
     : e.base === 'unverified' ? `unverified: ${e.awaiting.length ? `確かめ待ち ${e.awaiting.length} 件` : `未解決 ${e.unresolved.length} 件（人が確かめる所）`}`
-      : `incomplete: ${e.incomplete.join('・')}`;
+      : `incomplete: ${e.incomplete.join('・')}`) + gapText(e);
 
 export function calibrationState(cal) {
   if (!cal) return { state: 'not-run', label: 'uncalibrated: calibration not run' };
@@ -764,15 +854,15 @@ function judgesOf(answerFiles, jobsPaths, notes) {
   return { judges, judges_unlisted: unlisted, judges_recorded: true };
 }
 
-export function decideRun({ dir, pack, repo = null, calibration = null, prev = null, verify = null, jobs = [] }) {
-  const e = evaluateRun({ dir, pack, repo, verify });
+export function decideRun({ dir, pack, repo = null, calibration = null, prev = null, verify = null, jobs = [], rosterPath = null, workdir = null }) {
+  const e = evaluateRun({ dir, pack, repo, verify, rosterPath, workdir });
   const mode = e.ident.mode ?? 'allowed';
   const cal = calibrationState(calibration);
   const out = {
     verdict: e.base, label: '', reasons: [...e.reasons], mode, calibration: cal,
     confirmed_findings: e.confirmed, unconfirmed_findings: e.unconfirmed, rejected_findings: e.rejected,
     refuted_findings: e.refuted, unresolved_findings: e.unresolved, awaiting_verification_findings: e.awaiting,
-    advisories: e.advisories,
+    advisories: e.advisories, advisory_summary: e.advisory_summary, roster: e.roster,
     counts: { confirmed: e.confirmed.length, unconfirmed: e.unconfirmed.length, rejected: e.rejected.length, candidates: e.candidates.length, refuted: e.refuted.length, unresolved: e.unresolved.length, awaiting_verification: e.awaiting.length },
     roles: e.roles, reader: e.reader, notes: e.notes,
   };
@@ -781,7 +871,7 @@ export function decideRun({ dir, pack, repo = null, calibration = null, prev = n
     const state = e.ident.state_label ?? 'diagnosis-only';
     out.verdict = 'diagnosis-only';
     out.would_be = e.base;
-    out.label = `${state}: would be ${e.base === 'not-ready' ? `not ready（確定した所見 ${e.confirmed.length} 件）` : baseText(e)}`;
+    out.label = `${state}: would be ${e.base === 'not-ready' ? `not ready（確定した所見 ${e.confirmed.length} 件）${gapText(e)}` : baseText(e)}`;
     out.reasons = [`診断のみ: ${state}`, ...e.reasons];
     out.diagnosis = { state, would_be: e.base, confirmed_findings: e.confirmed };
   } else if (cal.state === 'failed') {

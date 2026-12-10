@@ -66,7 +66,7 @@ repo では `ux/infoarch/directions/<成果物の id>.yaml` に置く（手順�
 
 `verdict` は、`draft`（型の `draft_when_open`・`draft_open_total` の線を超えて決まっていない事実がある。lp.md「決まっていない事実が多いとき」）が最優先で、次が `unmeasured`（必須の検査が走っていない）、次に `pass`／`fail`。`judging` は、不合格・未測定なら `blocked`（審査員を立てない。直す前の診断だけは `judging_kit.mjs render --diagnose` で、台帳を書き換えずに回せる。結果の行は `diagnosis-only (machine gate red: …)`）、draft なら `diagnosis-only`（結果の行は `diagnosis-only (draft)`）、それ以外は `allowed`。
 
-警告（落ちない）：`brand:` が無い、`data-proof` が 1 件も無い、outline に無い行動の id、型が「省けない」節の omit、未知のキー、`--repo` が無い、核がどこにも無い、オーナーに聞く事実が残っている、**送り先を約束する文の隣の行動が、どこへもつながっていない**（下）。
+警告（落ちない）：`brand:` が無い、`data-proof` が 1 件も無い、outline に無い行動の id、型が「省けない」節の omit、未知のキー、`--repo` が無い、核がどこにも無い、オーナーに聞く事実が残っている、**送り先を約束する文の隣の行動が、どこへもつながっていない**（下）、**ページに生のメールアドレスがあるのに、outline に `raw_contact: {allowed: <理由>}` が無い**（`raw-contact`。`persuade-rules.md` の 5。`reserved` の例示ドメインと、メールでない `@` は数えない。控えの `raw_contact`＝`emails`・`masked`〔伏せた形〕・`allowed`・`reason`）。
 
 **機械で見えないこと**：事実を述べる文に印が付いているか（印の中身が空でないかだけ見る）、文言の良し悪し、見た目。審査員と 9 の段の読み戻しで見る。
 
@@ -89,15 +89,23 @@ node scripts/outline_check.mjs auto outline.yaml index.html --repo <repo> --rece
 - **`measure_items.py` で走らせる**：`measure_render.mjs` は項目の検査（`dom:h1-title`・`dom:ol`・`dom:table-align` など）を集めるだけで落とさない。`measure_items.py` は同じ測定のあと、push 前の ITEMS と同じ関数で判定する。`measure_render.mjs` だけの受け取り証は「未測定」（2026-12-08、ここを通った LP が push 前に項目 3 つで落ちた）。
 - **ページは build folder の中の相対パス**（`index.html`）。`--folder <build folder>` で、測定が build folder を自分で配る（合成の origin `https://build.invalid`。サーバーは立てず、ポートも使わない。`judging.md` の「ローカルのサーバーも立てない」と両立する）。**`file://` の URL は固定環境で測れない**（フォントを URL で照らすので、自前で置いたフォントが必ず `font-fallback` で赤になる）。`--folder` は `--environment` と一緒に使う。
 - **フォントは URL でなく中身の SHA-256 で照らす**：固定環境が固定したファイル（repo のフォント・固定した CDN のファイル）と同じ中身を build folder に自前で置いたページは緑。別の中身は、固定環境が名指す URL に置いても赤（`font-fallback`、`rejected_fonts` の理由は `self-hosted font is not a pinned file`）。`fonts` の検査と同じ基準。
-- **`--environment`・`--viewports`・`--schemes` は省かない**：固定環境の `viewports` と `schemes` が、渡した値と同じ順で同じでなければ exit 2（profile `lp` の既定は `375,1280` と `dark,light`。固定環境がそれ以外なら、その値を渡す）。
+- **`--environment`・`--viewports`・`--schemes` は省かない**：渡した `viewports` と `schemes` が、固定環境の集合と違えば exit 2。原因は 1 行ずつ分かれる（`viewports-mismatch`・`schemes-mismatch`・`fonts-missing`・`fonts-mismatch`・環境の場所・読めない・形の違い。期待と渡した値を並べて出す）。**順序は問わない**：同じ集合なら任意の順で受け取り、実行は固定環境の順で行う（profile `lp` の既定は `375,1280` と `dark,light`）。
 - **Playwright の探し方**は `--environment` が固定した版で決まる（`OWN_PLAYWRIGHT_DIR` → project → 端末の共通置き場 `${OWN_PLAYWRIGHT_HOME:-~/.cache/own-playwright}/<版>`。`auto` と同じ順）。自動では入れない。見つからなければ、入れるコマンドを添えて exit 2。
 
-**規制ありのときの `external-audit`**：outline の `regulated` が規制あり（か、決定が無い・壊れている）なら、repo に関係なく `external-audit` も必須になる。外の基準の監査は agent の review（`own-website-audit`）なので、受け取り証は、報告がこのページのものかを確かめる `audit-report` を包んで残す。報告は `own-website-audit` の形（見出し `# Website Audit Report`）で、Target の行に測ったページの sha256 を `page_sha256: <hex>` と書く（`shasum -a 256 index.html`）。報告が無い・見出しが無い・このページの sha256 が無いと終了コード 2（走っていない）。指摘の中身は見ない（直すか保留に積むのは手順書の 8）。
+**規制ありのときの `external-audit`**：outline の `regulated` が規制あり（か、決定が無い・壊れている）なら、repo に関係なく `external-audit` も必須になる。外の基準の監査は agent の review（`own-website-audit`）なので、受け取り証は、報告がこのページのものかを確かめる `audit-report` を包んで残す。報告は `own-website-audit` の形（見出し `# Website Audit Report`）で、Target の行に測ったページの sha256 を `page_sha256: <hex>` と書く（`shasum -a 256 index.html`）。報告が無い・見出しが無い・このページの sha256 が無いと終了コード 2（走っていない）。**指摘の `page-text` の所見は、審査の巡の前に片付ける**（下の「監査の所見の記録」）。
 
 ```
 node scripts/required_runs.mjs record receipts.json external-audit --page index.html -- \
   node scripts/required_runs.mjs audit-report audit.md --page index.html
 ```
+
+**監査の所見の記録（`audit-dispositions.json`）**：報告の `## Findings` の各所見は `- Id:`（報告の中で一意）と `- Scope:`（`page-text`＝ページの文言で書き手が直せるもの／`other`）を持つ。`audit-report` が読むのはこの 2 行と見出しの `[P0〜P3]` だけ。`page-text` の所見は、**最新の報告から消えている（直して監査し直した）か、記録に `accepted`・`deferred` と理由で載っている**ときだけ通る。残っていれば exit 1（`external-audit` が赤。`machine_gate.failed` に出て、審査員を立てない）で、開いたままの所見の Id・Scope・理由の有無を標準エラーに出す。`Id`・`Scope` が無い・知らない Scope・Id の重なりは exit 2（走っていない）。`other` は記録を要求しない（手順書の 8 のとおり、直すか保留に積む）。記録は報告の隣の `audit-dispositions.json`（`--dispositions <path>` で別の場所。台帳・受け取り証と同じ作業フォルダに置く）：
+
+```
+{"schema": 1, "dispositions": [{"id": "F-1", "title": "<報告の見出しの文>", "state": "accepted", "reason": "<オーナーの判断・保留の理由を 1 行>"}]}
+```
+
+`state` は `accepted`・`deferred` だけ（`fixed` は書かない。直した所見は監査し直した報告に載らない）。`title` は、監査し直して同じ Id が別の所見を指したとき、古い記録が新しい所見を隠さないための照合に使う（合わない記録は無かったものとして扱う）。理由が空でも無効。
 
 受け取り証が無い・起動できなかった（終了コード 2）・古い検査は**未測定**：控えの `machine_gate.unmeasured` に名前を書き、`verdict: unmeasured`・`judging: blocked`、exit 3。「走らせなかった」を黙って合格にしない。赤（終了コード 1）は `machine_gate.failed`、exit 1。pre-build の終了コード 1（警告つきで続行）は走って緑なので `status` は `passed` のままだが、`passed` ではなく `machine_gate.passed_with_warnings` に書く（クリーンな合格と読み違えない）。`ux/design/` が無い repo は `not_required`、`--repo` が無ければ `unchecked`（警告）。
 
@@ -127,7 +135,7 @@ node scripts/required_runs.mjs record receipts.json external-audit --page index.
 
 ## 控え（ledger）
 
-`id`・`type`・`brand`・`target`・`tone`・`variant`（`base` と `changes`）・`action`（outline の id と文言）・`message`（`id`・`value`・`proofs`・`compares`）・`expected_sections`・`sections`（`id` と `order`）・`actions`（`id`・`label`・`section`・見えるか）・`proofs`（`section`・本文の頭・`source`）・`proof_sources`・`facts`（決める事実の件数と、聞く id）・`brand_core`（`source`＝`record`・`proposal`・`derived`・`none`・`unchecked`、読んだ token）・`dead_actions`・`ungrounded_promises`・`repeated_facts`・`faq`・`proposals`・`samples`・`counts`・`blockers`・`checks`・`warnings`・`ok`、そして `build_status`（`final`／`draft`。**final は「決まっていない事実が線を超えない」だけで、出荷できる意味ではない**）・`ship`（出荷の状態。`state`＝`ready`／`blocked`、`line`＝`ship: blocked (unapproved core 1, proposals 2, samples 1, open facts 1)` の 1 行、`items`。出荷の前に止まるもの（下の `blockers`）と、`verdict` が `pass` でないことを数える。標準エラーの最後の行も同じ）・`draft_reasons`・`machine_gate`（`required`・`passed`・`passed_with_warnings`・`failed`・`unmeasured`・`status`）・`fonts`（`required`・`self_hosted`・`deviations`）・`regulated`（`required`・`state`＝`regulated`／`none`／`missing`／`invalid`・`fields`・`why`・`audit_required`）・`verdict`（`draft`・`unmeasured`・`pass`・`fail`）・`judging`（`allowed`・`diagnosis-only`・`blocked`）。
+`id`・`type`・`brand`・`target`・`tone`・`variant`（`base` と `changes`）・`action`（outline の id と文言）・`message`（`id`・`value`・`proofs`・`compares`）・`expected_sections`・`sections`（`id` と `order`）・`actions`（`id`・`label`・`section`・見えるか）・`proofs`（`section`・本文の頭・`source`）・`proof_sources`・`facts`（決める事実の件数と、聞く id）・`brand_core`（`source`＝`record`・`proposal`・`derived`・`none`・`unchecked`、読んだ token）・`dead_actions`・`ungrounded_promises`・`raw_contact`・`repeated_facts`・`faq`・`proposals`・`samples`・`counts`・`blockers`・`checks`・`warnings`・`ok`、そして `build_status`（`final`／`draft`。**final は「決まっていない事実が線を超えない」だけで、出荷できる意味ではない**）・`ship`（出荷の状態。`state`＝`ready`／`blocked`、`line`＝`ship: blocked (unapproved core 1, proposals 2, samples 1, open facts 1)` の 1 行、`items`。出荷の前に止まるもの（下の `blockers`）と、`verdict` が `pass` でないことを数える。標準エラーの最後の行も同じ）・`draft_reasons`・`machine_gate`（`required`・`passed`・`passed_with_warnings`・`failed`・`unmeasured`・`status`）・`fonts`（`required`・`self_hosted`・`deviations`）・`regulated`（`required`・`state`＝`regulated`／`none`／`missing`／`invalid`・`fields`・`why`・`audit_required`）・`verdict`（`draft`・`unmeasured`・`pass`・`fail`）・`judging`（`allowed`・`diagnosis-only`・`blocked`）。
 
 出荷の前に止まるものは `blockers`：`sample`・`proposal`（`data-sample`・`data-proposal` の数）、`core`（核が提案か作業フォルダの案＝未承認なら 1。記録の承認は `design-author check` が見る）、`dead_action`（つながっていない行動）、`ungrounded_promise`（根拠の無い約束）、`open_facts`（オーナーに聞く事実）。これは検査の合否には入らない。1 つでも残っていれば、出荷の承認依頼を作らない。
 

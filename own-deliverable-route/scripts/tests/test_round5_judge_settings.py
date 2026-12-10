@@ -355,10 +355,10 @@ def test_each_judge_folder_holds_exactly_what_its_settings_list_and_nothing_else
     rc, so, se = brief(c, out)
     assert rc == 0, so + se
     want = {
-        'ad': {'images', 'nonce', 'rubric.md', 'criteria.md', 'schema.json', 'prompt.md'},
-        'mk': {'images', 'nonce', 'page', 'sources', 'types', 'rubric.md', 'criteria.md', 'schema.json', 'prompt.md'},
-        'tg': {'images', 'nonce', 'page', 'target.txt', 'rubric.md', 'criteria.md', 'schema.json', 'prompt.md'},
-        'r1': {'images', 'nonce', 'page', 'criteria.md', 'schema.json', 'prompt.md'},
+        'ad': {'images', 'nonce', 'rubric.md', 'criteria.md', 'schema.json', 'prompt.md', 'answer-path.txt'},
+        'mk': {'images', 'nonce', 'page', 'sources', 'types', 'rubric.md', 'criteria.md', 'schema.json', 'prompt.md', 'answer-path.txt'},
+        'tg': {'images', 'nonce', 'page', 'target.txt', 'rubric.md', 'criteria.md', 'schema.json', 'prompt.md', 'answer-path.txt'},
+        'r1': {'images', 'nonce', 'page', 'criteria.md', 'schema.json', 'prompt.md', 'answer-path.txt'},
     }
     for role, names in want.items():
         for n in (1, JUDGES['judges'][role]['runs']):

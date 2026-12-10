@@ -229,7 +229,12 @@ def validate_web_result(root,result,urls):
         if measured.get('url')!=urls[env] or actual.get('repeat_equal') is not True or actual.get('runtime')!=fixed['runtime'] or actual.get('config_sha256')!=environment_hash or measured.get('failures'):
             raise ValueError('unbound or failed fixed rendering evidence')
         runs=measured.get('runs',[])
-        expected_runs=[(repeat,scheme,width) for repeat in (0,1) for scheme in config['schemes'] for width in config['viewports']]
+        # The measurement runs in the fixed environment's own order (the flags may list the same set in any order), so the runs are
+        # expected in that order. The validation config must still name the same set as the environment.
+        env_widths=[v['width'] for v in fixed['viewports']]
+        expected_runs=[(repeat,scheme,width) for repeat in (0,1) for scheme in fixed['schemes'] for width in env_widths]
+        if sorted(config['viewports'])!=sorted(env_widths) or sorted(config['schemes'])!=sorted(fixed['schemes']):
+            raise ValueError('zero or partial fixed rendering runs')
         if not expected_runs or [(r.get('repeat'),r.get('scheme'),r.get('width')) for r in runs]!=expected_runs:
             raise ValueError('zero or partial fixed rendering runs')
         half=len(runs)//2

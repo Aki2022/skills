@@ -62,6 +62,14 @@ class Run:
         (self.pack / 'page-text.txt').write_text(PAGE_TEXT, encoding='utf-8')
         (self.pack / 'proof-map.json').write_text(json.dumps({'proofs': {'p-001': {'source': 'docs/evidence.md', 'kind': 'repo-path'}, 'p-002': {'source': 'https://example.invalid/study', 'kind': 'https'}}}), encoding='utf-8')
         self.n = {}
+        self.expected = []                                                                    # round 9: the roster of replies the run expects (brief writes it for real)
+
+    def expect(self, role, fname):
+        """Register one expected reply in base/roster.json (the file brief writes next to the answers folder). Every judge() call registers its own file,
+        so a fixture's roster is exactly the replies it writes; a test that wants a reply missing deletes the file afterwards."""
+        slot = 1 + sum(1 for e in self.expected if e['role'] == role)
+        self.expected.append({'id': f'{role}-{slot}', 'role': role, 'slot': slot, 'file': fname})
+        (self.base / 'roster.json').write_text(json.dumps({'schema': 1, 'expected': self.expected}), encoding='utf-8')
 
     def judge(self, role, scores=None, findings=(), sections=None, echo=None, extra=None, name=None, items=None):
         """Write one judge file. scores: a list of ints (one per item, in order) or None for all 4s."""
@@ -74,7 +82,9 @@ class Run:
             vals = scores if scores is not None else [4] * len(ids)
             doc['scores'] = [score(i, v) for i, v in zip(ids, vals)]
         doc.update(extra or {})
-        (self.dir / (name or f'{role}-{self.n[role]}.json')).write_text(json.dumps(doc, ensure_ascii=False), encoding='utf-8')
+        fname = name or f'{role}-{self.n[role]}.json'
+        (self.dir / fname).write_text(json.dumps(doc, ensure_ascii=False), encoding='utf-8')
+        self.expect(role, fname)
         return doc
 
     def full(self, pattern=None, findings_by_role=None, **kw):
@@ -877,7 +887,7 @@ def test_a_required_run_that_exited_with_warnings_is_listed_apart_from_clean_pas
 
 def adopt_run(base, pack, repo):
     r = Run.__new__(Run)
-    r.base, r.pack, r.dir, r.repo, r.n = Path(base), Path(pack), Path(base) / 'judging', Path(repo), {}
+    r.base, r.pack, r.dir, r.repo, r.n, r.expected = Path(base), Path(pack), Path(base) / 'judging', Path(repo), {}, []
     r.dir.mkdir(parents=True, exist_ok=True)
     key = json.loads((Path(pack) / 'echo-key.json').read_text(encoding='utf-8'))
     r.key, r.image_codes = key['roles'], key.get('images', {})

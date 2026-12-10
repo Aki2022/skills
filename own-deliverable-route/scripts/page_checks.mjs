@@ -13,6 +13,28 @@ export const FAQ_DUP_MIN_RATIO = 0.34;        // かつ faq の文のこの割�
 
 const squash = (s) => (s ?? '').replace(/\s+/g, ' ').trim();
 
+// ------------------------------------------------------------------ 生のメールアドレス
+
+// ページ（ソース全体。コメントや構造化データも公開される）にあるメールアドレス。見本の入力欄の例（予約済みの例示ドメイン）と、
+// 画像の名前（hero@2x.png）は連絡先ではないので数えない。同じアドレスは 1 件。報告にはアドレスを書かない（頭の 1 字とドメインだけ）。
+// 限界：[at] や画像に描いたアドレスなど、読めない形に直したものは見えない。電話番号・個人名は機械では見ない。
+const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g;
+const NOT_CONTACT_TLD = new Set(['example', 'test', 'invalid', 'localhost', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif', 'ico', 'css', 'js', 'mjs', 'woff', 'woff2', 'ttf', 'otf', 'map']);
+const RESERVED_DOMAIN = /(?:^|\.)example\.(?:com|net|org)$/;
+export function rawEmails(html) {
+  const text = String(html ?? '').replace(/&#0*64;|&#x0*40;|&commat;|%40/gi, '@');
+  const seen = new Map();
+  for (const m of text.matchAll(EMAIL_RE)) {
+    const addr = m[0].replace(/^[._%+-]+/, '').toLowerCase();
+    const at = addr.lastIndexOf('@');
+    if (at < 1) continue;
+    const domain = addr.slice(at + 1);
+    if (NOT_CONTACT_TLD.has(domain.split('.').pop()) || RESERVED_DOMAIN.test(domain)) continue;
+    seen.set(addr, `${addr[0]}***@${domain}`);
+  }
+  return { count: seen.size, masked: [...seen.values()].sort() };
+}
+
 // ------------------------------------------------------------------ 数字の事実（同じ数＋単位）
 
 // 事実らしい数だけ：数のすぐ後ろに単位（円・人・件・日・分・%・か月 など）が付き、かつ 2 桁以上・小数・% のもの。

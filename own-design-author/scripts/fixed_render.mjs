@@ -3,7 +3,7 @@ import {readFileSync, realpathSync, writeFileSync, mkdirSync} from 'node:fs';
 import {resolve, relative, sep} from 'node:path';
 import {createHash} from 'node:crypto';
 import os from 'node:os';
-import {layerPath} from './layer_paths.mjs';
+import {layerPath,layerRel} from './layer_paths.mjs';
 import {FOLDER_ORIGIN,FONT_EXTENSIONS,contentTypeOf,folderFile,pinnedDigest} from './folder_origin.mjs';
 import {extname} from 'node:path';
 
@@ -100,12 +100,33 @@ export async function probe(chromium, playwrightVersion) {
   finally { await browser.close(); }
 }
 
+// Each way the fixed environment can stop a measurement has its own code and a one-line message (a stopped measurement's
+// launcher shows only the last stderr line). The viewports and schemes the caller gives only have to name the same set as the
+// environment: every (scheme, viewport) pair is rendered in its own fresh context and judged on its own, so the order changes
+// no result, and the run follows the environment's own order (see measure_render.mjs).
+export class EnvironmentError extends Error {
+  constructor(code,message){super('render-environment '+code+': '+message);this.code=code;}
+}
+const stop=(code,message)=>{throw new EnvironmentError(code,message);};
+const list=values=>values.join(',');
+
 export function loadEnvironment(path,root,widths,schemes) {
   path=resolve(path);root=realpathSync(root);
-  if(path!==resolve(layerPath(root,'render_environment')) || realpathSync(path)!==path)throw Error('invalid environment location');
-  const bytes=readFileSync(path);const config=JSON.parse(bytes);
+  const here=layerRel('render_environment');
+  // A repository that moved to a layout this version does not read stops here with the layout message, unchanged.
+  if(path!==resolve(layerPath(root,'render_environment')))stop('environment-location','the file is not the repository\'s pinned environment ('+here+')');
+  let bytes,config;
+  try{
+    if(realpathSync(path)!==path)stop('environment-location','the environment file is reached through a link; use the file itself ('+here+')');
+    bytes=readFileSync(path);config=JSON.parse(bytes);
+  }catch(error){
+    if(error instanceof EnvironmentError)throw error;
+    stop('environment-unreadable','cannot read '+here+' as JSON ('+(error&&error.code?error.code:'not JSON')+')');
+  }
   const keys='schema_version,runtime,clock,locale,timezone,device_scale_factor,reduced_motion,viewports,schemes,fonts';
-  const remote=config&&config.remote_fonts!==undefined?remoteFonts(config.remote_fonts):null;
+  let remote=null;
+  try{remote=config&&config.remote_fonts!==undefined?remoteFonts(config.remote_fonts):null;}
+  catch(error){stop('environment-schema','remote_fonts is not a valid pin ('+error.message+')');}
   if(!(exact(config,keys)||(remote&&exact(config,keys+',remote_fonts'))) ||
     config.schema_version!==1 || !exact(config.runtime,'browser_version,browser_sha256,playwright_version,node_version,platform,arch,os_release,launch_args') ||
     Object.values(config.runtime).some(v=>typeof v!=='string'||!v) || !/^[a-f0-9]{64}$/.test(config.runtime.browser_sha256) ||
@@ -114,22 +135,28 @@ export function loadEnvironment(path,root,widths,schemes) {
     !Number.isFinite(config.device_scale_factor)||config.device_scale_factor<=0||config.device_scale_factor>4 ||
     config.reduced_motion!=='reduce'|| !Array.isArray(config.viewports)||!config.viewports.length ||
     config.viewports.some(v=>!exact(v,'width,height') || !Number.isInteger(v.width)||v.width<=0||!Number.isInteger(v.height)||v.height<=0)||
-    config.viewports.map(v=>v.width).join(',')!==widths.join(',') || new Set(widths).size!==widths.length ||
-    !Array.isArray(config.schemes)||config.schemes.join(',')!==schemes.join(',') ||
-    !schemes.length||schemes.some(s=>!['light','dark'].includes(s))||new Set(schemes).size!==schemes.length ||
-    !Array.isArray(config.fonts)||!(config.fonts.length||remote))throw Error('invalid fixed environment');
+    new Set(config.viewports.map(v=>v.width)).size!==config.viewports.length ||
+    !Array.isArray(config.schemes)||!config.schemes.length||config.schemes.some(s=>!['light','dark'].includes(s))||new Set(config.schemes).size!==config.schemes.length ||
+    !Array.isArray(config.fonts))stop('environment-schema',here+' does not have the pinned shape (schema_version 1: runtime, clock, locale, timezone, device_scale_factor, reduced_motion, viewports, schemes, fonts)');
+  const pinned=config.viewports.map(v=>v.width);
+  const same=(a,b)=>a.length===b.length&&[...a].sort().every((v,i)=>v===[...b].sort()[i]);
+  if(!same(pinned,widths))stop('viewports-mismatch','the environment pins '+list(pinned)+' but --viewports given '+list(widths)+' (the same widths are required, in any order)');
+  if(!same(config.schemes,schemes))stop('schemes-mismatch','the environment pins '+list(config.schemes)+' but --schemes given '+list(schemes)+' (the same schemes are required, in any order)');
+  if(!(config.fonts.length||remote))stop('fonts-missing',here+' pins no font (fonts is empty and there is no remote_fonts)');
   const fonts=config.fonts.map(font=>{
     if(!exact(font,'path,url_path,family,sha256') || typeof font.path!=='string'||!font.path ||
       font.path.startsWith('/')||font.path.split('/').some(p=>!p||p==='.'||p==='..') ||
       typeof font.url_path!=='string'||!/^\/[A-Za-z0-9_./-]+$/.test(font.url_path) ||
-      typeof font.family!=='string'||!font.family || !/^[a-f0-9]{64}$/.test(font.sha256))throw Error('invalid fixed font');
-    const file=resolve(root,font.path),rel=relative(root,file);
-    if(rel.startsWith('..'+sep)||rel==='..'||realpathSync(file)!==file || !/\.(woff2?|ttf|otf)$/.test(file))throw Error('invalid font location');
-    const bytes=readFileSync(file);
-    if(!bytes.length||sha(bytes)!==font.sha256)throw Error('fixed font hash mismatch');
-    return {...font,bytes};
+      typeof font.family!=='string'||!font.family || !/^[a-f0-9]{64}$/.test(font.sha256))stop('environment-schema','a fonts entry does not have the pinned shape (path, url_path, family, sha256)');
+    try{
+      const file=resolve(root,font.path),rel=relative(root,file);
+      if(rel.startsWith('..'+sep)||rel==='..'||realpathSync(file)!==file || !/\.(woff2?|ttf|otf)$/.test(file))throw Error('location');
+      const bytes=readFileSync(file);
+      if(!bytes.length||sha(bytes)!==font.sha256)throw Error('hash');
+    }catch{stop('fonts-mismatch','the pinned font '+font.path+' is missing, outside the repository, or its SHA-256 differs from the pin');}
+    return {...font,bytes:readFileSync(resolve(root,font.path))};
   });
-  if(new Set(fonts.map(f=>f.url_path)).size!==fonts.length)throw Error('duplicate fixed font URL');
+  if(new Set(fonts.map(f=>f.url_path)).size!==fonts.length)stop('environment-schema','two fonts entries share one url_path');
   return {config,fonts,remote,config_sha256:sha(bytes),root,path};
 }
 

@@ -739,6 +739,7 @@ def test_the_rubric_sha_also_covers_the_criteria_the_judge_settings_and_every_pr
     (root / 'own-design-author' / 'references').mkdir()
     src = SKILL.parent / 'own-design-author'
     shutil.copy(src / 'scripts' / 'layer_paths.mjs', root / 'own-design-author' / 'scripts')
+    shutil.copy(src / 'scripts' / 'measurement_hosts.mjs', root / 'own-design-author' / 'scripts')   # gate_lib reads the one host rule
     shutil.copy(src / 'references' / 'layer-paths.json', root / 'own-design-author' / 'references')
     lib = root / 'own-deliverable-route' / 'scripts' / 'judging_lib.mjs'
     sha_of = lambda: mod_eval_at(lib, 'M.rubricSha()')  # noqa: E731

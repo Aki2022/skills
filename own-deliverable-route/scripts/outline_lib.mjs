@@ -214,7 +214,7 @@ export function parseYaml(text) {
 // ------------------------------------------------------------------ outline
 
 const PLACEHOLDER = /^<.*>$/;
-const KNOWN_TOP = new Set(['id', 'type', 'brand', 'target', 'action', 'message', 'tone', 'sections', 'variant', 'facts', 'proof_scope', 'regulated', 'raw_contact']);
+const KNOWN_TOP = new Set(['id', 'type', 'brand', 'target', 'action', 'message', 'tone', 'sections', 'variant', 'facts', 'proof_scope', 'regulated', 'raw_contact', 'measurement']);
 
 export function loadOutline(path) {
   let text;
@@ -258,6 +258,8 @@ export function loadOutline(path) {
     regulated: y.regulated === undefined ? null : y.regulated,
     // raw_contact: ページに生のメールアドレスを書いてよい理由（repo のガードが許している根拠）。{allowed: <理由>}。空・テンプレートのままは「記録なし」
     rawContact: null,
+    // measurement: 計測タグが呼ぶホストの宣言（{hosts, reason, consent}）。形と中身の照合は gate_lib の measurementDecision。キーだけで中身が無い（`measurement:`）は {} ＝ 中身の無い宣言として落とす
+    measurement: y.measurement === undefined ? null : (y.measurement === null ? {} : y.measurement),
     warnings,
   };
   if (y.raw_contact !== null && y.raw_contact !== undefined) {

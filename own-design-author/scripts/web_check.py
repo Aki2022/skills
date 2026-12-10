@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import layer_paths
+import measurement_hosts
 import measurement_profiles
 import thin_layer
 from design_author import check_design, git_root, inside, read_data, CATALOG
@@ -26,13 +27,30 @@ def layer_file(root,key):
 
 
 def validation_endpoint(row):
-    if not isinstance(row,dict) or not {'env'}<=set(row)<={'env','profile','states'} or not isinstance(row.get('env'),str):
-        raise ValueError('rendering URL must name an environment variable, an optional profile and optional states')
+    if not isinstance(row,dict) or not {'env'}<=set(row)<={'env','profile','states','measurement_hosts'} or not isinstance(row.get('env'),str):
+        raise ValueError('rendering URL must name an environment variable, an optional profile, optional states and optional measurement hosts')
     # A row without a profile means the registry's endpoint default (kept so older validation files still read); the
     # profile ids themselves are the registry's, never spelled here.
     profile=row.get('profile',measurement_profiles.load()['endpoint_default'])
     measurement_profiles.profile(profile)
     return row['env'],profile
+
+
+def validation_hosts(row):
+    """The measurement hosts a rendering URL declares (the page's tag hosts; the outline's `measurement.hosts` is their source), or None.
+    An unusable list is an error: a declared host that is silently dropped would send the tag to the network at push time."""
+    if 'measurement_hosts' not in row:return None
+    return measurement_hosts.parse_host_list(row['measurement_hosts'])
+
+
+def host_field(hosts):
+    """A target carries `measurement_hosts` only when its URL declares some, so a target without them is exactly what it always was."""
+    return {'measurement_hosts':hosts} if hosts else {}
+
+
+def host_args(target):
+    """The renderer's flag for a target's declared hosts (none for a target without any)."""
+    return ['--measurement-hosts',','.join(target['measurement_hosts'])] if target.get('measurement_hosts') else []
 
 
 def stderr_detail(path,limit=240):
@@ -66,7 +84,8 @@ def render_targets(config):
     targets=[]
     for row in config['urls']:
         env,profile=validation_endpoint(row)
-        targets.append({'label':env,'env':env,'profile':profile,'state':None})
+        hosts=validation_hosts(row)
+        targets.append({'label':env,'env':env,'profile':profile,'state':None,**host_field(hosts)})
         states=row.get('states')
         if states is None:continue
         if not isinstance(states,dict) or not states:
@@ -74,7 +93,7 @@ def render_targets(config):
         for name,steps in states.items():
             if not isinstance(name,str) or not STATE_NAME.fullmatch(name):
                 raise ValueError('state names use lowercase letters, digits and hyphens')
-            targets.append({'label':env+'#'+name,'env':env,'profile':profile,'state':{'name':name,'steps':state_steps(steps)}})
+            targets.append({'label':env+'#'+name,'env':env,'profile':profile,'state':{'name':name,'steps':state_steps(steps)},**host_field(hosts)})
     return targets
 
 
@@ -329,7 +348,7 @@ def main():
             try:
               return subprocess.Popen([os.environ.get('DESIGN_AUDIT_NODE','node'),
                 str(skills/'own-web-build/scripts/measure_render.mjs'),os.environ[target['env']],'--manifest',str(resolved),
-                '--environment',str(environment),'--profile',target['profile'],'--target-label',target['label'],*state,
+                '--environment',str(environment),'--profile',target['profile'],'--target-label',target['label'],*state,*host_args(target),
                 '--viewports',','.join(map(str,config['viewports'])),'--schemes',','.join(config['schemes']),
                 '--json',str(output)],cwd=root,stdout=subprocess.DEVNULL,stderr=handle,
                 env={**os.environ,'DESIGN_SCREENSHOT_DIR':str(screens)},start_new_session=True)

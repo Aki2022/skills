@@ -6,10 +6,12 @@
 //   shipState          出荷の状態（ship: ready／blocked (…)）。build_status の final は出荷できる意味ではない
 //   askFirst           オーナーへの質問の並び（third-party-data を先頭に）
 //   regulatedDecision  規制のある分野の決定（outline の regulated）。閉じた一覧は assets/regulated-fields.json だけが持つ
+//   measurementDecision 計測タグのホストの宣言（outline の measurement）。ホストの書き方の規則は own-design-author の measurement_hosts.mjs の 1 つ
 // 線の値は型ファイルの `<!-- outline_check: … -->` が持つ（references/types/lp.md）。ここに値を書かない。
 import { existsSync, realpathSync, readFileSync } from 'node:fs';
 import { resolve, sep, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { hostProblem } from '../../own-design-author/scripts/measurement_hosts.mjs';
 const MARK_OPEN = /^提案[：:]\s*(.*)$/s;
 const MARK_NA = /^対象外[：:]\s*(.*)$/s;
 const PLACEHOLDER = /^<.*>$/;
@@ -167,4 +169,31 @@ export function regulatedDecision(raw, required, list = regulatedFieldIds()) {
   for (const k of Object.keys(raw)) if (k !== 'field' && k !== 'why') problems.push(`regulated の知らないキー: ${k}`);
   if (problems.length) return out('invalid', fields, why || null, problems);
   return fields[0] === list.none ? out('none', [], why, []) : out('regulated', fields, why, []);
+}
+
+// 計測タグのホストの宣言（outline の measurement: {hosts, reason, consent}）。-> { state: 'none'|'declared'|'invalid', hosts, reason, consent, problems }
+// 'invalid' は何も宣言していないのと同じに扱う（network は、その宣言のホストへのリクエストも未宣言として落とす）。
+// consent は「同意・告知を書いた場所」で、根拠の読み方は事実と同じ 1 つ（factCheck：positioning の id・repo のパス・https の URL）。「提案：…」「対象外：…」は場所にならない。
+const MEASUREMENT_KEYS = ['hosts', 'reason', 'consent'];
+export function measurementDecision(raw, opts = {}) {
+  const out = (state, hosts, reason, consent, problems) => ({ state, hosts, reason, consent, problems });
+  if (raw === null || raw === undefined) return out('none', [], null, null, []);
+  if (typeof raw !== 'object' || Array.isArray(raw)) return out('invalid', [], null, null, ['measurement は {hosts: […], reason: …, consent: …} で書く']);
+  const problems = [];
+  const text = (v) => (typeof v === 'string' ? v.trim() : '');
+  const reason = text(raw.reason), consent = text(raw.consent);
+  const rawHosts = raw.hosts;
+  const hosts = Array.isArray(rawHosts) ? rawHosts : [];
+  if (!Array.isArray(rawHosts) || hosts.length === 0) problems.push('measurement.hosts が無い（呼ぶホストを [tags.example.com] のように 1 つずつ書く）');
+  for (const h of hosts) { const why = hostProblem(h); if (why) problems.push(`measurement.hosts の「${String(h).slice(0, 60)}」: ${why}`); }
+  const dup = hosts.filter((h, i) => typeof h === 'string' && hosts.indexOf(h) !== i);
+  if (dup.length) problems.push(`measurement.hosts が重複: ${[...new Set(dup)].join(', ')}`);
+  if (!reason || PLACEHOLDER.test(reason)) problems.push('measurement.reason が無い（なぜ計測するか・誰が決めたかを 1 行）');
+  const c = factCheck(consent, { repoDir: opts.repoDir });
+  if (c.state === 'missing') problems.push('measurement.consent が無い（同意・告知を書いた場所：公開済みのポリシーの記事・repo のパス・https の URL）');
+  else if (c.state === 'open' || c.state === 'na') problems.push('measurement.consent が場所になっていない（「提案：」「対象外：」は不可。同意・告知を書いた場所を決めてから宣言する）');
+  else if (c.state === 'unresolved') problems.push(`measurement.consent の場所が実在しない: ${c.why}`);
+  for (const k of Object.keys(raw)) if (!MEASUREMENT_KEYS.includes(k)) problems.push(`measurement の知らないキー: ${k}`);
+  if (problems.length) return out('invalid', hosts.filter((h) => typeof h === 'string'), reason || null, consent || null, problems);
+  return out('declared', hosts, reason, consent, []);
 }

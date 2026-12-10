@@ -34,6 +34,9 @@ export const CONDITIONAL_RUNS = {
   'external-audit': { pass: [0], fail: [1], what: 'own-website-audit の外部基準の監査（報告を audit-report で確かめる。終了コード 1 は、直しも記録もされていない page-text の所見がある）' },
 };
 
+// 走らせたときだけ拘束する検査（外部の監査と同じ）。deploy-layout は配信ビルドの出力を確かめる（deploy_check.mjs）。配信ビルドが無い成果物には要らないので、受け取り証が無ければ要求しない
+CONDITIONAL_RUNS['deploy-layout'] = { pass: [0], fail: [1], what: '配信ビルドの出力に、ページが参照するファイルがそろい、自前のフォントが固定環境の pin と同じ中身か（deploy_check.mjs。3＝未確認は未測定）' };
+
 export const sha256File = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
 
 export function readReceipts(path) {

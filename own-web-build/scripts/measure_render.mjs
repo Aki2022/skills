@@ -16,6 +16,8 @@
  *
  * 使い方:
  *   node measure_render.mjs <url> --profile <id> --manifest ux/design/.resolved/web.json [--viewports <widths>] [--schemes <schemes>] [--json out.json] [--state '{"name":"open","steps":[{"click":"#open"}]}'] [--target-label <env or env#state>]
+ *   --measurement-hosts <a,b>: the bare hostnames the page's measurement tag calls (the outline's `measurement.hosts`). Needs --environment. A declared host is answered with
+ *     an empty stub and counted (report.measurement), never sent to the network; any other remote host is aborted and fails the run (undeclared-remote-request).
  *   --viewports / --schemes: with --environment, copy the fixed environment's `viewports` widths and `schemes` (the same set, any order: the run follows the environment's order).
  *     A different set stops with exit 2 and one stderr line naming the cause (viewports-mismatch / schemes-mismatch print the pinned and the given values).
  *   --target-label: the gate's name for this render. Only a thin-layer repository's deviations scoped to targets read it.
@@ -29,6 +31,7 @@
 
 import { writeFileSync, existsSync, unlinkSync } from "node:fs";
 import { layerRel, repoFromResolved } from "../../own-design-author/scripts/layer_paths.mjs";
+import {hostProblem} from "../../own-design-author/scripts/measurement_hosts.mjs";
 import {loadEnvironment,verifyRuntime,configureFonts,trackFonts,renderEvidence,compareRepeats,fixedLaunchOptions,describeRenderFailure,parseState,applyState,settleFonts,stableCapture} from "../../own-design-author/scripts/fixed_render.mjs";
 import { loadManifest, collectDesign, collectItemChecks } from "../../own-design-author/scripts/resolved_contract.mjs";
 import { contrastKit, kitSource } from "../../own-design-author/scripts/contrast_kit.mjs";
@@ -78,6 +81,18 @@ catch { console.error('invalid --state; expected {"name":..., "steps":[...]} wit
 const viewportsFlag = flag("viewports", null);
 const schemesFlag = flag("schemes", null);
 const jsonOut = flag("json", null);
+// Declared measurement hosts: validated before any file or browser is touched; each problem names the entry, the last stderr line carries it.
+let measurementHosts = null;
+if (args.includes("--measurement-hosts")) {
+  const raw = flag("measurement-hosts", "");
+  const hosts = typeof raw === "string" ? raw.split(",") : [];
+  const bad = hosts.map((h) => [h, hostProblem(h)]).find(([, why]) => why);
+  const dup = hosts.find((h, i) => hosts.indexOf(h) !== i);
+  const cause = !raw || raw.startsWith("--") ? "needs a comma list of bare hostnames" : bad ? `「${bad[0].slice(0, 60) || "(空の項目)"}」: ${bad[1]}` : dup ? `${dup} が重複` : null;
+  if (cause) { console.error(`invalid --measurement-hosts: ${cause}`); process.exit(2); }
+  if (!flag("environment", null)) { console.error("--measurement-hosts は --environment と一緒に使う（固定環境でだけ、リクエストを宣言したホストに照らして測る）"); process.exit(2); }
+  measurementHosts = hosts;
+}
 // The rendered target this run measures (the gate's label: the URL's environment variable, or `<env>#<state>`). A thin-layer
 // repository's deviations may be scoped to targets; a run without a label matches only the deviations scoped to '*' or to selectors.
 const targetLabel = flag('target-label', undefined);
@@ -785,6 +800,8 @@ const report = {
   environment,
   runs: [],
   failures: [],
+  // Declared measurement hosts (null when none): per judged (scheme/width) the stubbed request counts per host, and the remote hosts nobody declared.
+  measurement: measurementHosts ? {declared_hosts: [...measurementHosts], requests: {}, undeclared: {}} : undefined,
   uncovered: [...(manifest.coverage?.uncovered || []), 'pseudo-elements', 'shadow-dom', 'iframe-documents',...(fixed?[]:['fixed-render-environment'])],
 };
 
@@ -799,7 +816,7 @@ for (const scheme of schemes) {
       deviceScaleFactor:fixed.config.device_scale_factor,reducedMotion:fixed.config.reduced_motion,
       locale:fixed.config.locale,timezoneId:fixed.config.timezone,serviceWorkers:'block',
     }:{viewport:{width,height:width<500?812:900},colorScheme:scheme,deviceScaleFactor:1});
-    const requests=fixed?await configureFonts(context,fixed,url,folderRoot):null;
+    const requests=fixed?await configureFonts(context,fixed,url,folderRoot,measurementHosts??undefined):null;
     const page = await context.newPage();
     if(fixed){await trackFonts(page,context,requests);await page.clock.setFixedTime(new Date(fixed.config.clock));}
     const consoleErrors = [];
@@ -972,6 +989,11 @@ for (const scheme of schemes) {
     if(fixed)data.render_evidence=await renderEvidence(page,context,fixed,requests);
     stage='context';
     report.runs.push({ scheme, width, ...(fixed?{repeat}:{}), ...data });
+    if (requests?.measurement) {
+      // Kept beside the runs, not in them: a run row is compared between the two renders; the request counts are evidence, not a measurement of the page.
+      if (repeat === 0) report.measurement.requests[`${scheme}/${width}`] = requests.measurement.declared;
+      for (const [host, n] of Object.entries(requests.measurement.undeclared)) report.measurement.undeclared[host] = (report.measurement.undeclared[host] ?? 0) + n;
+    }
     await context.close();
   }
 }
@@ -1138,6 +1160,9 @@ for (const r of judgedRuns(report.runs)) {
   }
 }
 
+// A remote host nobody declared was aborted (so the measurement did not depend on it) and is a failure: declare it in the outline, or remove it.
+if (report.measurement && Object.keys(report.measurement.undeclared).length)
+  fail("undeclared-remote-request", {hosts: Object.keys(report.measurement.undeclared).sort(), note: "宣言していない外のホストへのリクエスト（止めた）。計測タグなら outline の measurement に宣言する"});
 if(fixed)compareRepeats(report);
 const out = JSON.stringify(report, null, 2);
 if (jsonOut) writeFileSync(jsonOut, out);

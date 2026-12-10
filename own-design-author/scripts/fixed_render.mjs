@@ -6,6 +6,7 @@ import os from 'node:os';
 import {layerPath,layerRel} from './layer_paths.mjs';
 import {FOLDER_ORIGIN,FONT_EXTENSIONS,contentTypeOf,folderFile,pinnedDigest} from './folder_origin.mjs';
 import {extname} from 'node:path';
+import {classify,stubFor} from './measurement_hosts.mjs';
 
 export const sha = data => createHash('sha256').update(data).digest('hex');
 const canonical = value => Array.isArray(value) ? value.map(canonical) :
@@ -208,10 +209,15 @@ async function fetchPinned(route,pinned) {
   return null;
 }
 
-export async function configureFonts(context,environment,url,folder=null) {
+// measurementHosts (optional): the bare hostnames a page's measurement tag declares (measurement_hosts.mjs). Given, the fixed render keeps the
+// network out of the measurement: a declared host is answered with an empty typed stub and counted; any other remote host is aborted and counted
+// (the caller fails the run on it). Absent, every remote request behaves exactly as before.
+export async function configureFonts(context,environment,url,folder=null,measurementHosts=undefined) {
   // With a folder, the synthetic origin is the page's origin and every request to it is answered from the folder; a font
   // there is accepted by the SHA-256 of its bytes (folder_origin.mjs), never by its URL.
   const origin=folder?FOLDER_ORIGIN:new URL(url).origin;const rejected=[];const used=new Set();const pinnedPaths=folder?new Map():null;
+  const declared=measurementHosts?new Set(measurementHosts):null;
+  const measurement=declared?{declared:{},undeclared:{}}:null;
   await context.route('**/*',async route=>{
     const request=route.request();const target=new URL(request.url());
     if(folder&&target.origin===origin){
@@ -236,10 +242,18 @@ export async function configureFonts(context,environment,url,folder=null) {
       // A declared CDN origin serves public files, so its URL is kept to find what to re-pin; nothing else is.
       else{rejected.push({reason:pinned?'remote font changed or unavailable':'remote font not pinned',url:request.url()});await route.abort();}
     }
+    else if(declared&&classify(request.url(),declared).kind==='declared'){
+      const host=target.hostname;measurement.declared[host]=(measurement.declared[host]||0)+1;
+      await route.fulfill(stubFor(request.resourceType()));
+    }
     else if(request.resourceType()==='font'){rejected.push({reason:'unlisted font request'});await route.abort();}
+    else if(declared&&classify(request.url(),declared).kind==='undeclared'&&target.origin!==origin){
+      const host=target.hostname;measurement.undeclared[host]=(measurement.undeclared[host]||0)+1;
+      await route.abort();
+    }
     else await route.continue();
   });
-  return {rejected,used,origin,loaded_fonts:[],pinnedPaths};
+  return {rejected,used,origin,loaded_fonts:[],pinnedPaths,measurement};
 }
 
 export async function trackFonts(page,context,requests) {

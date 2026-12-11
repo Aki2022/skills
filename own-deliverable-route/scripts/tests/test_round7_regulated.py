@@ -137,7 +137,7 @@ def test_a_type_that_does_not_ask_is_not_held_to_it(pw_dir, work):
 
 # ---------------------------------------------------------------- the audit's receipt
 
-REPORT = '# Website Audit Report\n\n## Summary\n- Target: index.html (page_sha256: {sha})\n- Overall status: Ready with fixes\n'
+REPORT = '# Website Audit Report\n\n## Summary\n- Target: index.html (page_sha256: {sha})\n- Mode: route\n- Overall status: Ready with fixes\n'
 
 
 def audit_report(*args):

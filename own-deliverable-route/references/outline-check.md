@@ -93,61 +93,29 @@ node scripts/outline_check.mjs auto outline.yaml index.html --repo <repo> --rece
 - **計測タグのあるページ**は `--measurement-hosts <outline の measurement.hosts>` を足す（詳細は「計測の宣言と名前」）。
 - **Playwright の探し方**は `--environment` が固定した版で決まる（`OWN_PLAYWRIGHT_DIR` → project → 端末の共通置き場 `${OWN_PLAYWRIGHT_HOME:-~/.cache/own-playwright}/<版>`。`auto` と同じ順）。自動では入れない。見つからなければ、入れるコマンドを添えて exit 2。
 
-**規制ありのときの `external-audit`**：outline の `regulated` が規制あり（か、決定が無い・壊れている）なら、repo に関係なく `external-audit` も必須になる。外の基準の監査は agent の review（`own-website-audit`）なので、受け取り証は、報告がこのページのものかを確かめる `audit-report` を包んで残す。報告は `own-website-audit` の形（見出し `# Website Audit Report`）で、Target の行に測ったページの sha256 を `page_sha256: <hex>` と書く（`shasum -a 256 index.html`）。報告が無い・見出しが無い・このページの sha256 が無いと終了コード 2（走っていない）。**指摘の `page-text` の所見は、審査の巡の前に片付ける**（下の「監査の所見の記録」）。
+**規制ありのときの `external-audit`**：outline の `regulated` が規制あり（か、決定が無い・壊れている）なら、repo に関係なく `external-audit` も必須になる。外の基準の監査は agent の review（`own-website-audit` の **route モード**。外部の規則だけを見る。マーケ・分かりやすさ・CTA・視覚の崩れ・証拠に対する言い過ぎは、Jev の段と審査員が見る）なので、受け取り証は、報告がこのページのものかを確かめる `audit-report` を包んで残す。報告は `own-website-audit` の `references/report-format.md` の形（見出し `# Website Audit Report`、Summary に `page_sha256: <hex>`（`shasum -a 256 index.html`）・`Mode: route`・`Overall status`）。報告が無い・見出しが無い・このページの sha256 が無いと終了コード 2（走っていない）。**止める所見は、審査の巡の前に片付ける**（下）。
 
 ```
 node scripts/required_runs.mjs record receipts.json external-audit --page index.html -- \
-  node scripts/required_runs.mjs audit-report audit.md --page index.html
+  node scripts/required_runs.mjs audit-report audit.md --page index.html [--json gate.json] [--owner-md owner.md]
 ```
 
-**監査の所見の記録（`audit-dispositions.json`）**：報告の `## Findings` の各所見は `- Id:`（報告の中で一意）と `- Scope:`（`page-text`＝ページの文言で書き手が直せるもの／`other`）を持つ。`audit-report` が読むのはこの 2 行と見出しの `[P0〜P3]` だけ（監査役には、タグは `[P2]` のまま、「継続」「保留」などは題か Evidence に書かせる。括弧の中の注記 `[P3・継続]` は読めるが、読めない所見の見出し・見出しの下に無い `Id`／`Scope` の行があると、読み飛ばさず exit 2 で止める）。`page-text` の所見は、**最新の報告から消えている（直して監査し直した）か、記録に `accepted`・`deferred` と理由で載っている**ときだけ通る。残っていれば exit 1（`external-audit` が赤。`machine_gate.failed` に出て、審査員を立てない）で、開いたままの所見の Id・Scope・理由の有無を標準エラーに出す。`Id`・`Scope` が無い・知らない Scope・Id の重なりは exit 2（走っていない）。`other` は記録を要求しない（手順書の 8 のとおり、直すか保留に積む）。記録は報告の隣の `audit-dispositions.json`（`--dispositions <path>` で別の場所。台帳・受け取り証と同じ作業フォルダに置く）：
+**監査の所見と記録（`audit-dispositions.json`）**：報告の `## Findings` の各所見は、見出しの `[P0〜P3]` と、`- Id:`（報告の中で一意）・`- Blocks-ship: yes|no`（この成果物の出荷を止めるか）・`- Fix-in: page|site-config|product|legal`（直す場所）・`- Rule:`（法令・審査基準・規格）・`- Quote:`（問題の文言そのまま。無い要素なら、それが要る場所）・`- Category:`（Compliance／SEO／Accessibility／Technical Measurement のどれか）を持つ。`audit-report` の読み方：
+
+- **止める（exit 1）のは、`Blocks-ship: yes` と P0・P1（直す場所を問わない）。** `Blocks-ship: no` は止めず、記録も要らない（直す場所ごとに「この成果物の外」へ回る。`references/ship-report.md`）。
+- **走っていない（exit 2）**：欄が無い・知らない値／P0・P1 なのに `Blocks-ship: no`（矛盾。黙って通さず、黙って止めもしない）／`Mode: route` でない／範囲の外の Category（Marketing・Design UX）／`Not ready` なのに止める所見が無い／読めない見出し・見出しの下に無い欄の行（`[P3・継続]` のような括弧の中の注記は読める。タグは `[P2]` のまま、「継続」「保留」は題か Evidence に書かせる）。
+- **止める所見が通るのは、最新の報告から消えている（直して監査し直した）か、記録に `accepted`・`deferred` と理由で載っているとき。** 開いたままなら exit 1（`external-audit` が赤。`machine_gate.failed` に出て、審査員を立てない）で、Id・Fix-in・理由を標準エラーに出す。
+- **記録は内容の鍵で照らす**：鍵は `rule` と `quote` を、空白・記号・全角半角・大文字小文字を無視してそろえた組。Id と題は鍵に入れない。3 つの場合：① 所見の Id が振り直された・題が変わった（rule と quote は同じ）→ 記録が続き、黙って開き直さない。② 別の所見が、前に記録された所見の Id や題を使い回した（quote か rule が違う）→ 記録は効かず、その所見は開く。隠さない。③ 続く所見の `Rule` の書き方が変わった → 鍵が違うので開く（安全側。再監査の監査役に前回の報告を渡し、続く所見の `Rule`・`Quote` をそのまま写させる）。記録の `rule`・`quote` が無ければ exit 2（鍵が作れない記録は、どの所見も隠せない）。
 
 ```
-{"schema": 1, "dispositions": [{"id": "F-1", "title": "<報告の見出しの文>", "state": "accepted", "reason": "<オーナーの判断・保留の理由を 1 行>"}]}
+{"schema": 1, "dispositions": [{"rule": "<所見の Rule>", "quote": "<所見の Quote>", "state": "accepted", "reason": "<オーナーの判断・保留の理由を 1 行>", "id": "F-1", "title": "<人が読むための控え>"}]}
 ```
 
-`state` は `accepted`・`deferred` だけ（`fixed` は書かない。直した所見は監査し直した報告に載らない）。`title` は、監査し直して同じ Id が別の所見を指したとき、古い記録が新しい所見を隠さないための照合に使う（合わない記録は無かったものとして扱う）。理由が空でも無効。
+`state` は `accepted`・`deferred` だけ（`fixed` は書かない。直した所見は監査し直した報告に載らない）。理由が空でも無効。記録は報告の隣の `audit-dispositions.json`（`--dispositions <path>` で別の場所。台帳・受け取り証と同じ作業フォルダ）。この報告のどの所見にも合わない記録は、標準エラーに名指しして数えない。
 
-受け取り証が無い・起動できなかった（終了コード 2）・古い検査は**未測定**：控えの `machine_gate.unmeasured` に名前を書き、`verdict: unmeasured`・`judging: blocked`、exit 3。「走らせなかった」を黙って合格にしない。赤（終了コード 1）は `machine_gate.failed`、exit 1。pre-build の終了コード 1（警告つきで続行）は走って緑なので `status` は `passed` のままだが、`passed` ではなく `machine_gate.passed_with_warnings` に書く（クリーンな合格と読み違えない）。`ux/design/` が無い repo は `not_required`、`--repo` が無ければ `unchecked`（警告）。
+**再監査**：外部監査は、整えた本文に 1 回だけ流す。直したあとの再監査は、監査役に前回の報告と本文の差分を渡し、ゲートに `--prev-report <前回の報告> --prev-page <前回のページ>`（組で渡す）を足す。止めるのは、前回から続く開いた所見と、**変わった本文の新しい止める所見**だけ。前回の報告に無く、**変わっていない本文**（引用が前のページにも今のページにもある。8 文字未満の引用は証拠にしない）に新しく見つかった止める所見は、止めずに「遅れて見つかった」と名指しして標準エラーに出し、`--json` の `late` と `--owner-md` に載せる（オーナーに見せる。黙って落とさない）。
 
-## 行動の実際の送り先と、約束した出来事（`dead_actions`・`ungrounded_promises`）
-
-数える行動（`data-action` の `a`。ヘッダーの行動と `button` は数えない。`button` は JS の受け口を見られない）：
-
-- `self-loop`：印（`#id`）の先が、その行動を含む節（か祖先）。自分の節に戻るだけ。
-- `empty-target`：印の先に、フォームも入力欄も、外へ出るリンク（`#` でも `javascript:` でもない href）も無い（最後の行動の節が、同じ行動のボタンしか持たない、など）。
-- `missing-target`：印の先の id がページに無い。
-- `promise-unwired`：行動の本文か隣の文（同じ親の 240 字まで。節の直下に並ぶときは前後の要素）が行き先を約束する言い方（「申し込みフォームが開きます」「購入の画面に進みます」。`page_checks.mjs` の `PROMISE_RE`）で、`href` が空・無い・`#`・`javascript:`。
-
-どれも落とさず、控えの `dead_actions`（`reason` つき）と `blockers.dead_action` に入れ、警告を出す。**送り先の規則は 1 つ**（`persuade-rules.md` の 2）：根拠のある実の行き先はつなぎ、根拠の無い行き先は開いた事実（つながず、約束の文も書かない）。つなぐか、約束の文を外し、リンクを実際の行き先にするまで、出荷の承認依頼を作らない。限界：外へ出るリンクが 1 本でもあれば（たとえば同じ節の規約へのリンク）、`empty-target` には数えない。
-
-行動の隣の文が**約束する出来事**（「オンラインで 30 分ご説明します」「メールで確認します」「2 営業日以内にご連絡します」。`page_checks.mjs` の `EVENT_PROMISE_RE`）に、outline の `facts.action-destination` の根拠（根拠の場所の値）が無いと、控えの `ungrounded_promises` と `blockers.ungrounded_promise` に入れる（出荷の前に止まる）。根拠の場所を書いたときは、その場所に約束の中身があることを審査員と読み戻しで見る（機械は、根拠が書かれているかだけを見る）。
-
-## 色は名前で参照する（`colour-by-name`）
-
-色の値を書いてよいのは、custom property の定義（`--name: …`。`:root` でも `[data-theme]` でも `@media` の中でも）の中だけ。それ以外は名前で参照する。
-
-- 使える：`var(--name)`、`currentColor`、`transparent`、`none`、`inherit`、`url(#id)`、`color-mix(in srgb, var(--a), var(--b))`。
-- 違反：`#fff` などの 16 進、`rgb()` `hsl()` `hwb()` `lab()` `lch()` `oklab()` `oklch()` `color()`、色の名前（`red` `white` など。色を取る property だけ見る）、`var(--x, #fff)` の予備の値、inline の `style="--x:#fff"`（定義は 1 か所に置く）。
-- 色の名前（custom property）は、token の CSS 名（`--group-name`）か、ブランドの核の役が指す token の名前から取る。核や token に無い色を、ページの側で名前を付けて足さない（足すなら、核の案と提案値の token として足す）。
-- 見る場所：`<style>`、`<link rel="stylesheet">` の手元の CSS と `@import`、inline の `style`、SVG の `fill` `stroke` `stop-color` など、CSS の `url(data:image/svg+xml,…)` と `data:` の画像の中。
-- 見ない場所：`<meta name="theme-color">`（`var()` を書けない）、JS が付ける色、`<img src="x.svg">` の別ファイルの中、`transparent` 以外の CSS の system color（`Canvas` など）。
-- 違反は、先頭 5 件を `ファイル:行 property 値` で出す（全件は控えには入れない。数を出す）。
-
-## 控え（ledger）
-
-`id`・`type`・`brand`・`target`・`tone`・`variant`（`base` と `changes`）・`action`（outline の id と文言）・`message`（`id`・`value`・`proofs`・`compares`）・`expected_sections`・`sections`（`id` と `order`）・`actions`（`id`・`label`・`section`・見えるか）・`proofs`（`section`・本文の頭・`source`）・`proof_sources`・`facts`（決める事実の件数と、聞く id）・`brand_core`（`source`＝`record`・`proposal`・`derived`・`none`・`unchecked`、読んだ token）・`dead_actions`・`ungrounded_promises`・`raw_contact`・`measurement`（`state`＝`none`／`declared`／`invalid`、`hosts`＝宣言したホストごとの `wide`・`narrow` の回数、`reason`・`consent`・`undeclared`・`stale`・`problems`）・`repeated_facts`・`faq`・`proposals`・`samples`・`counts`・`blockers`・`checks`・`warnings`・`ok`、そして `build_status`（`final`／`draft`。**final は「決まっていない事実が線を超えない」だけで、出荷できる意味ではない**）・`ship`（出荷の状態。`state`＝`ready`／`blocked`、`line`＝`ship: blocked (unapproved core 1, proposals 2, samples 1, open facts 1)` の 1 行、`items`。出荷の前に止まるもの（下の `blockers`）と、`verdict` が `pass` でないことを数える。標準エラーの最後の行も同じ）・`draft_reasons`・`machine_gate`（`required`・`passed`・`passed_with_warnings`・`failed`・`unmeasured`・`status`）・`fonts`（`required`・`self_hosted`・`deviations`）・`regulated`（`required`・`state`＝`regulated`／`none`／`missing`／`invalid`・`fields`・`why`・`audit_required`）・`verdict`（`draft`・`unmeasured`・`pass`・`fail`）・`judging`（`allowed`・`diagnosis-only`・`blocked`）。
-
-出荷の前に止まるものは `blockers`：`sample`・`proposal`（`data-sample`・`data-proposal` の数）、`core`（核が提案か作業フォルダの案＝未承認なら 1。記録の承認は `design-author check` が見る）、`dead_action`（つながっていない行動）、`ungrounded_promise`（根拠の無い約束）、`open_facts`（オーナーに聞く事実）。これは検査の合否には入らない。1 つでも残っていれば、出荷の承認依頼を作らない。
-
-## 変種の比較（`--diff`）
-
-A（もと）と B（変種）の控えを比べる。見る軸は 3 つ：`message`（主のメッセージ。`message` の中身と、ページの `data-proof` の引き先）、`sections.order`（共通の節の順）と `sections.presence`（節の有無）、`action.label`（outline とページの文言）。
-
-- B の `variant.changes` に書いた軸の違いは宣言済み。`message` `sections` `action` の頭だけでも、`message.value`・`sections.order` のように細かくも書ける（`sections` は順と有無の両方）。
-- 宣言していない軸の違い、または `type`・`brand`・`target`・`tone`・`action.id` の違いがあれば、「宣言していない違いあり」と出して exit 1。
-- 宣言したのに違いが見えないとき、B の `variant.base` が A の id と違うときは、警告。
-- 控えに入らない文言の違い（見出しや本文）は見えない。ページどうしの差分で記録する（`playbooks/persuade.md`）。
+**`--json` と `--owner-md`**：`--json` は分類（`open`・`recorded`・`late`・`non_blocking_by_fix_in`）、`--owner-md` はオーナーに見せる塊（`references/ship-report.md`）を書く。
 
 ### 配信ビルドの出力を確かめる（`deploy_check.mjs`）
 
@@ -155,10 +123,12 @@ A（もと）と B（変種）の控えを比べる。見る軸は 3 つ：`mess
 
 ```
 node scripts/required_runs.mjs record receipts.json deploy-layout -- \
-  node scripts/deploy_check.mjs <配信ビルドの出力> index.html --repo <repo>
+  node scripts/deploy_check.mjs <配信ビルドの出力> index.html --repo <repo> --measurement-hosts <outline の measurement.hosts をカンマ区切り。宣言が無ければ none>
 ```
 
-`page`（ページが出力にある）・`references`（ページと、手元の CSS を再帰的に読んだ `link`・`script`・`img`/`srcset`・メディア・`url()`・`@import` が指す手元のファイルが、出力に全部ある。根からの `/x` は出力の根に解く。外のホスト・`data:`・`#`・`mailto:`・`<a>` の行き先はファイルとして数えない）・`fonts-bytes`（自前の `@font-face` のファイルが、固定環境が pin した SHA-256 と同じ中身。測った書体と同じバイト）。`--repo`（か `--environment <render-environment.json>`）が無ければ fonts-bytes は確かめられず、終了コード 3（未確認。合格にしない）。0 合格／1 落ちた／2 入力エラー。受け取り証を残すと、`outline_check` の控えはその結果に拘束される（赤なら `machine_gate.failed`。残さなければ要求しない）。
+静的な 1 ページ（配信ビルドの工程が無い）は、repo に置く build folder をそのまま出力として流す。**流す前に出力の中のファイルを `git add` する**（`tracked` は git の index を見る）。
+
+`page`（ページが出力にある）・`references`（ページと、手元の CSS を再帰的に読んだ `link`・`script`・`img`/`srcset`・メディア・`url()`・`@import` が指す手元のファイルが、出力に全部ある。根からの `/x` は出力の根に解く。外のホスト・`data:`・`#`・`mailto:`・`<a>` の行き先はファイルとして数えない）・`fonts-bytes`（自前の `@font-face` のファイルが、固定環境が pin した SHA-256 と同じ中身。測った書体と同じバイト）。`--repo`（か `--environment <render-environment.json>`）が無ければ fonts-bytes は確かめられず、終了コード 3（未確認。合格にしない）。同じ歩きで、出荷の前に機械で見られる 4 つ（レビューが 1 件ずつ見つけていたもの）も見る：`links`（手元の `<a href>` の行き先が出力にある。ファイル・`dir/`（その中の index.html）・クリーン URL（`name` → `name.html`）のどれかで解ける。外のホスト・`mailto:`・`#` は数えない）・`head-meta`（canonical が 1 つで絶対 URL、`og:title`・`og:url`・`og:image` がある。canonical・`og:url`・`og:image`（あれば `twitter:image`）が同じ origin＝サイトの中を指し、共有画像のファイルが出力にある）・`csp-hosts`（ページの `<meta http-equiv="Content-Security-Policy">` か出力の `_headers`（このページの道に当たる区画）が宣言されていれば、宣言した計測ホストを塞いでいない。`script-src` が通すか、`connect-src`・`img-src` が明示して載せていればよい。どの種類に使うホストかまでは見ない。CSP があるのに `--measurement-hosts` が無ければ未確認）・`tracked`（ページと、参照するファイル・共有画像が git の index にある。ディスクにあるだけを通さない。git の作業ツリーの外なら未確認。出力フォルダそのものが `.gitignore` の対象＝ビルドの成果物なら、対象外と報告に書く）。0 合格／1 落ちた／2 入力エラー（ホストの書き方が悪い、など）／3 未確認。受け取り証を残すと、`outline_check` の控えはその結果に拘束される（赤なら `machine_gate.failed`。残さなければ要求しない）。
 
 ### 変種を作るとき（A/B）
 

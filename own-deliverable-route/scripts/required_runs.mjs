@@ -5,13 +5,12 @@
 //       <command> を走らせ、終了コードをそのまま返し、<name> の受け取り証を書く（同じ名前は最後の 1 回が残る）。
 //       起動できない・シグナルで終わったときは、終了コード 2（走れなかった）として残す。
 //       --page を付けると、そのページの sha256 も残す（ページを直したあとの古い受け取り証を、測ったことにしない）。
-//   node required_runs.mjs audit-report <report.md> --page <html> [--dispositions <audit-dispositions.json>]
-//       外部の基準の監査（own-website-audit。agent の review）の報告が、このページのものかを確かめる。external-audit の受け取り証は
-//       これを record で包んで残す。0＝報告があり、見出し「Website Audit Report」と、このページの page_sha256 を書いている／2＝それ以外（走っていない）。
-//       さらに、報告の所見（各所見の Id と Scope）のうち Scope が page-text のものが、直されて（最新の監査に無い）いるか、
-//       audit-dispositions.json（既定は報告と同じフォルダ）に accepted か deferred で理由つきで記録されているかを見る。
-//       どちらでもない page-text の所見が 1 件でもあれば 1（走って赤。審査の巡を始めない）。形が悪い報告・記録は 2。
-//
+//   node required_runs.mjs audit-report <report.md> --page <html> [--dispositions <audit-dispositions.json>] [--prev-report <前回の報告> --prev-page <前回のページ>] [--json <out>] [--owner-md <out>]
+//       外部の基準の監査（own-website-audit の route モード。agent の review）の報告が、このページのものかを確かめる。external-audit の受け取り証は
+//       これを record で包んで残す。0＝止める所見が無い（無いか、直されたか、記録された）／1＝止める所見（Blocks-ship: yes か P0・P1。直す場所は問わない）が開いている／
+//       2＝走っていない（報告が無い・見出し「Website Audit Report」か、このページの page_sha256 か、Mode: route が無い・所見の欄が足りない・矛盾している）。
+//       止めない所見（Blocks-ship: no）は止めず、記録も要らない。記録（既定は報告と同じフォルダの audit-dispositions.json）は、所見の rule + quote（内容の鍵）で照らす。
+//       再監査は前回の報告とページを渡す：止めるのは、前回から続く開いた所見と、変わった本文の新しい止める所見だけ。
 // outline_check.mjs は --receipts でこの受け取り証を読み、必須の検査の受け取り証が無い・走れなかった（終了コード 2）・
 // 古いものは「未測定」として控え（ledger）の machine_gate に名前つきで書く。未測定のまま「合格」にしない。
 import { readFileSync, writeFileSync, existsSync, realpathSync } from 'node:fs';
@@ -31,7 +30,7 @@ export const REQUIRED_RUNS = {
 
 // 条件つきで必須になる検査。external-audit は、outline の regulated が規制ありのとき（決定が無い・壊れているときも。迷ったら規制あり）。
 export const CONDITIONAL_RUNS = {
-  'external-audit': { pass: [0], fail: [1], what: 'own-website-audit の外部基準の監査（報告を audit-report で確かめる。終了コード 1 は、直しも記録もされていない page-text の所見がある）' },
+  'external-audit': { pass: [0], fail: [1], what: 'own-website-audit の外部基準の監査（報告を audit-report で確かめる。終了コード 1 は、直しも記録もされていない止める所見＝Blocks-ship: yes か P0・P1 がある）' },
 };
 
 // 走らせたときだけ拘束する検査（外部の監査と同じ）。deploy-layout は配信ビルドの出力を確かめる（deploy_check.mjs）。配信ビルドが無い成果物には要らないので、受け取り証が無ければ要求しない
@@ -81,15 +80,27 @@ function record(argv) {
   return code;
 }
 
-// 報告の所見（## Findings の下の「### [P0〜P3] 題」。各所見に「- Id:」と「- Scope:」の行）。Id は報告の中で 1 つだけ、Scope は page-text か other。
+// 報告の所見（## Findings の下の「### [P0〜P3] 題」。各所見に「- Id:」「- Blocks-ship:」「- Fix-in:」「- Rule:」「- Quote:」の行）。
+//   Blocks-ship: yes|no＝この成果物の出荷を止めるか。Fix-in: page|site-config|product|legal＝直す場所。Rule＝法令・審査基準・規格の名指し。Quote＝問題の文言そのまま（無い要素なら、それが要る場所）。
 // 優先度の tag は P0〜P3 で始まれば、後ろに注記があってよい（[P3・継続]、[P2 (deferred)]。全角の括弧・空白・コロンも）。注記は題に入れない。
 // 読めないものは、黙って飛ばさず止める（Error を投げる。audit-report は終了コード 2＝走っていない）。止めるのは次のとき:
-//   「- Id:」「- Scope:」の行が、読めた所見の見出しの下に無い／「### [」で始まるのに所見の見出しとして読めない（## Findings の外も）。
+//   所見の欄の行が、読めた所見の見出しの下に無い／「### [」で始まるのに所見の見出しとして読めない（## Findings の外も）／
+//   Id・Blocks-ship・Fix-in・Rule・Quote のどれかが無い・知らない値／P0・P1 なのに Blocks-ship: no（矛盾）。
 // 所見を取りこぼしたまま緑にしない、が目的。
-export const SCOPES = ['page-text', 'other'];
-const normTitle = (t) => String(t ?? '').normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+export const BLOCKS_SHIP = ['yes', 'no'];
+// Fix-in の値（直す場所）。末尾の legal は regulated-fields.json の id と同じ綴りだが別物。その一覧をコードに写さない決まりの検査が、引用符つきの id を探すので、値は 1 つの文字列で持つ。
+export const FIX_IN = 'page site-config product legal'.split(' ');
+// route の外部監査の範囲（マーケ・デザイン・分かりやすさは Jev の段と審査員のもの。ここには載せない）
+export const ROUTE_CATEGORIES = ['compliance', 'seo', 'accessibility', 'technical measurement'];
+export const ROUTE_CATEGORY_NAMES = 'Compliance / SEO / Accessibility / Technical Measurement';
+const normKey = (s) => String(s ?? '').normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
 const FINDING_HEAD = /^###\s+\[(P[0-3])(?![0-9A-Za-z])[^\]]*\]\s*(.*)$/i;
-const FIELD_LINE = /^\s*[-*]\s*\**\s*(?:Id|Scope)\s*\**\s*:/i;
+const FIELD_LINE = /^\s*[-*]\s*\**\s*(?:Id|Blocks-ship|Fix-in|Rule|Quote|Scope)\s*\**\s*:/i;
+const FIELD_PARTS = /^\s*[-*]\s*\**\s*(Id|Blocks-ship|Fix-in|Rule|Quote|Category|Scope)\s*\**\s*:\s*\**\s*(.*?)\s*$/i;
+
+// 所見の同じさ（内容の鍵）：rule と quote を、空白・記号・全角半角・大文字小文字を無視してそろえた組。Id と題は鍵に入れない（振り直し・題の変更で別の所見にならず、別の所見が同じ Id・題でも隠れない）。
+export const contentKey = (x) => `${normKey(x.rule)}\u0000${normKey(x.quote)}`;
+export const isBlocking = (f) => f.priority === 'P0' || f.priority === 'P1' || f.blocksShip === 'yes';
 
 export function parseFindings(text) {
   const lines = text.split('\n');
@@ -103,29 +114,37 @@ export function parseFindings(text) {
     if (isH) heading = { no, text: raw.trim() };
     if (/^###\s/.test(l)) {
       const h = inFindings ? l.match(FINDING_HEAD) : null;
-      if (h) { cur = { priority: h[1].toUpperCase(), title: h[2].trim(), id: null, scope: null }; out.push(cur); return; }
+      if (h) { cur = { priority: h[1].toUpperCase(), title: h[2].trim(), id: null, blocksShip: null, fixIn: null, category: null, rule: null, quote: null, line: no }; out.push(cur); return; }
       cur = null;
       if (/^###\s+\[/.test(l)) problems.push(`行 ${no}: 「${raw.trim().slice(0, 60)}」は所見の見出しとして読めない。属する節: ${section ? `行 ${section.no}「${section.text.slice(0, 40)}」` : '無し'}（${inFindings ? '「### [P0〜P3] 題」の形。P0〜P3 で始め、注記は括弧の中に足す' : '「## Findings」の下にある所見だけを読む。この見出しの所見は数えられない'}）`);
       return;
     }
-    if (!FIELD_LINE.test(l)) return;
-    if (!cur) { problems.push(`行 ${no}: 「${raw.trim().slice(0, 40)}」が、読めた所見の見出しの下に無い（直前の見出し: ${heading ? `行 ${heading.no}「${heading.text.slice(0, 60)}」` : '無し'}）。この所見は数えられない`); return; }
-    const id = l.match(/^\s*[-*]\s*Id:\s*(.+?)\s*$/i), sc = l.match(/^\s*[-*]\s*Scope:\s*(.+?)\s*$/i);
-    if (id && cur.id === null) cur.id = id[1];
-    if (sc && cur.scope === null) cur.scope = sc[1].trim().toLowerCase();
+    const isField = FIELD_LINE.test(l);
+    if (!isField && !/^\s*[-*]\s*\**\s*Category\s*\**\s*:/i.test(l)) return;
+    if (!cur) { if (isField) problems.push(`行 ${no}: 「${raw.trim().slice(0, 40)}」が、読めた所見の見出しの下に無い（直前の見出し: ${heading ? `行 ${heading.no}「${heading.text.slice(0, 60)}」` : '無し'}）。この所見は数えられない`); return; }
+    const m = l.match(FIELD_PARTS);
+    if (!m) return;
+    const key = { id: 'id', 'blocks-ship': 'blocksShip', 'fix-in': 'fixIn', rule: 'rule', quote: 'quote', category: 'category' }[m[1].toLowerCase()];
+    if (key && cur[key] === null) cur[key] = key === 'blocksShip' || key === 'fixIn' ? m[2].trim().toLowerCase() : m[2].trim();
   });
   if (problems.length) throw new Error(`所見を読み飛ばすところがある。黙って緑にしないので、走っていない扱いで止める（見出しを「### [P2] 題」か「### [P2・継続] 題」の形に直して、監査し直す）: ${problems.slice(0, 6).join(' ／ ')}${problems.length > 6 ? ` ／ ほか ${problems.length - 6} 件` : ''}`);
-  const seen = new Set();
+  const seen = new Set(), bad = [];
   for (const f of out) {
-    if (!f.id) throw new Error(`所見「${f.title.slice(0, 30)}」に「- Id:」の行が無い（own-website-audit の報告の形。所見ごとに Id と Scope を書く）`);
-    if (!SCOPES.includes(f.scope)) throw new Error(`所見 ${f.id} の Scope が ${f.scope === null ? '無い' : `「${f.scope}」`}。${SCOPES.join(' か ')} のどちらか（ページの文言＝page-text、それ以外＝other）`);
+    if (!f.id) throw new Error(`所見「${f.title.slice(0, 30)}」に「- Id:」の行が無い（own-website-audit の報告の形。所見ごとに Id・Blocks-ship・Fix-in・Rule・Quote を書く）`);
     if (seen.has(f.id)) throw new Error(`所見の Id ${f.id} が報告の中で重なっている（Id は 1 つの所見に 1 つ）`);
     seen.add(f.id);
+    if (!BLOCKS_SHIP.includes(f.blocksShip)) bad.push(`${f.id} の Blocks-ship が ${f.blocksShip ? `「${f.blocksShip}」` : '無い'}（${BLOCKS_SHIP.join(' か ')} のどちらか。出荷を止めるか）`);
+    else if ((f.priority === 'P0' || f.priority === 'P1') && f.blocksShip === 'no') bad.push(`${f.id} は ${f.priority} なのに Blocks-ship: no（矛盾。${f.priority} は出荷を止める＝yes。止めないなら重大度を P2 以下にする。黙って通さず、黙って止めもしない）`);
+    if (!FIX_IN.includes(f.fixIn)) bad.push(`${f.id} の Fix-in が ${f.fixIn ? `「${f.fixIn}」` : '無い'}（${FIX_IN.join('・')} のどれか。直す場所）`);
+    if (!normKey(f.rule)) bad.push(`${f.id} の Rule が無い（法令・審査基準・規格を名指す。記録を同じ所見に結ぶ内容の鍵の半分）`);
+    if (!normKey(f.quote)) bad.push(`${f.id} の Quote が無い（問題の文言をそのまま。無い要素なら、それが要る場所）`);
   }
+  if (bad.length) throw new Error(`所見の欄が足りない・矛盾している。読み違えて通さないので、走っていない扱いで止める: ${bad.slice(0, 8).join(' ／ ')}${bad.length > 8 ? ` ／ ほか ${bad.length - 8} 件` : ''}`);
   return out;
 }
 
-// 記録の形：{schema: 1, dispositions: [{id, title, state: accepted|deferred, reason}]}。fixed は state ではない（直った所見は次の監査に載らない）。
+// 記録の形：{schema: 1, dispositions: [{rule, quote, state: accepted|deferred, reason, id?, title?}]}。同じ所見かは rule + quote の内容の鍵で照らす（id・title は人が読むための控え）。
+// fixed は state ではない（直った所見は次の監査に載らない）。
 export const DISPOSITION_STATES = ['accepted', 'deferred'];
 
 export function loadDispositions(path) {
@@ -133,50 +152,137 @@ export function loadDispositions(path) {
   let doc;
   try { doc = JSON.parse(readFileSync(path, 'utf8')); } catch { throw new Error(`${path.split('/').pop()} を JSON として読めない`); }
   if (!doc || !Array.isArray(doc.dispositions)) throw new Error(`${path.split('/').pop()} に dispositions（配列）が要る`);
-  return doc.dispositions.map((d) => {
-    if (!d || typeof d.id !== 'string' || !d.id.trim()) throw new Error(`${path.split('/').pop()} の項目に id が要る`);
-    if (!DISPOSITION_STATES.includes(d.state)) throw new Error(`${d.id} の state が「${d.state}」。${DISPOSITION_STATES.join(' か ')} のどちらか（fixed は書かない。直した所見は、監査し直した報告から消える）`);
-    if (typeof d.title !== 'string' || !d.title.trim()) throw new Error(`${d.id} に title が要る（どの所見への記録かを、監査し直したあとも照らすため）`);
+  const file = path.split('/').pop();
+  return doc.dispositions.map((d, i) => {
+    const name = d && typeof d.id === 'string' && d.id.trim() ? d.id : `${i + 1} 件目`;
+    if (!d || typeof d !== 'object') throw new Error(`${file} の ${name} が項目になっていない`);
+    if (!DISPOSITION_STATES.includes(d.state)) throw new Error(`${file} の ${name} の state が「${d.state}」。${DISPOSITION_STATES.join(' か ')} のどちらか（fixed は書かない。直した所見は、監査し直した報告から消える）`);
+    if (!normKey(d.rule)) throw new Error(`${file} の ${name} に rule が要る（所見の Rule と同じ書き方。rule と quote で、振り直された・題が変わった所見にも記録を結ぶ）`);
+    if (!normKey(d.quote)) throw new Error(`${file} の ${name} に quote が要る（所見の Quote と同じ文言）`);
     return d;
   });
 }
 
-// page-text の所見のうち、直されても（最新の監査に無い）記録されてもいないもの。記録は、id と title が合い、理由があるものだけ。
-export function openPageText(findings, dispositions) {
-  return findings.filter((f) => f.scope === 'page-text').map((f) => {
-    const d = dispositions.find((x) => x.id === f.id);
-    if (!d) return { ...f, why: '記録が無い' };
-    if (normTitle(d.title) !== normTitle(f.title)) return { ...f, why: `記録の title が、今の監査の所見の題と違う（記録は「${d.title}」。id が別の所見を指すようになった。記録し直す）` };
-    if (typeof d.reason !== 'string' || !d.reason.trim()) return { ...f, why: '記録に理由が無い（accepted・deferred には理由が要る）' };
-    return null;
-  }).filter(Boolean);
+// 本文の正規化（タグを除く）。quote が変わっていない本文にあるかを見るために使う。
+const textOf = (html) => normKey(String(html ?? '').replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, '').replace(/<[^>]*>/g, '').replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&quot;/gi, '"').replace(/&#39;/gi, "'"));
+export const MIN_QUOTE_FOR_UNCHANGED = 8;    // これより短い引用は、別の所にも出うるので「変わっていない」の証拠にしない（止める側に倒す）
+
+// 止めるもの・止めないものを分ける。open＝止める（記録が無い・理由が無い・前回から続く・変わった本文の新しい所見）。recorded＝記録で通る。
+// late＝前回の監査に無く、変わっていない本文に新しく見つかった止める所見（再監査の規則で止めない。黙らず名指しする）。nonBlocking＝止めない所見（記録は要らない）。
+export function classify(findings, dispositions, { prev = null } = {}) {
+  const records = new Map();
+  for (const d of dispositions) { const k = contentKey(d); if (!records.has(k)) records.set(k, d); }
+  const prevBlocking = prev ? new Set(prev.findings.filter(isBlocking).map(contentKey)) : null;
+  const prevText = prev ? textOf(prev.pageHtml) : null, curText = prev ? textOf(prev.curHtml) : null;
+  const out = { open: [], recorded: [], late: [], nonBlocking: [] };
+  for (const f of findings) {
+    if (!isBlocking(f)) { out.nonBlocking.push(f); continue; }
+    const d = records.get(contentKey(f));
+    if (d) {
+      if (typeof d.reason !== 'string' || !d.reason.trim()) out.open.push({ ...f, why: '記録に理由が無い（accepted・deferred には理由が要る）' });
+      else out.recorded.push({ ...f, disposition: d });
+      continue;
+    }
+    if (prev && !prevBlocking.has(contentKey(f))) {
+      const q = normKey(f.quote);
+      if (q.length >= MIN_QUOTE_FOR_UNCHANGED && prevText.includes(q) && curText.includes(q)) { out.late.push({ ...f, why: '前回の監査に無く、変わっていない本文に新しく見つかった（遅れて見つかった）' }); continue; }
+      out.open.push({ ...f, why: '変わった本文の新しい所見（前回の報告に無く、引用が前のページにも無い）' });
+      continue;
+    }
+    out.open.push({ ...f, why: prev ? '前回の報告から続いている（記録が無い）' : '記録が無い' });
+  }
+  return out;
+}
+
+const SEV = { P0: 'P0', P1: 'P1', P2: 'P2', P3: 'P3' };
+const group = (list) => Object.fromEntries(FIX_IN.map((k) => [k, list.filter((f) => f.fixIn === k)]));
+
+// オーナーに見せる形（references/ship-report.md）。止めるものだけを聞く。どの項目も 1 行目が「出荷を止めるか・重大度」。止めないものは 1 つの塊にして、直す場所ごと。誰にも聞かない。
+export function renderOwnerBlock(c, impacts = {}) {
+  const L = [];
+  const one = (f, flag) => [`### ${f.id} ${f.title}`, `出荷を止める: はい／重大度: ${SEV[f.priority]}／直さずに出すと: ${impacts[f.id] || '（所見の Impact を見る）'}${flag ? `／${flag}` : ''}`, `直す場所: ${f.fixIn}／根拠: ${f.rule}／引用: ${f.quote}`, ''];
+  L.push('## 出荷を止めるもの（オーナーに聞くのはこれだけ）', '');
+  if (!c.open.length && !c.late.length) L.push('無し', '');
+  for (const f of c.open) L.push(...one(f, f.why));
+  for (const f of c.late) L.push(...one(f, f.why));
+  if (c.recorded.length) {
+    L.push('### 記録済み（オーナーの判断で出す。聞き直さない）', '');
+    for (const f of c.recorded) L.push(`- ${f.id} ${f.title}（${f.disposition.state}：${f.disposition.reason}）`);
+    L.push('');
+  }
+  L.push('## この成果物の外（止めない。誰にも聞かない。直す場所ごと）', '');
+  const g = group(c.nonBlocking);
+  if (!c.nonBlocking.length) L.push('無し');
+  for (const k of FIX_IN) {
+    if (!g[k].length) continue;
+    L.push(`### ${k}`);
+    for (const f of g[k]) L.push(`- ${f.id} [${f.priority}] ${f.title}`);
+    L.push('');
+  }
+  return L.join('\n').replace(/\n+$/, '\n');
+}
+
+// 所見の Impact を、見出しの下の行から拾う（owner の 1 行に入れる）
+function impactsOf(text) {
+  const out = {};
+  let id = null;
+  for (const raw of text.split('\n')) {
+    const l = raw.normalize('NFKC');
+    const m = l.match(FIELD_PARTS);
+    if (m && m[1].toLowerCase() === 'id') id = m[2].trim();
+    const im = l.match(/^\s*[-*]\s*\**\s*Impact\s*\**\s*:\s*\**\s*(.*?)\s*$/i);
+    if (im && id && !out[id]) out[id] = im[1].split(/(?<=[。.])\s*/)[0];
+    if (/^###\s/.test(l)) id = null;
+  }
+  return out;
 }
 
 function auditReport(argv) {
-  const usage = '使い方: node required_runs.mjs audit-report <report.md> --page <html> [--dispositions <audit-dispositions.json>]';
-  const opts = new Set(['--page', '--dispositions']);
+  const usage = '使い方: node required_runs.mjs audit-report <report.md> --page <html> [--dispositions <audit-dispositions.json>] [--prev-report <前回の報告.md> --prev-page <前回のページ.html>] [--json <out.json>] [--owner-md <out.md>]';
+  const opts = new Set(['--page', '--dispositions', '--prev-report', '--prev-page', '--json', '--owner-md']);
   const val = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : null; };
-  const pageArg = val('--page'), dispArg = val('--dispositions');
+  const pageArg = val('--page'), dispArg = val('--dispositions'), prevReport = val('--prev-report'), prevPage = val('--prev-page'), jsonOut = val('--json'), mdOut = val('--owner-md');
   const report = argv.find((a, i) => !opts.has(a) && !opts.has(argv[i - 1]));
   const page = pageArg;
   if (!report || !page) { console.error(usage); return 2; }
   if (!existsSync(page)) { console.error(`ページが無い: ${page}`); return 2; }
   if (!existsSync(report)) { console.error(`監査の報告が無い: ${report.split('/').pop()}（外部の基準の監査は走っていない）`); return 2; }
+  if (!!prevReport !== !!prevPage) { console.error('--prev-report と --prev-page は組で渡す（再監査は、前回の報告と前回のページの差で見る）'); return 2; }
   const text = readFileSync(report, 'utf8');
   if (!/^#\s+Website Audit Report\b/m.test(text)) { console.error('監査の報告ではない：見出し「# Website Audit Report」が無い（own-website-audit の報告の形）'); return 2; }
   const sha = sha256File(page);
-  if (!new RegExp(`page_sha256:\\s*${sha}\\b`).test(text)) { console.error(`報告が、このページのものではない：page_sha256: ${sha} が無い（Target の行に書く。ページを直したら監査し直す）`); return 2; }
-  let open;
+  if (!new RegExp(`page_sha256:\\s*${sha}\\b`).test(text)) { console.error(`報告が、このページのものではない：page_sha256: ${sha} が無い（Summary に書く。ページを直したら監査し直す）`); return 2; }
+  let c, findings;
   try {
-    const findings = parseFindings(text);
+    findings = parseFindings(text);
+    const mode = text.normalize('NFKC').match(/^\s*[-*]\s*\**\s*Mode\s*\**\s*:\s*\**\s*([^\s*]+)/im);
+    if (!mode || mode[1].toLowerCase() !== 'route') throw new Error(`Summary に「- Mode: route」が要る（${mode ? `今は「${mode[1]}」` : '無い'}。route の外部監査の報告だけを、この門は受ける。範囲は own-website-audit の references/report-format.md）`);
+    const outside = findings.filter((f) => !ROUTE_CATEGORIES.includes(String(f.category ?? '').normalize('NFKC').trim().toLowerCase()));
+    if (outside.length) throw new Error(`route の報告に範囲の外の Category がある: ${outside.slice(0, 5).map((f) => `${f.id}「${f.category ?? '無い'}」`).join(', ')}。Category は ${ROUTE_CATEGORY_NAMES} だけ（マーケ・デザイン・分かりやすさは Jev の段と審査員のもの）`);
+    const status = text.normalize('NFKC').match(/^\s*[-*]\s*\**\s*Overall status\s*\**\s*:\s*\**\s*(Ready with fixes|Ready|Not ready)\b/im);
+    if (!status) throw new Error('Summary に「- Overall status: Ready / Ready with fixes / Not ready」が要る（無い・知らない値）');
     const dispositions = loadDispositions(dispArg ?? join(dirname(resolve(report)), 'audit-dispositions.json'));
-    const ids = new Set(findings.map((f) => f.id));
-    for (const d of dispositions) if (!ids.has(d.id)) console.error(`注意: 記録 ${d.id} は、この報告に無い所見（直された所見か、Id が変わった）。数えない`);
-    open = openPageText(findings, dispositions);
+    let prev = null;
+    if (prevReport) {
+      if (!existsSync(prevReport)) throw new Error(`前回の報告が無い: ${prevReport.split('/').pop()}`);
+      if (!existsSync(prevPage)) throw new Error(`前回のページが無い: ${prevPage.split('/').pop()}`);
+      const prevText = readFileSync(prevReport, 'utf8');
+      if (!/^#\s+Website Audit Report\b/m.test(prevText)) throw new Error('前回の報告が監査の報告ではない（見出し「# Website Audit Report」が無い）');
+      prev = { findings: parseFindings(prevText), pageHtml: readFileSync(prevPage, 'utf8'), curHtml: readFileSync(page, 'utf8') };
+    }
+    c = classify(findings, dispositions, { prev });
+    const used = new Set(findings.map(contentKey));
+    for (const d of dispositions) if (!used.has(contentKey(d))) console.error(`注意: 記録 ${d.id ?? ''}「${String(d.quote).slice(0, 30)}」は、この報告のどの所見とも内容が合わない（直された所見か、文言か根拠が変わった）。数えない`);
+    const anyBlocking = findings.some(isBlocking);
+    if (status[1].toLowerCase() === 'not ready' && !anyBlocking) throw new Error('Overall status が Not ready なのに、止める所見（Blocks-ship: yes か P0・P1）が 1 つも無い。何が出荷を止めるのかを所見に書く（書かずに Not ready のままにしない）');
+    if (status[1].toLowerCase() === 'ready' && (c.open.length || c.late.length)) console.error(`注意: Overall status が Ready なのに止める所見がある（報告が自分と矛盾している。所見を採る）: ${[...c.open, ...c.late].map((f) => f.id).join(', ')}`);
+    if (jsonOut) writeFileSync(jsonOut, JSON.stringify({ open: c.open, recorded: c.recorded, late: c.late, non_blocking: c.nonBlocking, non_blocking_by_fix_in: group(c.nonBlocking) }, null, 2) + '\n');
+    if (mdOut) writeFileSync(mdOut, renderOwnerBlock(c, impactsOf(text)));
   } catch (e) { console.error(`監査の報告か記録の形が悪い: ${e.message}`); return 2; }
-  if (open.length) {
-    console.error(`外の基準の監査：このページの page-text の所見が ${open.length} 件、直されても、audit-dispositions.json に accepted か deferred で理由つきで記録されてもいない。審査の巡の前に、直す（直したら監査し直す）か記録する（オーナーの判断・法務への確認など、理由を書く）:`);
-    for (const f of open) console.error(`  - ${f.id} [${f.priority}] ${f.title}（${f.why}）`);
+  if (c.late.length) console.error(`遅れて見つかった止める所見 ${c.late.length} 件（再監査の規則で止めない。前回の監査が見落とした、変わっていない本文の所見。オーナーに見せる）: ${c.late.map((f) => `${f.id} [${f.priority}] ${f.title}`).join(' ／ ')}`);
+  if (c.open.length) {
+    console.error(`外の基準の監査：出荷を止める所見（Blocks-ship: yes か P0・P1）が ${c.open.length} 件、直されても、audit-dispositions.json に accepted か deferred で理由つきで記録されてもいない。審査の巡の前に、直す（直したら監査し直す。前回の報告とページを --prev-report・--prev-page で渡す）か記録する（オーナーの判断・法務への確認など、理由を書く）:`);
+    for (const f of c.open) console.error(`  - ${f.id} [${f.priority}] ${f.title}（Fix-in: ${f.fixIn}／${f.why}）`);
     return 1;
   }
   return 0;

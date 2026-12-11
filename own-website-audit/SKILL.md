@@ -5,7 +5,7 @@ description: "LP・サイトの総合監査（広告審査・法務・SEO・マ�
 
 # Website Audit
 
-Use this skill to audit websites and landing pages comprehensively. The goal is to find launch-blocking and performance-limiting issues across compliance, marketing, SEO, UX, accessibility, technical quality, and measurement.
+Audit websites and landing pages for launch-blocking and performance-limiting issues across compliance, marketing, SEO, UX, accessibility, technical quality, and measurement.
 
 ## Inputs
 
@@ -182,13 +182,13 @@ Use this structure:
 - <Browser/device tests, Lighthouse, Search Console, Ads preview, GTM debug, legal review, etc.>
 ```
 
-Every finding carries `Id` (unique in the report) and `Scope`: `page-text` for copy on the page that the author can reword, otherwise `other`. A caller that gates on the audit reads only these two lines per finding.
+Every finding carries `Id` (unique in the report) and `Scope`: `page-text` for copy the author can reword, otherwise `other`. A caller that gates on the audit reads only these two lines. Keep the heading tag bare (`[P2]`); put "continuing" or "deferred by owner" in the title or Evidence. A note inside the brackets is tolerated; an unreadable heading stops the caller.
 
 Keep the report evidence-based. Do not invent policy failures or metrics that were not observed. If browsing, live testing, or source access is unavailable, state the limitation and audit the available artifact.
 
 ## External Skill Notes
 
-- Prefer installed, trusted local skills over low-install external skills.
+- Prefer installed, trusted local skills over low-install ones.
 - `web-design-reviewer` is a recommended optional helper for design and responsive inspection if installed.
-- Low-install advertising or LP audit skills may be used only as reference material after reading their instructions; do not rely on them as authoritative policy sources.
-- For up-to-date ad platform policy, official platform documentation should be checked when the decision affects launch, spend, or account risk.
+- Use low-install advertising or LP audit skills only as reference material, never as authoritative policy sources.
+- Check official ad platform documentation when a decision affects launch, spend, or account risk.

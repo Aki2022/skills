@@ -100,7 +100,7 @@ node scripts/required_runs.mjs record receipts.json external-audit --page index.
   node scripts/required_runs.mjs audit-report audit.md --page index.html
 ```
 
-**監査の所見の記録（`audit-dispositions.json`）**：報告の `## Findings` の各所見は `- Id:`（報告の中で一意）と `- Scope:`（`page-text`＝ページの文言で書き手が直せるもの／`other`）を持つ。`audit-report` が読むのはこの 2 行と見出しの `[P0〜P3]` だけ。`page-text` の所見は、**最新の報告から消えている（直して監査し直した）か、記録に `accepted`・`deferred` と理由で載っている**ときだけ通る。残っていれば exit 1（`external-audit` が赤。`machine_gate.failed` に出て、審査員を立てない）で、開いたままの所見の Id・Scope・理由の有無を標準エラーに出す。`Id`・`Scope` が無い・知らない Scope・Id の重なりは exit 2（走っていない）。`other` は記録を要求しない（手順書の 8 のとおり、直すか保留に積む）。記録は報告の隣の `audit-dispositions.json`（`--dispositions <path>` で別の場所。台帳・受け取り証と同じ作業フォルダに置く）：
+**監査の所見の記録（`audit-dispositions.json`）**：報告の `## Findings` の各所見は `- Id:`（報告の中で一意）と `- Scope:`（`page-text`＝ページの文言で書き手が直せるもの／`other`）を持つ。`audit-report` が読むのはこの 2 行と見出しの `[P0〜P3]` だけ（監査役には、タグは `[P2]` のまま、「継続」「保留」などは題か Evidence に書かせる。括弧の中の注記 `[P3・継続]` は読めるが、読めない所見の見出し・見出しの下に無い `Id`／`Scope` の行があると、読み飛ばさず exit 2 で止める）。`page-text` の所見は、**最新の報告から消えている（直して監査し直した）か、記録に `accepted`・`deferred` と理由で載っている**ときだけ通る。残っていれば exit 1（`external-audit` が赤。`machine_gate.failed` に出て、審査員を立てない）で、開いたままの所見の Id・Scope・理由の有無を標準エラーに出す。`Id`・`Scope` が無い・知らない Scope・Id の重なりは exit 2（走っていない）。`other` は記録を要求しない（手順書の 8 のとおり、直すか保留に積む）。記録は報告の隣の `audit-dispositions.json`（`--dispositions <path>` で別の場所。台帳・受け取り証と同じ作業フォルダに置く）：
 
 ```
 {"schema": 1, "dispositions": [{"id": "F-1", "title": "<報告の見出しの文>", "state": "accepted", "reason": "<オーナーの判断・保留の理由を 1 行>"}]}

@@ -338,9 +338,17 @@ def test_a_new_blocking_finding_in_text_that_changed_blocks(tmp_path):
 
 
 def test_a_new_blocking_finding_in_text_that_did_not_change_is_reported_late_but_does_not_block(tmp_path):
-    rc, out, err = rerun(tmp_path, [], [finding('F-2', 'P1', '別の観点の指摘', rule='another-rule', quote=LONG_QUOTE)], NEW_PAGE_SAME_TEXT)
+    rc, out, err = rerun(tmp_path, [], [finding('F-2', 'P2', '別の観点の指摘', rule='another-rule', quote=LONG_QUOTE)], NEW_PAGE_SAME_TEXT)
     assert rc == 0, err
     assert 'F-2' in err and '遅れて' in err, 'it is never silent: the late finding is named'
+
+
+@pytest.mark.parametrize('priority', ['P0', 'P1'])
+def test_a_late_p0_or_p1_in_unchanged_text_still_blocks_because_a_missed_severe_finding_must_not_ship(tmp_path, priority):
+    # An earlier audit missing a P0 (e.g. a privacy leak) must not let the page ship just because the text did not change.
+    rc, out, err = rerun(tmp_path, [], [finding('F-2', priority, '見落とされた重い所見', rule='another-rule', quote=LONG_QUOTE)], NEW_PAGE_SAME_TEXT)
+    assert rc == 1 and 'F-2' in err, err
+    assert '遅れて' in err, 'the block still says the finding was found late, so the owner knows why it appears now'
 
 
 def test_a_short_quote_cannot_prove_the_text_is_unchanged_so_it_blocks(tmp_path):

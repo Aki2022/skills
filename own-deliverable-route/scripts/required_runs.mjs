@@ -106,7 +106,8 @@ const FIELD_PARTS = /^\s*[-*]\s*\**\s*(Id|Blocks-ship|Fix-in|Rule|Quote|Category
 
 // 所見の同じさ（内容の鍵）：rule と quote を、空白・記号・全角半角・大文字小文字を無視してそろえた組。Id と題は鍵に入れない（振り直し・題の変更で別の所見にならず、別の所見が同じ Id・題でも隠れない）。
 export const contentKey = (x) => `${normKey(x.rule)}\u0000${normKey(x.quote)}`;
-export const isBlocking = (f) => f.priority === 'P0' || f.priority === 'P1' || f.blocksShip === 'yes';
+const SEVERE = new Set(['P0', 'P1']);
+export const isBlocking = (f) => SEVERE.has(f.priority) || f.blocksShip === 'yes';
 
 export function parseFindings(text) {
   const lines = text.split('\n');
@@ -174,7 +175,7 @@ const textOf = (html) => normKey(String(html ?? '').replace(/<(script|style)\b[\
 export const MIN_QUOTE_FOR_UNCHANGED = 8;    // これより短い引用は、別の所にも出うるので「変わっていない」の証拠にしない（止める側に倒す）
 
 // 止めるもの・止めないものを分ける。open＝止める（記録が無い・理由が無い・前回から続く・変わった本文の新しい所見）。recorded＝記録で通る。
-// late＝前回の監査に無く、変わっていない本文に新しく見つかった止める所見（再監査の規則で止めない。黙らず名指しする）。nonBlocking＝止めない所見（記録は要らない）。
+// late＝前回の監査に無く、変わっていない本文に新しく見つかった止める所見（再監査の規則で止めない。黙らず名指しする）。ただし P0・P1 は遅れて見つかっても open（前回の見落としで重い所見を出さない）。nonBlocking＝止めない所見（記録は要らない）。
 export function classify(findings, dispositions, { prev = null } = {}) {
   const records = new Map();
   for (const d of dispositions) { const k = contentKey(d); if (!records.has(k)) records.set(k, d); }
@@ -191,7 +192,11 @@ export function classify(findings, dispositions, { prev = null } = {}) {
     }
     if (prev && !prevBlocking.has(contentKey(f))) {
       const q = normKey(f.quote);
-      if (q.length >= MIN_QUOTE_FOR_UNCHANGED && prevText.includes(q) && curText.includes(q)) { out.late.push({ ...f, why: '前回の監査に無く、変わっていない本文に新しく見つかった（遅れて見つかった）' }); continue; }
+      if (q.length >= MIN_QUOTE_FOR_UNCHANGED && prevText.includes(q) && curText.includes(q)) {
+        if (SEVERE.has(f.priority)) out.open.push({ ...f, why: `遅れて見つかったが ${f.priority}（変わっていない本文でも、重い所見は止める）` });
+        else out.late.push({ ...f, why: '前回の監査に無く、変わっていない本文に新しく見つかった（遅れて見つかった）' });
+        continue;
+      }
       out.open.push({ ...f, why: '変わった本文の新しい所見（前回の報告に無く、引用が前のページにも無い）' });
       continue;
     }

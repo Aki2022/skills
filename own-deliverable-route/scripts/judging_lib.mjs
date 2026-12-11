@@ -9,6 +9,7 @@ import { createHash, randomInt } from 'node:crypto';
 import { join, resolve, dirname, basename, relative, sep, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { InputError } from './outline_lib.mjs';
+import { topLevelProblems, nameOf, problemsMessage } from './dispositions_shape.mjs';
 import { PROOF_ID_RE, proofRefs } from './gate_lib.mjs';
 import { layerRel } from '../../own-design-author/scripts/layer_paths.mjs';
 
@@ -623,15 +624,34 @@ export function sectionOfFinding(f, cur) {
 }
 
 // 確定した所見への「理由つきの記録」。{schema: 1, dispositions: [{key, state: accepted|deferred, reason, section_sha256?}]}。理由の無いものは記録として数えない。
+export const FINDING_DISPOSITIONS_SHAPE = `期待する形（finding-dispositions.json）:
+{
+  "schema": 1,
+  "dispositions": [
+    {
+      "key": "<所見の key。decide の confirmed_findings から作る>",
+      "state": "accepted | deferred",
+      "reason": "<残す理由。無いものは記録として数えない>",
+      "section_sha256": "<省いてよい。あれば、その節が変わると記録は外れる>"
+    }
+  ]
+}
+直した所見は記録せず、直す。`;
+
 export function loadFindingDispositions(path) {
   if (!path || !existsSync(path)) return [];
-  const doc = readJson(path, '所見の記録（finding-dispositions.json）');
-  if (!doc || doc.schema !== 1 || !Array.isArray(doc.dispositions)) throw new InputError('finding-dispositions.json は {"schema": 1, "dispositions": [{key, state, reason}]} の形');
-  return doc.dispositions.map((d) => {
-    if (!d || !isStr(d.key)) throw new InputError('finding-dispositions.json の項目に key（所見の key。decide の confirmed_findings から作る）が要る');
-    if (!['accepted', 'deferred'].includes(d.state)) throw new InputError(`${d.key} の state が「${d.state}」。accepted か deferred（直した所見は記録せず、直す）`);
-    return d;
+  const file = basename(path);
+  let doc;
+  try { doc = JSON.parse(readFileSync(path, 'utf8')); } catch (e) { throw new InputError(`所見の記録（${file}）を JSON として読めない: ${e.message}\n${FINDING_DISPOSITIONS_SHAPE}`); }
+  const { problems, entries } = topLevelProblems(doc);
+  (entries ?? []).forEach((d, i) => {
+    if (!d || typeof d !== 'object' || Array.isArray(d)) { problems.push(`${i + 1} 件目が項目（object）になっていない`); return; }
+    const name = nameOf(d, i, 'key');
+    if (!isStr(d.key)) problems.push(`${name} に key が要る（所見の key。decide の confirmed_findings から作る）`);
+    if (!['accepted', 'deferred'].includes(d.state)) problems.push(`${name} の state が「${d.state}」。accepted か deferred のどちらか`);
   });
+  if (problems.length) throw new InputError(problemsMessage(file, problems, FINDING_DISPOSITIONS_SHAPE));
+  return doc.dispositions;
 }
 
 export const isRecorded = (f, dispositions, cur) => {

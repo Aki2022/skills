@@ -6,5 +6,5 @@
   "l1": {"model":null},
   "l2": {"model":null},
   "review": {"policy":"own-output-eval", "automatic_invocation":false},
-  "claim_gate": {"comment":"Staged review, Jev stage (own-infoarch-author claim_judge.py). Per-run ceilings count only judgments the ledger lacks.", "max_judgments_per_run":600, "max_input_tokens_per_run":600000, "chars_per_token":1.0, "overhead_tokens_per_judgment":250, "span_cap_chars":4000, "section_context_chars":1500, "min_sentence_chars":4}
+  "claim_gate": {"comment":"Staged review, Jev stage (own-infoarch-author claim_judge.py). Per-run ceilings count only judgments the ledger lacks; a run that would pass them judges up to them, records, and stops as partial (rerun to continue). span_cap_chars is the most source text one judgment carries (the part the claim is about, not the whole file): raising it re-asks every judgment whose source is longer.", "max_judgments_per_run":600, "max_input_tokens_per_run":600000, "chars_per_token":1.0, "overhead_tokens_per_judgment":250, "span_cap_chars":1200, "section_context_chars":1500, "min_sentence_chars":4}
 }

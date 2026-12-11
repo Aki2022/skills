@@ -86,6 +86,8 @@ node scripts/required_runs.mjs record receipts.json jev-text --page index.html -
 node scripts/outline_check.mjs auto outline.yaml index.html --repo <repo> --receipts receipts.json --ledger ledger.json
 ```
 
+`jev-text` が `partial: N of M judged`（終了コード 2）で止まったら、長いページの途中。同じ行をもう一度流す（`--execute` で、台帳に無い分だけが問われる）。全部そろうまで受け取り証は未測定のまま。
+
 `jev-outline`（段 0。`claim_gate.mjs outline`）は、受け取り証があるときだけ見る条件つきの検査。流したのに赤・未測定なら、組む前の主張が止まっている。
 
 `render-measure` の読み方（上の行は、`<…>` を埋めるだけで動く）：

@@ -75,6 +75,13 @@ calibration/<基準の id>/pack/ と judging/   基準ページごとの、上�
 
 **`--jobs <jobs.json>`**（何度書いても、`a.json,b.json` と並べてもよい。`brief` と `candidates` が書いた jobs.json）：返事のファイルごとに、設定が立てるはずだったモデルを `judges`（`file`・`job`・`role`・`model`）に並べる。対応する仕事が無い返事、またはモデルが `allowed_models` の外の仕事は `judges_unlisted` に入れ、`notes` に書く。`--jobs` が無ければ `judges_recorded: false`（どのモデルかを記録していない）。
 
+## 段階の審査の道具の口（`--prev` と `--dispositions`）
+
+- `render` は pack に `section-hashes.json` を書く（調整役のファイル。審査員に渡さない）。
+- `candidates` と `decide` は `--prev <前の decision.json>` で、変わった節と棄却の記録を引く。`--dispositions <finding-dispositions.json>`（既定は `--prev` と同じ場所の `finding-dispositions.json`）で、理由つきで記録された確定済みの所見は止めず、`dispositioned_findings` に残す。記録の `section_sha256` を書くと、その節が変わった時点で記録が外れる。
+- `decide` の出力：`round`・`section_hashes`・`changed_sections`・`suppressed_findings`・`dispositioned_findings`・`refuted_records`。上限の巡で ready でなければ `escalate: "owner"`。
+- `brief --prev`：上限を終えていれば止まる（exit 2）。前の巡で確定した所見が、直されても記録されてもいなければ止まる（バッチの決まり）。止まらなければ、変わった節を頼む文に入れる。
+
 ## brief・candidates
 
 - `brief <pack-dir> <out-dir> [--handout <handout-dir>] [--target <target.txt>] [--types <dir>] [--note <text>] [--prev <decision.json>] [--judges <judges.json>]`：`assets/judges.json` の `ad`・`mk`・`tg`・`r1` を、`runs` の数だけ `<out-dir>/<役>-<n>/` に作る。入るものは、その役の `gets`（`images/`＝pack の画像の写し、`page/index.html` と `sources/`＝handout から、`types/`＝`--types`（既定は `references/types/`）の写し、`target.txt`、`rubric.md`＝**その役の節と「点の付け方」だけ**、`criteria.md`＝`references/finding-criteria.md` の写し）と、`nonce/<役>.png`・`schema.json`・`prompt.md`。**調整役のファイル（`identity.json`・`echo-key.json`・`page-text.txt`・`proof-map.json`・`handout.json`）は、どの folder にも写さない**。`ad` には HTML も引き先も入らない。`jobs.json`（`id`・`role`・`model`・`folder`・`prompt`・`answer`）と `answers/` も作る。

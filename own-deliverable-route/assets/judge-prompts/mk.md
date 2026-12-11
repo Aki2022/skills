@@ -7,9 +7,9 @@
 次の 2 つをする。
 
 1. **点**：`rubric.md` の M1〜M9。条件を**すべて**満たす最も高い点。3 には `missing_for_4`、2 以下には `evidence`。
-2. **所見**：`overclaim`・`dead-action`・`fabricated-sample`。
+2. **所見**：主は `dead-action`。`overclaim`・`fabricated-sample` は、文と根拠の突き合わせ（Jev の段）が先に済んでいる。**全文から探し回らない。** 挙げるのは、(a) 頼む文に「Jev の段の所見」として添えられたものへの異議（Jev が止めた文が実は根拠どおり、または Jev が通した文が根拠と違う）、(b) 読んで根拠と食い違うと気づいた文、のどちらかだけ。
 
-overclaim の探し方（この順）：
+overclaim の確かめ方（この順）：
 
 1. `page/index.html` の `data-proof` の付いたかたまりを、上から 1 つずつ読む。
 2. そのかたまりの id の `sources/` を全部読む。文の事実が、そこにあるか。

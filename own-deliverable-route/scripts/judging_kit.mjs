@@ -29,7 +29,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { InputError } from './outline_lib.mjs';
 import { loadChromium, PW_HELP } from './pw_loader.mjs';
 import {
-  POLICY, ROLE_IDS, sha256, readJson, buildEchoKey, scoringEchoes, decideRun, calibrateRefs, addReference, referenceSetPath, makeHandout, verifyHandout, lookupSource,
+  POLICY, ROLE_IDS, sha256, readJson, buildEchoKey, scoringEchoes, decideRun, calibrateRefs, addReference, referenceSetPath, makeHandout, verifyHandout, lookupSource, sectionHashes, loadFindingDispositions,
 } from './judging_lib.mjs';
 import { briefRun, candidatesRun } from './judging_brief.mjs';
 
@@ -152,7 +152,7 @@ async function stampImage(browser, png, width, label, band, marks, gutter) {
   return out;
 }
 
-const PACK_FILES = /^(pc|sp)-\d+\.png$|^(identity|echo-key|proof-map|handout|VOID)\.json$|^page-text\.txt$/;
+const PACK_FILES = /^(pc|sp)-\d+\.png$|^(identity|echo-key|proof-map|handout|VOID|section-hashes)\.json$|^page-text\.txt$/;
 
 async function runRender(pos, opt) {
   if (pos.length !== 3) throw new InputError('使い方: node judging_kit.mjs render <playwright の dir か auto> <page.html> <out-dir> [--ledger ledger.json] [--diagnose] [--repo <repo>] [--slice <px>]');
@@ -225,6 +225,7 @@ async function runRender(pos, opt) {
   writeFileSync(join(outDir, 'identity.json'), JSON.stringify(identity, null, 2) + '\n');
   writeFileSync(join(outDir, 'echo-key.json'), JSON.stringify(echoKey, null, 2) + '\n');
   writeFileSync(join(outDir, 'page-text.txt'), pc.probe.text);
+  writeFileSync(join(outDir, 'section-hashes.json'), JSON.stringify(sectionHashes(bytes.toString('utf8')), null, 2) + '\n');      // 次の巡が「変わった節」を決める材料（審査員に渡さない）
   say(`描画 1 回：pc ${pc.slices} 枚・sp ${sp.slices} 枚（${sliceH}px ずつ、隣と ${SL.overlap_px}px 重ねる。下の帯に画像ごとの確認の文字、左の帯に見出しの番号の印）。審査員に渡すのは images/ と、役ごとの nonce/<役>.png（identity.json・echo-key.json・page-text.txt は調整役のもの。渡さない）`);
   say(`nonce の確認コードと写す見出しの文字は文字列でプロンプトに書かない（brief が書かない形で頼む文を作る）。確かめ役 vf の確認コードは nonce/vf.png。HTML を渡す役は、次に handout を作る`);
   if (mode === 'diagnosis-only') say(`mode: ${stateLabel}。結果の行にそう書く（合否は付けない）。`);
@@ -257,7 +258,7 @@ function runLookup(pos, opt) {
 
 function runBrief(pos, opt) {
   if (pos.length !== 2) throw new InputError('使い方: node judging_kit.mjs brief <pack-dir> <out-dir> [--handout <handout-dir>] [--target <target.txt>] [--types <dir>] [--note <text>] [--prev <decision.json>]');
-  const r = briefRun({ pack: pos[0], out: pos[1], handout: opt.handout ?? null, target: opt.target ?? null, types: opt.types ?? null, note: opt.note ?? '', prev: opt.prev ?? null, judges: opt.judges ?? null });
+  const r = briefRun({ pack: pos[0], out: pos[1], handout: opt.handout ?? null, target: opt.target ?? null, types: opt.types ?? null, note: opt.note ?? '', prev: opt.prev ?? null, judges: opt.judges ?? null, dispositions: opt.dispositions ?? null });
   for (const j of r.jobs) out(`${j.id}\t${j.model}\t${j.folder}`);
   say(`brief: ${r.jobs.length} 件の仕事を ${r.out}/jobs.json に書いた。調整役は、jobs.json の各行を、そのモデルで、prompt.md を頼む文としてそのまま立てる（頼む文を書き足さない・書き換えない）。返事は answers/ に書かれる`);
   return 0;
@@ -265,7 +266,7 @@ function runBrief(pos, opt) {
 
 function runCandidates(pos, opt) {
   if (pos.length !== 1 || !opt.pack || !opt.out) throw new InputError('使い方: node judging_kit.mjs candidates <judging-dir> --pack <pack-dir> --out <vf-dir> [--handout <handout-dir>] [--repo <repo>]');
-  const r = candidatesRun({ judging: pos[0], pack: opt.pack, out: opt.out, handout: opt.handout ?? null, repo: opt.repo ?? null, judges: opt.judges ?? null });
+  const r = candidatesRun({ judging: pos[0], pack: opt.pack, out: opt.out, handout: opt.handout ?? null, repo: opt.repo ?? null, judges: opt.judges ?? null, prev: opt.prev ? readJson(opt.prev, '前の巡の判定') : null, dispositions: loadFindingDispositions(opt.dispositions ?? null) });
   for (const n of r.notes) say(`注意: ${n}`);
   if (!r.count) { say('候補は 0 件: no verifier needed（確かめ役は要らない）。decide に --verify を付けても付けなくてもよい'); return 0; }
   for (const j of r.jobs) out(`${j.id}\t${j.model}\t${j.folder}`);
@@ -292,6 +293,7 @@ function runDecide(pos, opt) {
     dir: pos[0], pack: opt.pack, repo: opt.repo ?? null,
     calibration: opt.calibration ? readJson(opt.calibration, '基準ページの照合の結果') : null,
     prev: opt.prev ? readJson(opt.prev, '前の巡の判定') : null,
+    dispositions: loadFindingDispositions(opt.dispositions ?? (opt.prev ? join(dirname(resolve(opt.prev)), 'finding-dispositions.json') : null)),
     verify: opt.verify ?? null, rosterPath: opt.roster ?? null, workdir: opt.workdir ?? null,
     jobs: (opt.jobs ?? []).flatMap((x) => x.split(',')).map((x) => x.trim()).filter(Boolean),
   });
@@ -327,7 +329,7 @@ function runReference(pos, opt) {
 
 // ------------------------------------------------------------------ main
 
-const VALUE_OPTS = new Set(['ledger', 'repo', 'slice', 'pack', 'calibration', 'prev', 'out', 'id', 'page', 'judgement', 'owner-words', 'judged-on', 'handout', 'target', 'types', 'note', 'judges', 'verify', 'find', 'jobs', 'roster', 'workdir']);
+const VALUE_OPTS = new Set(['ledger', 'repo', 'slice', 'pack', 'calibration', 'prev', 'out', 'id', 'page', 'judgement', 'owner-words', 'judged-on', 'handout', 'target', 'types', 'note', 'judges', 'verify', 'find', 'jobs', 'roster', 'workdir', 'dispositions']);
 const REPEAT_OPTS = new Set(['jobs']);                 // 何度書いてもよい（値を集める）
 const FLAG_OPTS = new Set(['diagnose']);
 

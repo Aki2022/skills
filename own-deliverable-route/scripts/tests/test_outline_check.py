@@ -876,10 +876,10 @@ def test_colour_normalisation_makes_equal_colours_equal():
 
 
 def run_with_design(pw, work, html, repo, outline=None):
-    # a design repo requires the pre-build check, the static audit and the render measurement; these tests are about other checks,
-    # so they carry receipts for all three (the required-runs gate itself is tested in test_round2_gate.py)
+    # a design repo requires the pre-build check, the static audit, the render measurement and the Jev text check; these tests are about other checks,
+    # so they carry receipts for all four (the required-runs gate itself is tested in test_round2_gate.py)
     receipts = work / 'receipts.json'
-    receipts.write_text(json.dumps({'schema': 1, 'runs': {n: {'exit_code': 0} for n in ('pre-build', 'static-audit', 'render-measure')}}), encoding='utf-8')
+    receipts.write_text(json.dumps({'schema': 1, 'runs': {n: {'exit_code': 0} for n in ('pre-build', 'static-audit', 'render-measure', 'jev-text')}}), encoding='utf-8')
     return run_check(pw, work, html, outline=outline, extra=('--repo', repo, '--receipts', receipts))
 
 

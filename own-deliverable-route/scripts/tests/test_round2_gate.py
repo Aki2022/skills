@@ -1,6 +1,6 @@
 """Second-round holes in the gate (placeholder content only).
 
-1  required runs that never ran: a ledger without receipts for the pre-build check, the static audit and the render measurement
+1  required runs that never ran: a ledger without receipts for the pre-build check, the static audit, the render measurement and the Jev text check
    says `unmeasured` (never pass), exit 3, and blocks judging.
 4  the data section is omitted only when the outline's data facts are all "not applicable" with a reason; the third-party fact is asked first.
 5  open decision facts (cost, operator or destination; or three or more in all) make the build a draft: the verdict reads draft.
@@ -25,7 +25,7 @@ def page_html(*args, **kwargs):
     return _page_html(*args, **kwargs)
 
 GATE = 'gatemini'
-REQUIRED = ['pre-build', 'static-audit', 'render-measure']
+REQUIRED = ['pre-build', 'static-audit', 'render-measure', 'jev-text']
 
 
 def facts_block(**kw):
@@ -167,7 +167,7 @@ def test_a_type_that_does_not_ask_for_a_scope_is_not_held_to_it(pw_dir, work):
 
 def receipts(path, runs, page_sha=None):
     # The command a real record keeps (its first three basenames); render-measure must come from measure_items.py.
-    command = {'render-measure': 'python3 measure_items.py index.html'}
+    command = {'render-measure': 'python3 measure_items.py index.html', 'jev-text': 'node claim_gate.mjs page'}
     data = {'schema': 1, 'runs': {name: {'exit_code': code, 'command': command.get(name, 'x'), **({'page_sha256': page_sha} if page_sha else {})} for name, code in runs.items()}}
     Path(path).write_text(json.dumps(data), encoding='utf-8')
     return path
@@ -182,18 +182,18 @@ def run(code, sha='abc'):
 
 
 def test_gate_pure_logic():
-    g = gate({'pre-build': run(0), 'static-audit': run(0), 'render-measure': run(0)})
+    g = gate({'pre-build': run(0), 'static-audit': run(0), 'render-measure': run(0), 'jev-text': run(0)})
     assert g['status'] == 'passed' and g['unmeasured'] == [] and g['failed'] == []
-    assert gate({'pre-build': run(1), 'static-audit': run(0), 'render-measure': run(0)})['status'] == 'passed'      # L0 exit 1 = warnings, it ran
+    assert gate({'pre-build': run(1), 'static-audit': run(0), 'render-measure': run(0), 'jev-text': run(0)})['status'] == 'passed'      # L0 exit 1 = warnings, it ran
     none = gate({})
     assert none['status'] == 'unmeasured' and none['unmeasured'] == REQUIRED
-    could_not = gate({'pre-build': run(2), 'static-audit': run(0), 'render-measure': run(0)})
+    could_not = gate({'pre-build': run(2), 'static-audit': run(0), 'render-measure': run(0), 'jev-text': run(0)})
     assert could_not['status'] == 'unmeasured' and could_not['unmeasured'] == ['pre-build']
-    red = gate({'pre-build': run(0), 'static-audit': run(0), 'render-measure': run(1)})
+    red = gate({'pre-build': run(0), 'static-audit': run(0), 'render-measure': run(1), 'jev-text': run(0)})
     assert red['status'] == 'failed' and red['failed'] == ['render-measure']
-    stale = gate({'pre-build': run(0), 'static-audit': run(0, 'old'), 'render-measure': run(0)})
+    stale = gate({'pre-build': run(0), 'static-audit': run(0, 'old'), 'render-measure': run(0), 'jev-text': run(0)})
     assert stale['status'] == 'unmeasured' and stale['unmeasured'] == ['static-audit']                              # measured an older page
-    assert gate({'pre-build': {'exit_code': None}, 'static-audit': run(0), 'render-measure': run(0)})['unmeasured'] == ['pre-build']
+    assert gate({'pre-build': {'exit_code': None}, 'static-audit': run(0), 'render-measure': run(0), 'jev-text': run(0)})['unmeasured'] == ['pre-build']
 
 
 def test_recorder_runs_the_command_keeps_its_exit_code_and_writes_the_receipt(tmp_path):
@@ -234,7 +234,7 @@ def test_receipts_for_every_required_run_make_the_gate_pass(pw_dir, work, tmp_pa
     (work / 'index.html').write_text(html, encoding='utf-8')
     import hashlib
     sha = hashlib.sha256(html.encode('utf-8')).hexdigest()
-    rec = receipts(tmp_path / 'r.json', {'pre-build': 0, 'static-audit': 0, 'render-measure': 0}, page_sha=sha)
+    rec = receipts(tmp_path / 'r.json', {'pre-build': 0, 'static-audit': 0, 'render-measure': 0, 'jev-text': 0}, page_sha=sha)
     rc, d, out = run_gated(pw_dir, work, tmp_path, html, rec=rec)
     assert rc == 0 and d['machine_gate']['status'] == 'passed' and d['verdict'] == 'pass', out
 
@@ -243,7 +243,7 @@ def test_one_required_run_missing_is_unmeasured_and_names_it(pw_dir, work, tmp_p
     html = page_html()
     import hashlib
     sha = hashlib.sha256(html.encode('utf-8')).hexdigest()
-    rec = receipts(tmp_path / 'r.json', {'pre-build': 2, 'static-audit': 0, 'render-measure': 0}, page_sha=sha)   # L0 stopped: interpreter not found
+    rec = receipts(tmp_path / 'r.json', {'pre-build': 2, 'static-audit': 0, 'render-measure': 0, 'jev-text': 0}, page_sha=sha)   # L0 stopped: interpreter not found
     rc, d, out = run_gated(pw_dir, work, tmp_path, html, rec=rec)
     assert rc == 3 and d['machine_gate']['unmeasured'] == ['pre-build'] and d['judging'] == 'blocked', out
 
@@ -252,7 +252,7 @@ def test_a_red_required_run_fails_the_gate(pw_dir, work, tmp_path):
     html = page_html()
     import hashlib
     sha = hashlib.sha256(html.encode('utf-8')).hexdigest()
-    rec = receipts(tmp_path / 'r.json', {'pre-build': 0, 'static-audit': 0, 'render-measure': 1}, page_sha=sha)
+    rec = receipts(tmp_path / 'r.json', {'pre-build': 0, 'static-audit': 0, 'render-measure': 1, 'jev-text': 0}, page_sha=sha)
     rc, d, out = run_gated(pw_dir, work, tmp_path, html, rec=rec)
     assert rc == 1 and failed(d) == ['required-runs'] and d['machine_gate']['failed'] == ['render-measure'], out
 

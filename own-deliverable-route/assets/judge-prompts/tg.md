@@ -5,7 +5,7 @@
 `images/` と `page/index.html` を、その人として上から読む。次の 2 つをする。
 
 1. **点**：`rubric.md` の T1〜T6。条件を**すべて**満たす最も高い点。3 には `missing_for_4`、2 以下には `evidence`。
-2. **所見**：`unclear-section`（節の id `data-section` と、分からなかった語か文の引用）・`dead-action`・`fabricated-sample`。`criteria.md` の「当たる」だけ。
+2. **所見**：`unclear-section`（節の id `data-section` と、分からなかった語か文の引用）・`dead-action`。見本の見え方（`fabricated-sample`）は Jev の段が先に見ている。作り物だと読んで気づいたときだけ挙げる。`criteria.md` の「当たる」だけ。
 
 文が根拠に合っているかは見ない（別の役が見る）。
 

@@ -175,7 +175,7 @@ LEAF_CSS = ROOT_CSS.replace('--c-main:#123456', '--c-main:#123456;--c-leaf:#7a3b
 
 def run_design(pw, work, html, design):
     path = work / 'receipts.json'
-    path.write_text(json.dumps({'schema': 1, 'runs': {n: {'exit_code': 0} for n in ('pre-build', 'static-audit', 'render-measure')}}), encoding='utf-8')
+    path.write_text(json.dumps({'schema': 1, 'runs': {n: {'exit_code': 0} for n in ('pre-build', 'static-audit', 'render-measure', 'jev-text')}}), encoding='utf-8')
     return run_check(pw, work, html, extra=('--repo', design, '--receipts', path))
 
 

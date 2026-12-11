@@ -436,10 +436,14 @@ def test_jobs_json_lists_what_to_launch_with_the_configured_model_and_answer_pat
 def test_prior_findings_go_to_ad_mk_tg_as_kind_and_locator_only_and_never_to_r1(tmp_path):
     c = Case(tmp_path / 'c')
     prev = tmp_path / 'prev.json'
-    prev.write_text(json.dumps({'confirmed_findings': [
+    findings = [
         {'kind': 'overclaim', 'quote': OVERCLAIM_QUOTE, 'note': 'SECRET-NOTE-ONE'},
         {'kind': 'unclear-section', 'section': 'problem', 'note': 'SECRET-NOTE-TWO'},
-        {'kind': 'visual-breakage', 'image': 'pc-01.png', 'note': 'SECRET-NOTE-THREE'}]}, ensure_ascii=False), encoding='utf-8')
+        {'kind': 'visual-breakage', 'image': 'pc-01.png', 'note': 'SECRET-NOTE-THREE'}]
+    prev.write_text(json.dumps({'confirmed_findings': findings}, ensure_ascii=False), encoding='utf-8')
+    # the batch rule: a round is not briefed while a confirmed finding is neither fixed nor recorded with a reason. This test is about the prompt text, so record all three.
+    keys = [mod_eval('judging_lib.mjs', f'M.findingKey({json.dumps(f, ensure_ascii=False)})') for f in findings]
+    (tmp_path / 'finding-dispositions.json').write_text(json.dumps({'schema': 1, 'dispositions': [{'key': k, 'state': 'deferred', 'reason': 'recorded for this prompt test'} for k in keys]}), encoding='utf-8')
     out = tmp_path / 'brief'
     assert brief(c, out, '--prev', prev)[0] == 0
     text = lambda r: (out / f'{r}-1' / 'prompt.md').read_text(encoding='utf-8')  # noqa: E731

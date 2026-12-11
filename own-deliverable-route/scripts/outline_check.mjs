@@ -396,6 +396,7 @@ async function runCheck(pos, opt) {
   // 走らせた監査は、規制ありでなくても拘束する（受け取り証があれば、直しも記録もされていない止める所見（Blocks-ship: yes か P0・P1）で赤になる）
   const receiptRuns = readReceipts(opt.receipts ? resolve(opt.receipts) : null);
   const requiredRuns = [...designRuns, ...(regulated.audit_required || receiptRuns['external-audit'] ? ['external-audit'] : []), ...(receiptRuns['deploy-layout'] ? ['deploy-layout'] : [])];
+  if (receiptRuns['jev-outline']) requiredRuns.push('jev-outline');      // 組む前の Jev の段は、走らせたときだけ拘束する（赤なら組み始めない）
   if (requiredRuns.length === 0) gate = { required: [], passed: [], passed_with_warnings: [], failed: [], unmeasured: [], status: repoDir ? 'not_required' : 'unchecked', detail: {} };
   else {
     gate = gateOf(requiredRuns, receiptRuns, sha256File(resolve(pagePath)));

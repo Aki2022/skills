@@ -65,7 +65,7 @@ def errors_with(result, word):
 
 # ---- 1. flag-gated: a repository without the switch is untouched ----
 
-GOLDEN_OFF_MANIFEST = '2b9a67413735050c56b45a9cd3b7e52b17f219854bf71ba65bdddf2e8f363712'
+GOLDEN_OFF_MANIFEST = '9bc93799b1ef5092ffbf76f31f55dc65110edb86ee1a42f2e117a50272de518b'  # re-taken on purpose when claim/page prompts joined judgment-policy.json (only `judgment_policy_sha256` moved)
 
 
 def test_without_the_switch_the_manifest_is_the_one_the_skill_always_built(project):

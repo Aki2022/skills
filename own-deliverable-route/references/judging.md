@@ -85,8 +85,8 @@ node scripts/judging_kit.mjs decide briefing/answers --pack judge-pack --repo <r
 
 審査員に見せる前に、`scripts/outline_check.mjs` を通す（使い方・検査の名前・終了コードは `references/outline-check.md`）。落ちたページを採点させると、全員が同じ崩れを報告して終わる。機械では見えないもの（事実を述べる文に印が付いているか）は、審査員（`mk`）と手順書 9 の読み戻しで見る。
 
-- **必須の 3 つ（pre-build・static-audit・`own-web-build` の `measure_items.py`。`measure_render.mjs` で測り、push 前の ITEMS と同じ判定もする。LP は profile `lp`）は、`ux/design/` がある repo では必須**。走らせた証は受け取り証（`required_runs.mjs record`）で、台帳の `machine_gate` に出る。**走っていなければ「未測定」で、審査員を立てない**（台帳の `judging` が `blocked`。`render` も始めない）。pre-build の終了コード 1（警告つきで続行）は台帳の `passed_with_warnings` に出る。
-- **外の基準の監査の `page-text` の所見は、審査の巡の前に片付ける**：直す（直したら監査し直す）か、`audit-dispositions.json` に `accepted`・`deferred` と理由で記録する。残っていれば `external-audit` が赤で、上の門が落ちて審査員を立てない（巡ごとに、監査がすでに挙げた所見を見つけ直さない。形は `outline-check.md`）。
+- **必須の 4 つ（pre-build・static-audit・`own-web-build` の `measure_items.py`。`measure_render.mjs` で測り、push 前の ITEMS と同じ判定もする。LP は profile `lp`。と、Jev の段 2＝`jev-text`）は、`ux/design/` がある repo では必須**。走らせた証は受け取り証（`required_runs.mjs record`）で、台帳の `machine_gate` に出る。**走っていなければ「未測定」で、審査員を立てない**（台帳の `judging` が `blocked`。`render` も始めない）。pre-build の終了コード 1（警告つきで続行）は台帳の `passed_with_warnings` に出る。
+- **外の基準の監査の「止める所見」は、審査の巡の前に片付ける**：止めるのは `Blocks-ship: yes` と P0・P1（直す場所＝scope は問わない）。直す（直したら前回の報告と差分を渡して再監査）か、`audit-dispositions.json` に `accepted`・`deferred` と理由で記録する。残っていれば `external-audit` が赤で、上の門が落ちて審査員を立てない（巡ごとに、監査がすでに挙げた所見を見つけ直さない）。`Blocks-ship: no` は止めず、記録も要らない。形と終了コードは `outline-check.md`。外の基準の監査が見るのは外部の規則だけで、証拠に対する言い過ぎは Jev の段が先に見る。
 - **直す前の診断**：台帳が `blocked`（赤・未測定）・`fail`・`draft` のときも、診断のためだけに審査を回してよい。**台帳を書き換えず**、`render ... --ledger ledger.json --diagnose` で描く。結果の行は、どの状態かをそのまま書く：`diagnosis-only (machine gate red: render-measure)`／`diagnosis-only (draft)`。合格・不合格にしない（事実が無いページの点を、skill の質のせいにして読まない）。`decide` は、診断のときも ready でないときも**終了コード 1**、理由は先頭の `reasons`、確定した所見は `diagnosis` にも出る。
 
 ## 点（参考値）
@@ -97,7 +97,20 @@ node scripts/judging_kit.mjs decide briefing/answers --pack judge-pack --repo <r
 ## 回数と、指摘の分け方
 
 - **覚え書きは次の巡の前に読む**：`decide` の `advisory_summary`（`total`・`by_kind`・`groups`＝kind と節ごとの件数と引用）を、調整役が次の巡の前に読む。本物のミス（印の無い事実の文、読めなかった引き先など）は、その巡の直す一覧に入れる。審査員は覚え書きを所見にできないので、読まなければ誰にも拾われない。
-- 回数の上限は 3 巡。確定した所見が前の巡から減らなければ（`decide --prev` の `stalled`）、上限の前でも終える。落ちたまま終えたら、仕上がりの門でそう報告する。
+- 回数の上限は 3 巡（`assets/judging-policy.json` の `max_rounds`）。確定した所見が前の巡から**1 件も解消しなければ**（`decide --prev` の `stalled`。件数でなく所見の同一性で比べる。直して別の所見が出た巡は stalled でない）、上限の前でも終える。上限の巡で ready でなければ、`decide` が `escalate: "owner"` を出し、`brief` は 4 巡目を作らない。確定した所見の一覧を添えてオーナーに渡す。落ちたまま終えたら、仕上がりの門でそう報告する。
+- **バッチの決まり**：次の巡の前に、前の巡で確定した所見をすべて、直すか、理由つきで記録する（`finding-dispositions.json` の `{schema: 1, dispositions: [{key, state: accepted|deferred, reason}]}`。`key` は `decide` の `confirmed_findings` の各所見が持つ `key` をそのまま写す）。1 件ずつ直して巡を回さない。どちらでもない所見があると `brief` は止まる（exit 2）。節が変わった所見は直したものとして扱う。
+
+## 段階の審査（Jev が先、LLM は絞る）
+
+順は、機械の検査 → Jev（`claim_gate.mjs`。文と根拠の突き合わせ）→ LLM の審査。`overclaim`・`fabricated-sample`・読み手に不利な条件の脱落は、Jev の段が全文を見て止める。LLM が挙げるのは、`dead-action`・`unclear-section`・`visual-breakage`・水準の床（`below-standard`）と、Jev の段の所見への異議だけ。異議に使う Jev の所見は `brief --note` で渡す。`mk`・`tg` の頼む文もそう書いてある。LLM の審査員が文を根拠に照らして探し回るのは、Jev を通らない文（例：Jev が見られなかった印の無い文）だけ。
+
+2 巡目からは、変わった節だけが新しい所見を出せる。
+
+- `render` が pack に `section-hashes.json`（節ごとの内容の hash と、節の外＝head・style の hash）を書き、`decide` がそれを `section_hashes` として判定に残す。次の巡の `--prev` と比べて、変わった節を決める（空白だけの違いは変わりでない）。節の外が変われば、全節を変わったものとして見る。
+- 変わっていない節に出た新しい所見は、確定に数えず `suppressed_findings`（`why: new-in-unchanged-section`）に残す。前の巡で確定して直っていない所見の再掲だけが通る。
+- 前の巡で確かめ役に棄却された所見は `refuted_records` に残り、その節が変わらない限り、同じ所見が再び挙がっても数えない（`why: previously-refuted`）。節が変わると記録は外れる。
+- `brief` は、変わった節の一覧を頼む文に入れる。「新しい所見も探す」とは書かない。
+- 前の判定に `section_hashes` が無い（この版より前の判定）か、pack に `section-hashes.json` が無いときは、絞らず、`notes` にそう書く。
 - 成果物のミス・表記：巡の中で直す。
 - 型・手順書・プラクティスの変更に及ぶ指摘：ページを直して逃げない。保留の一覧に積み、仕上がりの門で見せる。
 - オーナーにしか埋められないもの（実績、料金、ブランドの色の承認、本物の画面）：オーナーへの質問に積む。作って埋めない。

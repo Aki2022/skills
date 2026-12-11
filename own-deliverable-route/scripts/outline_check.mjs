@@ -393,7 +393,7 @@ async function runCheck(pos, opt) {
   //     規制ありのときの external-audit（repo に関係なく必須）
   let gate;
   const designRuns = repoDir && existsSync(layerPath(repoDir, 'design_dir')) ? Object.keys(REQUIRED_RUNS) : [];
-  // 走らせた監査は、規制ありでなくても拘束する（受け取り証があれば、直しも記録もされていない page-text の所見で赤になる）
+  // 走らせた監査は、規制ありでなくても拘束する（受け取り証があれば、直しも記録もされていない止める所見（Blocks-ship: yes か P0・P1）で赤になる）
   const receiptRuns = readReceipts(opt.receipts ? resolve(opt.receipts) : null);
   const requiredRuns = [...designRuns, ...(regulated.audit_required || receiptRuns['external-audit'] ? ['external-audit'] : []), ...(receiptRuns['deploy-layout'] ? ['deploy-layout'] : [])];
   if (requiredRuns.length === 0) gate = { required: [], passed: [], passed_with_warnings: [], failed: [], unmeasured: [], status: repoDir ? 'not_required' : 'unchecked', detail: {} };

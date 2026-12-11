@@ -1,18 +1,22 @@
 #!/usr/bin/env node
 // deploy_check.mjs — 配信ビルドの出力に、ページと、ページが参照するファイルがそろっているか。ソースの木でなく、配信される形を見る。
 //
-//   node deploy_check.mjs <配信ビルドの出力フォルダ> <出力の中のページ（例: index.html）> [--repo <repo の root> | --environment <render-environment.json>] [--json out.json]
+//   node deploy_check.mjs <配信ビルドの出力フォルダ> <出力の中のページ（例: index.html）> [--repo <repo の root> | --environment <render-environment.json>] [--measurement-hosts <h1,h2 | none>] [--json out.json]
 //
 // 見ること（控えの checks）：page＝ページが出力にある／references＝ページと手元の CSS が参照する手元のファイル（link・script・img・srcset・media・url()・@import）が出力に全部ある／
 // fonts-bytes＝自前のフォント（@font-face の手元の url）が、固定環境が pin した SHA-256 と同じ中身（測った書体と同じバイト）。
 // 固定環境（--repo か --environment）が無ければ fonts-bytes は確かめられない：そう言って終了コード 3（合格にしない）。
-// 終了コード：0 合格／1 落ちた／2 入力エラー（出力フォルダが無い・環境が読めない）／3 未確認（落ちた検査は無いが、fonts-bytes を確かめていない）。
+// 出荷の前に機械で見られるもの：links＝手元の <a href> の行き先が出力にある／head-meta＝canonical と OGP がそろい、サイトの中を指し、og:image のファイルが出力にある／
+// csp-hosts＝宣言した CSP（ページの meta か出力の _headers）が宣言した計測ホストを塞いでいない（CSP があるのに --measurement-hosts が無ければ未確認。宣言が無ければ none）／
+// tracked＝ページと参照するファイルが git の index にある（git の作業ツリーの外なら未確認。出力が .gitignore の対象なら対象外と書く）。
+// 終了コード：0 合格／1 落ちた／2 入力エラー（出力フォルダが無い・環境が読めない・ホストの書き方が悪い）／3 未確認（落ちた検査は無いが、確かめていない検査がある）。
 // 控え（JSON）は --json があればそのファイルへ、無ければ標準出力へ。人が読む報告は標準エラーへ。ブラウザ・ネットワークは使わない。
 // required_runs.mjs record <receipts.json> deploy-layout -- node deploy_check.mjs … で受け取り証を残すと、outline_check の控えがその結果に拘束される。
 import { writeFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { layerPath } from '../../own-design-author/scripts/layer_paths.mjs';
 import { checkDeployLayout, DeployInputError } from './deploy_lib.mjs';
+import { hostProblem } from '../../own-design-author/scripts/measurement_hosts.mjs';
 
 const say = (s = '') => process.stderr.write(s + '\n');
 
@@ -20,7 +24,7 @@ function parseArgs(argv) {
   const pos = [], opt = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--repo' || a === '--environment' || a === '--json') { if (i + 1 >= argv.length) throw new DeployInputError(`${a} に値が要る`); opt[a.slice(2)] = argv[++i]; }
+    if (a === '--repo' || a === '--environment' || a === '--json' || a === '--measurement-hosts') { if (i + 1 >= argv.length) throw new DeployInputError(`${a} に値が要る`); opt[a.slice(2)] = argv[++i]; }
     else if (a.startsWith('--')) throw new DeployInputError(`知らないオプション ${a}`);
     else pos.push(a);
   }
@@ -29,13 +33,18 @@ function parseArgs(argv) {
 
 try {
   const { pos, opt } = parseArgs(process.argv.slice(2));
-  if (pos.length !== 2) throw new DeployInputError('使い方: node deploy_check.mjs <配信ビルドの出力フォルダ> <出力の中のページ> [--repo <repo> | --environment <render-environment.json>] [--json out.json]');
+  if (pos.length !== 2) throw new DeployInputError('使い方: node deploy_check.mjs <配信ビルドの出力フォルダ> <出力の中のページ> [--repo <repo> | --environment <render-environment.json>] [--measurement-hosts <h1,h2 | none>] [--json out.json]');
+  let measurementHosts = null;
+  if (opt['measurement-hosts'] !== undefined) {
+    measurementHosts = opt['measurement-hosts'] === 'none' ? [] : opt['measurement-hosts'].split(',').map((h) => h.trim());
+    for (const h of measurementHosts) { const why = hostProblem(h); if (why) throw new DeployInputError(`--measurement-hosts の「${h.slice(0, 60)}」: ${why}`); }
+  }
   const environmentPath = opt.environment ? resolve(opt.environment) : opt.repo ? layerPath(resolve(opt.repo), 'render_environment') : null;
   if (environmentPath && !existsSync(environmentPath)) throw new DeployInputError(`固定環境のファイルが無い: ${opt.environment ?? 'repo の render-environment'}`);
-  const r = checkDeployLayout({ outDir: resolve(pos[0]), pagePath: pos[1], environmentPath });
+  const r = checkDeployLayout({ outDir: resolve(pos[0]), pagePath: pos[1], environmentPath, measurementHosts });
   say(`deploy_check: ${r.page}（出力 ${pos[0]}）`);
   for (const [k, c] of Object.entries(r.checks)) say(`${c.ok ? 'OK' : 'NG'} ${k}: ${c.detail}`);
-  for (const u of r.unchecked) say(`未確認 ${u}: 固定環境（--repo か --environment）が無く、フォントの中身を pin と照らしていない。確かめていない（合格にしない）`);
+  for (const u of r.unchecked) say(`未確認 ${u}: ${r.unchecked_why[u]}`);
   const failedChecks = Object.values(r.checks).some((c) => !c.ok);
   const json = JSON.stringify(r, null, 2) + '\n';
   if (opt.json) writeFileSync(opt.json, json); else process.stdout.write(json);

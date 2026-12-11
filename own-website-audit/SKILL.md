@@ -26,6 +26,11 @@ When provided, also read only the relevant context files:
 
 If context is missing, continue with generic website best practices and mark assumptions clearly.
 
+## Modes
+
+- **route** (called from `own-deliverable-route`): external rules only: law and ad review (cite the rule per finding), operator identity, privacy and terms, accessibility beyond the render-measure profile, SEO, measurement and consent, technical issues. Do not score marketing or comprehension, judge CTA wording, visual breakage or overclaim against proof: the Jev stage and LLM judging own those. Skip step 6 and the Marketing and Design categories. Run once on settled text; a re-run gets the previous report and the diff (`references/report-format.md`).
+- **standalone** (any other caller): the general audit below.
+
 ## Core Workflow
 
 1. Identify the site type, primary audience, main conversion goal, traffic sources, and target pages.
@@ -82,7 +87,7 @@ Check for risks that could cause ad disapproval, user deception, or legal exposu
 
 Do not present legal conclusions as legal advice. Flag legal-sensitive items as review risks when a qualified review is needed.
 
-### Marketing and Conversion Quality
+### Marketing and Conversion Quality (standalone)
 
 Check whether the page can convert the intended traffic:
 
@@ -104,7 +109,7 @@ Check discoverability and search intent alignment:
 - Structured data opportunities and implementation risks
 - Duplicate/thin content, hidden text, doorway-page patterns, and keyword stuffing
 
-### Design and UX
+### Design and UX (standalone)
 
 Check visual quality and usability:
 
@@ -141,48 +146,9 @@ Check whether the site can be trusted, measured, and operated:
 
 For React or Next.js code, use `vercel-react-best-practices` when performance, rendering, bundle size, or data-fetching risks are in scope.
 
-## Severity Rubric
+## Report
 
-- `P0` Launch/ad-blocking: likely ad disapproval, serious legal/privacy risk, broken conversion path, severe accessibility blocker, or site unavailable.
-- `P1` High impact: materially hurts conversion, SEO indexability, trust, measurement accuracy, or core mobile UX.
-- `P2` Medium impact: weakens clarity, performance, accessibility, maintainability, or marketing effectiveness but does not block launch.
-- `P3` Low impact: polish, minor consistency, optional SEO/UX enhancement, or future optimization.
-
-## Output Format
-
-Use this structure:
-
-```markdown
-# Website Audit Report
-
-## Summary
-- Target: <URL/files/pages>
-- Site type: <LP/corporate/service/article/recruiting/form flow/unknown>
-- Primary goal: <goal or assumption>
-- Overall status: <Ready / Ready with fixes / Not ready>
-- Top risks: <3-5 concise bullets>
-
-## Findings
-### [P0|P1|P2|P3] <short title>
-- Id: <stable id within this report, e.g. F-1>
-- Scope: <page-text | other>
-- Category: <Compliance / Marketing / SEO / Design UX / Accessibility / Technical Measurement>
-- Evidence: <specific page, element, text, screenshot, source file, or observed behavior>
-- Impact: <why this matters>
-- Recommendation: <specific fix>
-- Verification: <how to confirm the fix>
-
-## Positive Notes
-- <Only include concrete strengths that affect trust, conversion, accessibility, SEO, or reliability.>
-
-## Assumptions and Review Needed
-- <State missing context, legal-review items, policy uncertainty, or data that could not be verified.>
-
-## Suggested Next Checks
-- <Browser/device tests, Lighthouse, Search Console, Ads preview, GTM debug, legal review, etc.>
-```
-
-Every finding carries `Id` (unique in the report) and `Scope`: `page-text` for copy the author can reword, otherwise `other`. A caller that gates on the audit reads only these two lines. Keep the heading tag bare (`[P2]`); put "continuing" or "deferred by owner" in the title or Evidence. A note inside the brackets is tolerated; an unreadable heading stops the caller.
+Write the report in the form in `references/report-format.md` (severity rubric, `Blocks-ship` and `Fix-in` criteria, `page_sha256`, `Mode`). Every finding carries `Id`, `Blocks-ship: yes|no`, `Fix-in: page|site-config|product|legal`, `Rule` and `Quote`; a caller that gates on the audit stops on a missing or unknown value.
 
 Keep the report evidence-based. Do not invent policy failures or metrics that were not observed. If browsing, live testing, or source access is unavailable, state the limitation and audit the available artifact.
 

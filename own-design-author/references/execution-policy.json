@@ -5,5 +5,6 @@
   "l0": {"model":null, "network":false},
   "l1": {"model":null},
   "l2": {"model":null},
-  "review": {"policy":"own-output-eval", "automatic_invocation":false}
+  "review": {"policy":"own-output-eval", "automatic_invocation":false},
+  "claim_gate": {"comment":"Staged review, Jev stage (own-infoarch-author claim_judge.py). Per-run ceilings count only judgments the ledger lacks.", "max_judgments_per_run":600, "max_input_tokens_per_run":600000, "chars_per_token":1.0, "overhead_tokens_per_judgment":250, "span_cap_chars":4000, "section_context_chars":1500, "min_sentence_chars":4}
 }

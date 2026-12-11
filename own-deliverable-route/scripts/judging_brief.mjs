@@ -7,7 +7,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, cpSync
 import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { InputError } from './outline_lib.mjs';
-import { POLICY, JUDGES_PATH, CRITERIA_PATH, RUBRIC_PATH, readJson, norm, evaluateRun, findingKey, verifyHandout, elementProofIds, readSource, partName } from './judging_lib.mjs';
+import { POLICY, JUDGES_PATH, CRITERIA_PATH, RUBRIC_PATH, readJson, norm, evaluateRun, findingKey, verifyHandout, elementProofIds, readSource, partName, stagedState, sectionOfFinding, loadFindingDispositions, isRecorded } from './judging_lib.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SKILL = join(HERE, '..');
@@ -89,8 +89,33 @@ const priorBlock = (role, prev, detail) => {
     return where ? `- ${f.kind}: ${where}` : null;
   }).filter(Boolean);
   if (!items.length) return '';
-  return `前の巡で確定した所見（直ったかを見る。新しい所見も探す）：\n${items.join('\n')}`;
+  return `前の巡で確定した所見（直ったかを見る）：\n${items.join('\n')}`;
 };
+
+// 段階の審査：2 巡目からは、新しい所見を挙げてよい節を限る（変わっていない節に「新しい所見も探す」と言わない）。どの役にも渡す。
+const changedBlock = (st) => {
+  if (!st.active) return '';
+  const lines = st.shellChanged ? ['変わった節：すべて（ページ全体の元＝head・style・節の外が変わったので、どの節も変わったものとして見る）']
+    : st.changed.size ? [`変わった節（新しい所見を挙げてよいのはここだけ）：${[...st.changed].join('、')}`] : ['変わった節：無い'];
+  lines.push('変わっていない節では、上の「前の巡で確定した所見」が直っていないときだけ挙げる。それ以外は、気づいても挙げない（前の巡に挙げなかった所見は、変わっていない文には出さない）。');
+  return lines.join('\n');
+};
+
+// バッチの決まり：次の巡の前に、前の巡で確定した所見がすべて、直されたか、理由つきで記録されている。1 件ずつ直して巡を回さない。
+// 直った＝その引用がページに無い／その節が変わった（節が決められない所見は、ページのどこかが変わった）。
+export function batchProblems(prior, st, pageText, dispositions) {
+  const out = [];
+  for (const f of prior.confirmed_findings ?? []) {
+    if (isRecorded(f, dispositions, st.cur)) continue;
+    if (f.quote && pageText != null && !norm(pageText).includes(norm(f.quote))) continue;
+    if (st.active) {
+      const sec = sectionOfFinding(f, st.cur);
+      if (sec ? st.changed.has(sec) : (st.changed.size > 0 || st.shellChanged)) continue;
+    }
+    out.push(`${f.kind}${f.section ? `（節 ${f.section}）` : f.image ? `（画像 ${f.image}）` : f.item ? `（${f.item}）` : ''}${f.quote ? `「${String(f.quote).slice(0, 30)}」` : ''}`);
+  }
+  return out;
+}
 
 function copyDir(src, dest) {
   if (!existsSync(src) || !statSync(src).isDirectory()) throw new InputError(`フォルダが無い: ${src}`);
@@ -114,7 +139,7 @@ function detailInstruction(ident, n, via) {
   return `画像の左の帯に \`#${n}\` の印がある見出しの文字を、${via}から読んで写す${where ? `（\`${where}\` にある）` : ''}。見出しを数えない（印の無い見出しやラベルは写す対象ではない）`;
 }
 
-export function briefRun({ pack, out, handout = null, target = null, types = null, note = '', prev = null, judges = null }) {
+export function briefRun({ pack, out, handout = null, target = null, types = null, note = '', prev = null, judges = null, dispositions = null }) {
   const { key, ident } = checkPack(pack);
   const slice_note = sliceNote(ident);
   const { cfg, dir: cfgDir } = loadJudges(judges ?? JUDGES_PATH);
@@ -130,6 +155,16 @@ export function briefRun({ pack, out, handout = null, target = null, types = nul
   const typesDir = types ? resolve(types) : DEFAULT_TYPES;
   if (gets.has('types') && !existsSync(typesDir)) throw new InputError(`型のフォルダが無い: ${typesDir}`);
   const prior = prev ? readJson(prev, '前の巡の判定') : null;
+  let st = { active: false, changed: new Set(), shellChanged: false, cur: null };
+  if (prior) {
+    // 上限の 3 巡を終えて ready でなければ、巡を足さない（オーナーの判断へ）
+    if ((Number.isInteger(prior.round) ? prior.round : 1) >= POLICY.max_rounds && prior.verdict !== 'ready') throw new InputError(`上限の ${POLICY.max_rounds} 巡を終えて ready でない。巡を足さず、確定した所見の一覧とともにオーナーの判断へ渡す`);
+    st = stagedState(pack, prior);
+    const pagePath = join(pack, 'page-text.txt');
+    const recs = loadFindingDispositions(dispositions ?? join(dirname(resolve(prev)), 'finding-dispositions.json'));
+    const open = batchProblems(prior, st, existsSync(pagePath) ? readFileSync(pagePath, 'utf8') : null, recs);
+    if (open.length) throw new InputError(`前の巡で確定した所見 ${open.length} 件が、直されても記録されてもいない（バッチの決まり: 次の巡の前に、確定した所見をすべて直すか、finding-dispositions.json に理由つきで記録する。1 件ずつ直して巡を回さない）: ${open.join(' ／ ')}`);
+  }
   const commonTemplate = readFileSync(join(cfgDir, 'judge-prompts', '_common.md'), 'utf8');
   const outAbs = resolve(out);
   noStaleAnswers(outAbs);
@@ -148,7 +183,7 @@ export function briefRun({ pack, out, handout = null, target = null, types = nul
       const vars = {
         persona: j.persona, folder, answer_path: answer, role,
         detail_instruction: detailInstruction(ident, k.detail_index, via),
-        build_note: isStr(note) ? note.trim() : '', prior_findings: priorBlock(role, prior, k.detail), slice_note,
+        build_note: isStr(note) ? note.trim() : '', prior_findings: [priorBlock(role, prior, k.detail), changedBlock(st)].filter(Boolean).join('\n\n'), slice_note,
       };
       vars.common = fill(commonTemplate, vars, 'judge-prompts/_common.md');
       plan.push({ id, role, slot: n, j, folder, answer, prompt: fill(template, vars, j.prompt) });
@@ -181,12 +216,12 @@ export function briefRun({ pack, out, handout = null, target = null, types = nul
   return { jobs, out: outAbs };
 }
 
-export function candidatesRun({ judging, pack, out, handout = null, repo = null, judges = null }) {
+export function candidatesRun({ judging, pack, out, handout = null, repo = null, judges = null, prev = null, dispositions = [] }) {
   const { key } = checkPack(pack, { images: false });
   if (!key.roles?.vf?.nonce) throw new InputError('echo-key.json に vf の確認コードが無い（render し直す）');
   const { cfg, dir: cfgDir } = loadJudges(judges ?? JUDGES_PATH);
   checkModels(cfg, ['vf']);
-  const e = evaluateRun({ dir: judging, pack, repo });
+  const e = evaluateRun({ dir: judging, pack, repo, prev, dispositions });
   const cands = e.candidates;
   const outAbs = resolve(out);
   noStaleAnswers(outAbs);

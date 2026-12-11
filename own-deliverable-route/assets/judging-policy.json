@@ -9,6 +9,7 @@
     "r1": { "scored": false, "kinds": ["unclear-section"] }
   },
   "min_scorings_per_role": 2,
+  "max_rounds": 3,
   "confirmation": { "verify_kinds": ["overclaim", "unclear-section", "dead-action", "fabricated-sample"], "unverified_kinds_need_scorings": 2 },
   "advisory_kinds": ["proof-gap", "unread-source", "other"],
   "below_standard": { "kind": "below-standard", "items": { "A1": 2, "M8": 1 }, "need_scorings": 2 },

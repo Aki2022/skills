@@ -571,6 +571,78 @@ export function scoringEchoes(dir, pack, rosterPath = null) {
 const label = (g) => g.quote ?? g.section ?? g.image ?? g.item;
 export const findingKey = (g) => `${g.kind}|${norm(g.quote ?? g.section ?? g.image ?? g.item)}`;
 
+// ------------------------------------------------------------------ staged review: what changed since the last round
+
+const squashHtml = (h) => h.replace(/>\s+</g, '><').replace(/\s+/g, ' ').trim();
+
+// ページを節（data-section）ごとの hash にする。shell は、節の外（head・style・節と節のあいだ）の hash。render が pack に section-hashes.json として書く。
+// 次の巡は、前の判定の section_hashes と比べて、変わった節を決める（空白だけの違いは変わりではない）。
+export function sectionHashes(html) {
+  const text = String(html).replace(/<!--[\s\S]*?-->/g, '');
+  const re = /<([A-Za-z][\w-]*)\b[^>]*\sdata-section\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>/g;
+  const sections = {}, cuts = [];
+  let end = -1;
+  for (let m; (m = re.exec(text));) {
+    if (m.index < end) continue;                                    // 節の中の節は、外の節の一部
+    const slice = sliceElement(text, m);
+    end = m.index + slice.length;
+    cuts.push([m.index, end]);
+    const id = (m[2] ?? m[3] ?? '').trim();
+    if (id && !sections[id]) sections[id] = { sha: sha256(Buffer.from(squashHtml(slice))), text: norm(stripTags(slice)) };
+  }
+  let rest = '', at = 0;
+  for (const [a, b] of cuts) { rest += text.slice(at, a); at = b; }
+  rest += text.slice(at);
+  return { shell: sha256(Buffer.from(squashHtml(rest))), sections };
+}
+
+// 前の判定（prev）と今の pack の section-hashes.json から、変わった節を決める。prev が無い（1 巡目）か、どちらかに hash が無ければ active: false（絞らない）。
+export function stagedState(pack, prev) {
+  const p = join(pack, 'section-hashes.json');
+  const cur = existsSync(p) ? readJson(p, '節の hash（section-hashes.json）') : null;
+  // 前の判定の節の hash は、sha の文字列（decide が書く形）でも {sha, text}（pack の形）でも読む
+  const shaOf = (v) => (v && typeof v === 'object' ? v.sha : v);
+  const before = prev?.section_hashes ? { shell: prev.section_hashes.shell, sections: Object.fromEntries(Object.entries(prev.section_hashes.sections ?? {}).map(([id, v]) => [id, shaOf(v)])) } : null;
+  if (!prev || !cur || !before) return { active: false, cur, before, changed: new Set(), shellChanged: false, pageUnchanged: false };
+  const shellChanged = before.shell !== cur.shell;
+  const ids = Object.keys(cur.sections);
+  const changed = new Set(ids.filter((id) => shellChanged || before.sections?.[id] !== cur.sections[id].sha));
+  const sameSet = ids.length === Object.keys(before.sections ?? {}).length;
+  return { active: true, cur, before, changed, shellChanged, pageUnchanged: !shellChanged && changed.size === 0 && sameSet };
+}
+
+// 所見の節。節の id を書いていればそれ、引用があれば、その引用を含む節（1 つに決まるときだけ）。決められなければ null。
+export function sectionOfFinding(f, cur) {
+  if (!cur) return null;
+  if (f.section && cur.sections[f.section]) return f.section;
+  if (f.quote) {
+    const hits = Object.keys(cur.sections).filter((id) => cur.sections[id].text.includes(norm(f.quote)));
+    if (hits.length === 1) return hits[0];
+  }
+  return null;
+}
+
+// 確定した所見への「理由つきの記録」。{schema: 1, dispositions: [{key, state: accepted|deferred, reason, section_sha256?}]}。理由の無いものは記録として数えない。
+export function loadFindingDispositions(path) {
+  if (!path || !existsSync(path)) return [];
+  const doc = readJson(path, '所見の記録（finding-dispositions.json）');
+  if (!doc || doc.schema !== 1 || !Array.isArray(doc.dispositions)) throw new InputError('finding-dispositions.json は {"schema": 1, "dispositions": [{key, state, reason}]} の形');
+  return doc.dispositions.map((d) => {
+    if (!d || !isStr(d.key)) throw new InputError('finding-dispositions.json の項目に key（所見の key。decide の confirmed_findings から作る）が要る');
+    if (!['accepted', 'deferred'].includes(d.state)) throw new InputError(`${d.key} の state が「${d.state}」。accepted か deferred（直した所見は記録せず、直す）`);
+    return d;
+  });
+}
+
+export const isRecorded = (f, dispositions, cur) => {
+  const key = findingKey(f);
+  const d = dispositions.find((x) => x.key === key);
+  if (!d || !isStr(d.reason)) return false;
+  if (!d.section_sha256) return true;
+  const sec = sectionOfFinding(f, cur);
+  return !!sec && cur.sections[sec].sha === d.section_sha256;
+};
+
 // ------------------------------------------------------------------ verification (確かめ役 vf)
 
 const stripTags = (h) => h.replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
@@ -690,7 +762,7 @@ export function summarizeAdvisories(list) {
 
 // 判定の核。キャリブレーションと mode は含まない（decideRun が足す）。基準ページの審査にも同じ関数を使う。
 // verify（candidates が作った確かめ役のフォルダ）が無いと、確かめが要る所見は「確かめ待ち」のまま確定しない。
-export function evaluateRun({ dir, pack, repo = null, verify = null, rosterPath = null, workdir = null }) {
+export function evaluateRun({ dir, pack, repo = null, verify = null, rosterPath = null, workdir = null, prev = null, dispositions = [] }) {
   const ident = readJson(join(pack, 'identity.json'), 'identity');
   const key = readJson(join(pack, 'echo-key.json'), 'echo の鍵（echo-key.json）');
   const pageTextPath = join(pack, 'page-text.txt');
@@ -708,10 +780,28 @@ export function evaluateRun({ dir, pack, repo = null, verify = null, rosterPath 
   const scorings = ls.scorings;
   const roster = rosterReport(roster0, ls, dir, workdir);
 
-  const groups = [], rejected = [], advisories = [];
+  const groups = [], rejected = [], advisories = [], suppressed = [];
+  // 段階の審査：2 巡目からは、変わった節だけが新しい所見を出せる。直っていない確定済みの所見の再掲と、棄却されたあとで変わっていない所見の再掲は、別に扱う。
+  const st = stagedState(pack, prev);
+  if (prev && !st.active) notes.push(st.cur ? '前の判定に section_hashes が無い（この版より前の判定）: 変わった節を決められないので、所見を絞っていない' : 'pack に section-hashes.json が無い（この版の render で描き直す）: 変わった節を決められないので、所見を絞っていない');
+  const prevKeys = new Set((prev?.confirmed_findings ?? []).map(findingKey));
+  const stagedWhy = (f) => {
+    if (!st.cur) return null;
+    const key = findingKey(f), sec = sectionOfFinding(f, st.cur);
+    const rec = (prev?.refuted_records ?? []).find((x) => x.key === key);
+    if (rec && (sec ? st.cur.sections[sec].sha === rec.sha : (rec.section == null && st.pageUnchanged))) return { section: sec, why: 'previously-refuted' };
+    if (st.active && sec && !st.changed.has(sec) && !prevKeys.has(key)) return { section: sec, why: 'new-in-unchanged-section' };
+    return null;
+  };
   const addFinding = (sc, raw) => {
     const r = checkFinding(raw, sc.role, ctx);
     if (!r.ok) { rejected.push({ file: sc.file, role: sc.role, kind: raw?.kind ?? null, reason: r.reason }); return; }
+    const gated = stagedWhy(r.f);
+    if (gated) {
+      const dup = suppressed.find((x) => x.kind === r.f.kind && x.why === gated.why && x.section === gated.section && x.quote === r.f.quote);
+      if (dup) { if (!dup.reported_by.includes(sc.file)) dup.reported_by.push(sc.file); } else suppressed.push({ kind: r.f.kind, section: gated.section ?? r.f.section, quote: r.f.quote, why: gated.why, note: r.f.note, reported_by: [sc.file] });
+      return;
+    }
     let g = groups.find((x) => sameFinding(x.f, r.f));
     if (!g) { g = { f: r.f, reported_by: [] }; groups.push(g); }
     if (!g.reported_by.includes(sc.file)) g.reported_by.push(sc.file);
@@ -739,14 +829,14 @@ export function evaluateRun({ dir, pack, repo = null, verify = null, rosterPath 
     else if (g.reported_by.length >= POLICY.confirmation.unverified_kinds_need_scorings) confirmed.push({ ...view(g), basis: ['two-scorings'] });
     else unconfirmed.push(view(g));
   }
-  const refuted = [], unresolved = [], awaiting = [];
+  const refuted = [], unresolved = [], awaiting = [], refutedNow = [];
   if (candidates.length) {
     if (verify) {
       const rulings = judgeCandidates(candidates, verify, key, ctx, notes);
       candidates.forEach((c, i) => {
         const r = rulings[i], base = { candidate_id: r.candidate_id ?? c.id, ...view(c) };
         if (r.state === 'upheld') confirmed.push({ ...base, basis: ['verified'], ...(r.rule ? { rule: r.rule } : {}), ...(r.reason ? { verifier_reason: r.reason } : {}) });
-        else if (r.state === 'refuted') refuted.push({ ...base, rule: r.rule, ...(r.reason ? { verifier_reason: r.reason } : {}) });
+        else if (r.state === 'refuted') { refuted.push({ ...base, rule: r.rule, ...(r.reason ? { verifier_reason: r.reason } : {}) }); const sec = sectionOfFinding(c.f, st.cur); refutedNow.push({ key: findingKey(c.f), kind: c.f.kind, section: sec, sha: sec ? st.cur.sections[sec].sha : null }); }
         else unresolved.push({ ...base, reason: r.reason });
       });
     } else for (const c of candidates) awaiting.push({ candidate_id: c.id, ...view(c) });
@@ -796,6 +886,15 @@ export function evaluateRun({ dir, pack, repo = null, verify = null, rosterPath 
   for (const r of Object.values(roles)) delete r.valid;
   delete reader.valid;
 
+  // 理由つきで記録された確定済みの所見は、止めない（dispositioned_findings に残す）。記録は、節が変わったら（section_sha256 が合わなければ）外れる。
+  const dispositioned = [];
+  for (let i = confirmed.length - 1; i >= 0; i--) {
+    if (st.cur && !confirmed[i].section_sha256) { const sec = sectionOfFinding(confirmed[i], st.cur); if (sec) confirmed[i] = { ...confirmed[i], section_sha256: st.cur.sections[sec].sha }; }
+    if (isRecorded(confirmed[i], dispositions, st.cur)) dispositioned.unshift(...confirmed.splice(i, 1));
+  }
+  // 棄却の記録は、次の巡へ持ち越す（節が変わっていなければ。変わったら外す）。
+  const keepRecords = (prev?.refuted_records ?? []).filter((x) => st.cur && (x.section ? st.cur.sections[x.section]?.sha === x.sha : st.pageUnchanged));
+  const refutedRecords = [...keepRecords, ...refutedNow.filter((n) => !keepRecords.some((k) => k.key === n.key))];
   const reasons = confirmed.map((g) => `${g.kind}: 「${String(label(g)).slice(0, 40)}」 ${g.note}`);
   for (const g of unresolved) reasons.push(`未解決（人が確かめる所）: ${g.kind}「${String(label(g)).slice(0, 40)}」 ${g.reason}`);
   if (awaiting.length) reasons.push(`確かめ待ち ${awaiting.length} 件（candidates で確かめ役に渡し、返事を decide --verify に渡す）`);
@@ -808,7 +907,7 @@ export function evaluateRun({ dir, pack, repo = null, verify = null, rosterPath 
   const base = confirmed.length ? 'not-ready' : unverified ? 'unverified' : incomplete.length ? 'incomplete' : 'ready';
   const vfAnswers = verify && existsSync(join(verify, 'answers')) ? readdirSync(join(verify, 'answers')).filter((f) => /^vf-.*\.json$/.test(f)).sort() : [];
   const advisoryList = advisories.map(({ k, ...a }) => a);
-  return { base, reasons, confirmed, unconfirmed, rejected, refuted, unresolved, awaiting, candidates, advisories: advisoryList, advisory_summary: summarizeAdvisories(advisoryList), roster, roles, reader, notes, incomplete, ident, answerFiles: [...scorings.map((s) => s.file), ...vfAnswers] };
+  return { base, reasons, confirmed, unconfirmed, rejected, refuted, unresolved, awaiting, candidates, suppressed, dispositioned, refutedRecords, staged: st, advisories: advisoryList, advisory_summary: summarizeAdvisories(advisoryList), roster, roles, reader, notes, incomplete, ident, answerFiles: [...scorings.map((s) => s.file), ...vfAnswers] };
 }
 
 const gapText = (e) => (e.roster.missing.length ? `／返事が足りない ${e.roster.missing.length} 件（${e.roster.missing.map((m) => m.id).join('・')}）` : '');
@@ -831,7 +930,7 @@ function compareWithPrevious(now, prev) {
   const delta = {};
   for (const [r, v] of Object.entries(now.roles)) { const p = prev.roles?.[r]?.profile?.percent; if (v.profile && typeof p === 'number') delta[r] = Number((v.profile.percent - p).toFixed(1)); }
   const remaining = [...after].filter((k) => before.has(k)).length;
-  return { confirmed_before: before.size, confirmed_now: after.size, resolved: [...before].filter((k) => !after.has(k)).length, new: [...after].filter((k) => !before.has(k)).length, remaining, role_percent_delta: delta, stalled: before.size > 0 && after.size >= before.size };
+  return { confirmed_before: before.size, confirmed_now: after.size, resolved: [...before].filter((k) => !after.has(k)).length, new: [...after].filter((k) => !before.has(k)).length, remaining, role_percent_delta: delta, stalled: before.size > 0 && remaining === before.size };
 }
 
 // 返事のファイルごとに、設定が「立てるはずだった」モデルを並べる（jobs.json は brief と candidates が書く）。実際に動いたモデルを確かめるものではない。
@@ -854,18 +953,27 @@ function judgesOf(answerFiles, jobsPaths, notes) {
   return { judges, judges_unlisted: unlisted, judges_recorded: true };
 }
 
-export function decideRun({ dir, pack, repo = null, calibration = null, prev = null, verify = null, jobs = [], rosterPath = null, workdir = null }) {
-  const e = evaluateRun({ dir, pack, repo, verify, rosterPath, workdir });
+export function decideRun({ dir, pack, repo = null, calibration = null, prev = null, verify = null, jobs = [], rosterPath = null, workdir = null, dispositions = [] }) {
+  const e = evaluateRun({ dir, pack, repo, verify, rosterPath, workdir, prev, dispositions });
   const mode = e.ident.mode ?? 'allowed';
   const cal = calibrationState(calibration);
   const out = {
     verdict: e.base, label: '', reasons: [...e.reasons], mode, calibration: cal,
-    confirmed_findings: e.confirmed, unconfirmed_findings: e.unconfirmed, rejected_findings: e.rejected,
+    confirmed_findings: e.confirmed.map((g) => ({ ...g, key: findingKey(g) })), unconfirmed_findings: e.unconfirmed, rejected_findings: e.rejected,
     refuted_findings: e.refuted, unresolved_findings: e.unresolved, awaiting_verification_findings: e.awaiting,
     advisories: e.advisories, advisory_summary: e.advisory_summary, roster: e.roster,
     counts: { confirmed: e.confirmed.length, unconfirmed: e.unconfirmed.length, rejected: e.rejected.length, candidates: e.candidates.length, refuted: e.refuted.length, unresolved: e.unresolved.length, awaiting_verification: e.awaiting.length },
     roles: e.roles, reader: e.reader, notes: e.notes,
+    // 段階の審査：巡の数と、次の巡が「何が変わったか」を決める材料
+    round: prev ? (Number.isInteger(prev.round) ? prev.round : 1) + 1 : 1,
+    section_hashes: e.staged.cur ? { shell: e.staged.cur.shell, sections: Object.fromEntries(Object.entries(e.staged.cur.sections).map(([id, v]) => [id, v.sha])) } : null,
+    changed_sections: e.staged.active ? [...e.staged.changed] : null,
+    suppressed_findings: e.suppressed, dispositioned_findings: e.dispositioned, refuted_records: e.refutedRecords,
   };
+  if (out.round >= POLICY.max_rounds && e.base !== 'ready') {
+    out.escalate = 'owner';
+    out.reasons.unshift(`上限 ${POLICY.max_rounds} 巡に届いて ready でない: これ以降の直しはオーナーの判断（巡を足さない）`);
+  }
   Object.assign(out, judgesOf(e.answerFiles, jobs, e.notes));
   if (mode === 'diagnosis-only') {
     const state = e.ident.state_label ?? 'diagnosis-only';

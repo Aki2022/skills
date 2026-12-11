@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "claim-answer-key v1",
+  "description": "Labelled claim x source-span pairs for measuring the Jev claim stage (claim_precision.py). Written and labelled by the product session; the skill commits only synthetic examples.",
+  "type": "object",
+  "required": [
+    "schema",
+    "pairs"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": 1
+    },
+    "pairs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "claim",
+          "span",
+          "label"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[^/:]+$"
+          },
+          "claim": {
+            "type": "string",
+            "minLength": 1
+          },
+          "span": {
+            "type": "string",
+            "minLength": 1
+          },
+          "label": {
+            "enum": [
+              "supports",
+              "contradicts",
+              "says_nothing",
+              "overclaim"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "schema": 1,
+      "pairs": [
+        {
+          "id": "a1",
+          "claim": "月額 500 円で使えます",
+          "span": "プランAの利用料は月額 500 円です。",
+          "label": "supports"
+        },
+        {
+          "id": "a2",
+          "claim": "どんな場合も永久に月額 500 円です",
+          "span": "プランAの利用料は月額 500 円です。",
+          "label": "overclaim"
+        }
+      ]
+    }
+  ]
+}

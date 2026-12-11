@@ -27,6 +27,9 @@ export const REQUIRED_RUNS = {
   // render-measure は measure_items.py で走らせる（measure_render.mjs で測り、push 前の ITEMS と同じ判定で項目の検査も見る）。
   // measure_render.mjs だけの受け取り証は、項目の検査を見ていないので未測定（2026-12-08、ここを通った LP が push 前に落ちた）。
   'render-measure': { pass: [0], fail: [1], via: 'measure_items.py', what: 'own-web-build の measure_items.py（measure_render.mjs と項目の検査。LP は profile lp）' },
+  // 段階の審査（機械 → Jev → LLM）の Jev の段。機械の門のあと、審査員より前。claim_gate.mjs page で走らせる（引き先の原文との突き合わせと、文ごとの Jev の 3 問）。
+  // 終了コード 2（鍵が無い・サービスが落ちている・1 回の上限を超える・対象 0 件・台帳に無い判定があるのに --execute が無い）は未測定。合格にしない。
+  'jev-text': { pass: [0], fail: [1], via: 'claim_gate.mjs', what: 'claim_gate.mjs page（ページの文を、引き先の原文と Jev に突き合わせる。1 は、直しも理由の記録もされていない所見がある）' },
 };
 
 // 条件つきで必須になる検査。external-audit は、outline の regulated が規制ありのとき（決定が無い・壊れているときも。迷ったら規制あり）。
@@ -36,6 +39,9 @@ export const CONDITIONAL_RUNS = {
 
 // 走らせたときだけ拘束する検査（外部の監査と同じ）。deploy-layout は配信ビルドの出力を確かめる（deploy_check.mjs）。配信ビルドが無い成果物には要らないので、受け取り証が無ければ要求しない
 CONDITIONAL_RUNS['deploy-layout'] = { pass: [0], fail: [1], what: '配信ビルドの出力に、ページが参照するファイルがそろい、自前のフォントが固定環境の pin と同じ中身か（deploy_check.mjs。3＝未確認は未測定）' };
+
+// 組む前の段 0（claim_gate.mjs outline）。走らせたときだけ拘束する（deploy-layout と同じ）。走らせて赤なら、組み始めない。
+CONDITIONAL_RUNS['jev-outline'] = { pass: [0], fail: [1], via: 'claim_gate.mjs', what: 'claim_gate.mjs outline（outline の主張を、引き先の原文と Jev に突き合わせる）' };
 
 export const sha256File = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
 

@@ -18,6 +18,8 @@ sys.path.insert(0, str(SKILLS / 'own-design-author/scripts'))
 sys.path.insert(0, str(SKILLS / 'own-infoarch-author/scripts'))
 import judgment_ledger as jl  # noqa: E402
 
+NO_KEY_FILE = Path('/nonexistent/claim-gate-tests/no-typesafe-key')    # never created: the client finds no key
+BLACKHOLE_PROXY = {name: 'http://127.0.0.1:9' for name in ('HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy')}    # a closed local port
 TRIAL = '# 試用\n\n## terms\n\n無料の試用期間は 14 日間です。期間が終わると月額 980 円がかかります。\n\n## stop\n\n解約はいつでもできます。\n'
 PAGE = '''<!doctype html><html><head><title>x</title><style>.a{color:red}</style><script>var t = "これは文ではありません。";</script></head><body>
 <section data-section="hero"><h1>14日間は無料で試せます</h1><p data-proof="docs/trial.md#terms">無料の試用期間は14日間です。月額は980円です。</p>
@@ -34,8 +36,10 @@ def repo(tmp_path):
 
 
 def env(**extra):
+    # The conftest already isolates os.environ (no key, an absent key file, a closed proxy port); keep that isolation here too, because a
+    # test that stripped TYPESAFE_* fell back to the default key file in the home directory and made live calls.
     e = {k: v for k, v in os.environ.items() if not k.startswith('TYPESAFE')}
-    return {**e, **extra}
+    return {**e, 'TYPESAFE_API_KEY_FILE': str(NO_KEY_FILE), **BLACKHOLE_PROXY, **extra}
 
 
 def gate(*args, cwd=None, environ=None):
@@ -198,3 +202,54 @@ def test_a_missing_interpreter_is_not_run_not_a_pass(tmp_path, repo):
 def test_a_page_with_no_sentences_is_not_run(tmp_path, repo):
     rc, out, _ = gate('page', write_page(tmp_path, '<p>OK</p>'), '--repo', repo)
     assert rc == 2 and json.loads(out)['status'] == 'not-run'
+
+
+def test_a_key_file_in_home_is_never_read_by_the_default_test_environment(tmp_path, repo):
+    """The product-session incident: the default key file was still present and a test run made live calls."""
+    home = tmp_path / 'home'
+    (home / '.config/typesafe').mkdir(parents=True)
+    (home / '.config/typesafe/api-key').write_text('canary-not-a-real-key', encoding='utf-8')
+    python = subprocess.run(['sh', str(SKILLS / 'own-design-author/scripts/dependency-python')], capture_output=True, text=True, env=env()).stdout.strip()
+    rc, out, err = gate('page', write_page(tmp_path), '--repo', repo, '--execute', '--usage-ledger', tmp_path / 'usage.json',
+                        environ=env(HOME=str(home), CLAIM_GATE_PYTHON=python))    # the interpreter is found with the real HOME, then HOME moves
+    assert rc == 2 and 'auth-unavailable' in json.loads(out or '{}').get('reason', err)
+
+
+# ---- the mechanical number check across several cited sources (page mode, end to end) ----
+
+PRODUCT = json.dumps({'plan': {'price_yen': 980, 'seats': 5}}, ensure_ascii=False, indent=2)
+
+
+def two_source_page(sentence):
+    return f'<p data-proof="docs/trial.md#terms docs/dictionary/product.json">{sentence}</p>'
+
+
+def test_a_number_held_only_by_the_second_cited_source_is_not_blocked(tmp_path, repo):
+    (repo / 'docs/dictionary').mkdir()
+    (repo / 'docs/dictionary/product.json').write_text(PRODUCT, encoding='utf-8')
+    rc, out, err = gate('page', write_page(tmp_path, two_source_page('無料の試用期間は14日間で、その後は月額980円です。')), '--repo', repo)
+    flags = json.loads(out)['flags']
+    assert not [f for f in flags if f['code'] == 'number-not-in-source'], err
+    assert rc == 2 and 'number' not in err    # mechanical passed; only the uncached Jev judgments are missing
+
+
+def test_a_number_held_by_no_cited_source_is_one_finding_naming_all_of_them(tmp_path, repo):
+    (repo / 'docs/dictionary').mkdir()
+    (repo / 'docs/dictionary/product.json').write_text(PRODUCT, encoding='utf-8')
+    rc, out, err = gate('page', write_page(tmp_path, two_source_page('無料の試用期間は30日間です。')), '--repo', repo)
+    flags = [f for f in json.loads(out)['flags'] if f['code'] == 'number-not-in-source']
+    assert rc == 1 and len(flags) == 1 and flags[0]['refs'] == ['docs/trial.md#terms', 'docs/dictionary/product.json']
+    assert 'docs/trial.md#terms' in err and 'docs/dictionary/product.json' in err
+
+
+def test_an_open_flag_whose_record_does_not_fit_says_why_in_the_report(tmp_path, repo):
+    """A record that exists but does not release the flag (stale hash, no reason) used to look like "no record" in the human report."""
+    page = write_page(tmp_path)
+    cs = tmp_path / 'set.json'
+    gate('page', page, '--repo', repo, '--emit-set', cs)
+    prefill(cs, repo, scores={'page-absolute-wording': 0.9})
+    flags = [f for f in json.loads(gate('page', page, '--repo', repo)[1])['flags'] if f['state'] == 'open']
+    records = [{'id': f['id'], 'title': f['text'], 'state': 'accepted', 'reason': '理由', 'bound_sha256': '0' * 64} for f in flags]
+    (tmp_path / 'jev-dispositions.json').write_text(json.dumps({'schema': 1, 'dispositions': records}), encoding='utf-8')
+    rc, out, err = gate('page', page, '--repo', repo)
+    assert rc == 1 and '記録の bound_sha256 が今の文・根拠と違う' in err

@@ -238,11 +238,13 @@ def test_cached_judgments_pass_without_a_key_or_execute(repo, tmp_path, monkeypa
     assert r['exit_code'] == 0 and r['budget']['pending'] == 0
 
 
-def test_over_the_per_run_ceiling_is_refused_before_any_call(repo, tmp_path, monkeypatch):
+def test_over_the_per_run_ceiling_judges_up_to_it_then_stops_as_partial(repo, tmp_path, monkeypatch):
+    """Was: refused before any call. Now the run asks up to the ceiling (never past it) and stops as partial; test_claim_resume.py has the rest."""
     cfg = cj.policy()
     monkeypatch.setattr(cj, 'policy', lambda: {**cfg, 'max_judgments_per_run': 2})
-    r = run(repo, tmp_path, claim_set(item()), transport=lambda *a: pytest.fail('asked over the ceiling'))
-    assert r['exit_code'] == 2 and '上限' in r['reason']
+    calls = []
+    r = run(repo, tmp_path, claim_set(item()), transport=stub(calls=calls))
+    assert r['exit_code'] == 2 and 'partial: 2 of 3 judged' in r['reason'] and sum(map(len, calls)) == 2
 
 
 def test_the_token_estimate_has_its_own_ceiling(repo, tmp_path, monkeypatch):

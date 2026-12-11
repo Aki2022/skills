@@ -18,6 +18,7 @@ import { dirname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { topLevelProblems, nameOf, problemsMessage } from './dispositions_shape.mjs';
 
 // 必須の検査の名前と、終了コードの読み方。pass＝走って緑、fail＝走って赤。それ以外（2・起動できない・無い）は未測定。
 export const REQUIRED_RUNS = {
@@ -154,20 +155,37 @@ export function parseFindings(text) {
 // fixed は state ではない（直った所見は次の監査に載らない）。
 export const DISPOSITION_STATES = ['accepted', 'deferred'];
 
+export const AUDIT_DISPOSITIONS_SHAPE = `期待する形（audit-dispositions.json）:
+{
+  "schema": 1,
+  "dispositions": [
+    {
+      "id": "F-1",
+      "title": "<所見の題。人が読む控え。省いてよい>",
+      "rule": "<所見の Rule と同じ書き方>",
+      "quote": "<所見の Quote と同じ文言>",
+      "state": "accepted | deferred",
+      "reason": "<残す理由。無いものは記録として数えない>"
+    }
+  ]
+}
+直した所見は記録せず、監査し直す（直した所見は次の報告から消える）。`;
+
 export function loadDispositions(path) {
   if (!existsSync(path)) return [];
-  let doc;
-  try { doc = JSON.parse(readFileSync(path, 'utf8')); } catch { throw new Error(`${path.split('/').pop()} を JSON として読めない`); }
-  if (!doc || !Array.isArray(doc.dispositions)) throw new Error(`${path.split('/').pop()} に dispositions（配列）が要る`);
   const file = path.split('/').pop();
-  return doc.dispositions.map((d, i) => {
-    const name = d && typeof d.id === 'string' && d.id.trim() ? d.id : `${i + 1} 件目`;
-    if (!d || typeof d !== 'object') throw new Error(`${file} の ${name} が項目になっていない`);
-    if (!DISPOSITION_STATES.includes(d.state)) throw new Error(`${file} の ${name} の state が「${d.state}」。${DISPOSITION_STATES.join(' か ')} のどちらか（fixed は書かない。直した所見は、監査し直した報告から消える）`);
-    if (!normKey(d.rule)) throw new Error(`${file} の ${name} に rule が要る（所見の Rule と同じ書き方。rule と quote で、振り直された・題が変わった所見にも記録を結ぶ）`);
-    if (!normKey(d.quote)) throw new Error(`${file} の ${name} に quote が要る（所見の Quote と同じ文言）`);
-    return d;
+  let doc;
+  try { doc = JSON.parse(readFileSync(path, 'utf8')); } catch (e) { throw new Error(`${file} を JSON として読めない: ${e.message}\n${AUDIT_DISPOSITIONS_SHAPE}`); }
+  const { problems, entries } = topLevelProblems(doc, { requireSchema: false });
+  (entries ?? []).forEach((d, i) => {
+    if (!d || typeof d !== 'object' || Array.isArray(d)) { problems.push(`${i + 1} 件目が項目（object）になっていない`); return; }
+    const name = nameOf(d, i);
+    if (!DISPOSITION_STATES.includes(d.state)) problems.push(`${name} の state が「${d.state}」。${DISPOSITION_STATES.join(' か ')} のどちらか（fixed は書かない）`);
+    if (!normKey(d.rule)) problems.push(`${name} に rule が要る（所見の Rule と同じ書き方。rule と quote で、振り直された・題が変わった所見にも記録を結ぶ）`);
+    if (!normKey(d.quote)) problems.push(`${name} に quote が要る（所見の Quote と同じ文言）`);
   });
+  if (problems.length) throw new Error(problemsMessage(file, problems, AUDIT_DISPOSITIONS_SHAPE));
+  return doc.dispositions;
 }
 
 // 本文の正規化（タグを除く）。quote が変わっていない本文にあるかを見るために使う。

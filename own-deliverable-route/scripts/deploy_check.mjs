@@ -20,20 +20,52 @@ import { hostProblem } from '../../own-design-author/scripts/measurement_hosts.m
 
 const say = (s = '') => process.stderr.write(s + '\n');
 
+const HELP = `deploy_check.mjs — 配信ビルドの出力に、ページと、ページが参照するファイルがそろっているか。ソースの木でなく、配信される形を見る。
+
+使い方:
+  node deploy_check.mjs <配信ビルドの出力フォルダ> <出力の中のページ（例: index.html）> [オプション]
+  node deploy_check.mjs --help | -h
+
+オプション:
+  --repo <dir>                   repo の root。固定環境（render-environment.json）をここから読む
+  --environment <file>           固定環境のファイルを直接渡す（--repo の代わり）。どちらも無いと fonts-bytes は確かめられず、終了コード 3
+  --measurement-hosts <h1,h2|none>  宣言した計測ホスト。CSP があるのに無いと csp-hosts は未確認。計測が無ければ none
+  --json <file>                  控え（JSON）をこのファイルへ。無ければ標準出力へ。人が読む報告は標準エラーへ
+  --help, -h                     この説明
+
+見る検査:
+  page          ページが出力にある
+  references    ページと手元の CSS が参照する手元のファイル（link・script・img・srcset・media・url()・@import）が出力に全部ある
+  fonts-bytes   自前のフォント（@font-face の手元の url）が、固定環境が pin した SHA-256 と同じ中身
+  links         手元の <a href> の行き先が出力にある
+  head-meta     canonical と OGP がそろい、サイトの中を指し、og:image のファイルが出力にある
+  csp-hosts     宣言した CSP（ページの meta か出力の _headers）が、宣言した計測ホストを塞いでいない
+  tracked       ページと参照するファイルが git の index にある（git の作業ツリーの外なら未確認）
+
+終了コード:
+  0  合格
+  1  落ちた検査がある
+  2  入力エラー（出力フォルダが無い・環境が読めない・ホストの書き方が悪い）
+  3  未確認（落ちた検査は無いが、確かめていない検査がある）。合格ではない
+
+ブラウザ・ネットワークは使わない。required_runs.mjs record <receipts.json> deploy-layout -- node deploy_check.mjs … で受け取り証を残せる。
+`;
+
 function parseArgs(argv) {
   const pos = [], opt = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--repo' || a === '--environment' || a === '--json' || a === '--measurement-hosts') { if (i + 1 >= argv.length) throw new DeployInputError(`${a} に値が要る`); opt[a.slice(2)] = argv[++i]; }
-    else if (a.startsWith('--')) throw new DeployInputError(`知らないオプション ${a}`);
+    else if (a.startsWith('--')) throw new DeployInputError(`知らないオプション ${a}（--help で使い方）`);
     else pos.push(a);
   }
   return { pos, opt };
 }
 
-try {
+if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) process.stdout.write(HELP);
+else try {
   const { pos, opt } = parseArgs(process.argv.slice(2));
-  if (pos.length !== 2) throw new DeployInputError('使い方: node deploy_check.mjs <配信ビルドの出力フォルダ> <出力の中のページ> [--repo <repo> | --environment <render-environment.json>] [--measurement-hosts <h1,h2 | none>] [--json out.json]');
+  if (pos.length !== 2) throw new DeployInputError('（--help で全オプション）使い方: node deploy_check.mjs <配信ビルドの出力フォルダ> <出力の中のページ> [--repo <repo> | --environment <render-environment.json>] [--measurement-hosts <h1,h2 | none>] [--json out.json]');
   let measurementHosts = null;
   if (opt['measurement-hosts'] !== undefined) {
     measurementHosts = opt['measurement-hosts'] === 'none' ? [] : opt['measurement-hosts'].split(',').map((h) => h.trim());

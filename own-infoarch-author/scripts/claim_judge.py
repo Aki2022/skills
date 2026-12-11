@@ -6,7 +6,7 @@ Input is a claim set (schema 1) that a collector wrote: `own-deliverable-route/s
 page or the repository's sources itself; it only decides, in this order:
 
 1. Mechanical, no model: every cited source resolves to text; an exact `quote`, when given, occurs in it; every number in
-   the claim occurs in it. A claim that fails is flagged and Jev is not asked (the staged order: mechanical, then Jev).
+   the claim occurs in at least one cited source (see number_supported: rounding at the page's own precision, nothing looser). A claim that fails is flagged and Jev is not asked (the staged order: mechanical, then Jev).
 2. Jev, through own-design-author's existing client (`judgment_run`), policy (`judgment-policy.json`: model pin, theta,
    prompts) and ledger (`ux/judgments.json`). One Noul per claim x source and kind (contradicted / unsupported /
    overclaim) and, on a page, one per sentence and page kind (unmarked sample / dropped condition / absolute wording).
@@ -15,8 +15,12 @@ page or the repository's sources itself; it only decides, in this order:
    (`jev-dispositions.json`, the shape of the audit's `audit-dispositions.json`, bound to the flagged text by hash so editing
    the sentence reopens it).
 
-Exit codes: 0 every flag is gone or recorded; 1 an open flag; 2 not run (no key, service down, over the budget ceiling,
-nothing to judge, uncached judgments without --execute, bad input). 2 is never a pass: required_runs.mjs reads it as unmeasured.
+Exit codes: 0 every flag is gone or recorded; 1 an open flag; 2 not run (no key, service down, nothing to judge, uncached
+judgments without --execute, bad input, or partial). 2 is never a pass: required_runs.mjs reads it as unmeasured.
+
+A long page is judged in steps. A run asks at most the per-run ceiling (judgments and estimated input tokens; never more), records every
+answer in the hash-keyed ledger, and stops as `partial: N of M judged` (exit 2). A rerun asks only what the ledger still lacks. Only when
+every judgment exists can the result be clean.
 """
 from __future__ import annotations
 
@@ -28,6 +32,7 @@ import subprocess
 import sys
 import tempfile
 import unicodedata
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
 from pathlib import Path
 
 import judge
@@ -39,7 +44,11 @@ NUMBER = re.compile(r'\d+(?:\.\d+)?')
 
 
 class NotRun(Exception):
-    """The stage could not run. Reported as exit 2, never as a pass."""
+    """The stage could not run. Reported as exit 2, never as a pass. `extra` fields (progress, budget) are added to the result."""
+
+    def __init__(self, reason, **extra):
+        super().__init__(reason)
+        self.extra = extra
 
 
 def _sha(value):
@@ -60,6 +69,32 @@ def numbers(text):
     return set(NUMBER.findall(re.sub(r'(?<=\d),(?=\d{3})', '', t)))
 
 
+def _decimals(token):
+    return len(token.partition('.')[2])
+
+
+def number_supported(page_number, source_numbers):
+    """True when the page's number is in the sources, at the page's own precision. The rule, in full:
+
+    - An integer on the page (no decimal point) must equal a source number in value: 72 matches 72 and 72.0, never 72.4.
+    - A decimal on the page, with d decimal places, matches a source number that has at least d decimal places and rounds to it
+      (round half up) at d places: 0.81 matches 0.807160; 0.82 does not match 0.8149 (that rounds to 0.81); 0.12 does not match
+      0.125 (half up gives 0.13).
+    - A page number with more decimal places than the source number never matches it: 0.810 and 0.807 do not match 0.81.
+    There is no other tolerance: a rounding is the only way a different-looking number passes."""
+    try:
+        with localcontext() as ctx:
+            ctx.prec = 200
+            page = Decimal(page_number)
+            if '.' not in page_number:
+                return any(Decimal(s) == page for s in source_numbers)
+            places = _decimals(page_number)
+            quantum = Decimal(1).scaleb(-places)
+            return any(_decimals(s) >= places and Decimal(s).quantize(quantum, rounding=ROUND_HALF_UP) == page for s in source_numbers)
+    except InvalidOperation:
+        return False    # a number too long to compare is not accepted: the safe side of a check
+
+
 def policy():
     path = judge.DESIGN_SCRIPTS.parent / 'references/execution-policy.json'
     block = json.loads(path.read_text(encoding='utf-8')).get('claim_gate')
@@ -71,31 +106,56 @@ def policy():
 
 
 def select_span(text, claim, cap):
-    """The source text the model reads. A long source is cut at paragraph breaks and the chunks that share the most
-    characters with the claim are kept (in source order), so the question stays inside the model's window. The mechanical
-    number and quote checks use the whole text, never this selection."""
+    """The source text the model reads: the part of the source the claim is about, not the whole file. A source longer than `cap` is cut
+    at line breaks into small chunks (about a third of the cap). A chunk ranks first by how many of the claim's numbers it supports
+    (`number_supported`, so a page's 0.81 finds the chunk that holds 0.807160), then by the characters it shares with the claim; the
+    best are kept, in source order, up to the cap. A cap on the text, not on the question: the model's cost follows what is sent.
+    The mechanical number and quote checks use the whole text, never this selection."""
     if len(text) <= cap:
         return text
-    chunks, cur = [], ''
+    size, chunks, cur = max(cap // 3, 1), [], ''
     for para in re.split(r'(?<=\n)', text):
-        if cur and len(cur) + len(para) > cap // 2:
+        if cur and len(cur) + len(para) > size:
             chunks.append(cur)
             cur = ''
         cur += para
     if cur:
         chunks.append(cur)
     grams = {claim[i:i + 2] for i in range(len(claim) - 1)}
-    scored = sorted(range(len(chunks)), key=lambda i: (-sum(g in chunks[i] for g in grams), i))
-    keep, size = [], 0
-    for i in scored:
-        if size + len(chunks[i]) <= cap:
+    wanted = numbers(claim)
+    held = [numbers(c) for c in chunks]
+    rank = sorted(range(len(chunks)),
+                  key=lambda i: (-sum(number_supported(n, held[i]) for n in wanted), -sum(g in chunks[i] for g in grams), i))
+    keep, used = [], 0
+    for i in rank:
+        if used + len(chunks[i]) + 3 <= cap:
             keep.append(i)
-            size += len(chunks[i])
+            used += len(chunks[i]) + 3
     return '\n…\n'.join(chunks[i] for i in sorted(keep))[:cap]
 
 
 def _flag(fid, kind, code, text, bound, message, **extra):
     return {'id': fid, 'kind': kind, 'code': code, 'text': text[:80], 'bound_sha256': bound, 'message': message, **extra}
+
+
+def _number_flags(item, scope, resolved):
+    """A number on the page passes when ANY cited source holds it (see number_supported). A number that none holds is one finding
+    for the sentence that names every source checked, not one near-duplicate finding per source."""
+    if not resolved:
+        return []
+    text = item['text']
+    have = set().union(*(numbers(src['text']) for src in resolved))
+    missing = sorted((n for n in numbers(text) if not number_supported(n, have)), key=float)
+    if not missing:
+        return []
+    refs = [src['ref'] for src in resolved]
+    ident = _sha('\n'.join(sorted(refs)))[:8]    # one source: the same id as before, so recorded dispositions keep applying
+    bound = _sha([text, refs[0], resolved[0]['text']]) if len(resolved) == 1 \
+        else _sha([text, sorted([src['ref'], src['text']] for src in resolved)])
+    where = refs[0] + ' に' if len(refs) == 1 else f'{" ・ ".join(refs)} のどれにも'
+    return [_flag(f'mech:number-not-in-source:{scope}/{item["id"]}/{ident}', 'mechanical', 'number-not-in-source', text, bound,
+                  f'数 {", ".join(missing)} が {where}無い' + (f'（引き先 {len(refs)} 件をすべて確かめた）' if len(refs) > 1 else ''),
+                  ref=refs[0] if len(refs) == 1 else None, refs=refs, numbers=missing)]
 
 
 def mechanical(items, scope):
@@ -106,6 +166,7 @@ def mechanical(items, scope):
         if not sources and item.get('kind') != 'sentence':
             flags.append(_flag(f'mech:no-proof:{scope}/{item["id"]}', 'mechanical', 'no-proof', text, _sha([text, 'no-proof']),
                                '根拠（proofs）が無い主張。根拠を付けるか、主張の一覧から外す（事実でない文は一覧に入れない）'))
+        resolved = []
         for src in sources:
             base = f'{scope}/{item["id"]}/{_sha(src["ref"])[:8]}'
             span = src.get('text')
@@ -115,15 +176,12 @@ def mechanical(items, scope):
                                    f'{src["ref"]} の中身を読めない（{src.get("unresolved") or "理由なし"}）。根拠の無い文として扱う',
                                    ref=src['ref']))
                 continue
-            bound = _sha([text, src['ref'], span])
+            resolved.append(src)
             quote = src.get('quote')
             if quote and _flat(quote) not in _flat(span):
-                flags.append(_flag(f'mech:quote-not-in-source:{base}', 'mechanical', 'quote-not-in-source', text, bound,
+                flags.append(_flag(f'mech:quote-not-in-source:{base}', 'mechanical', 'quote-not-in-source', text, _sha([text, src['ref'], span]),
                                    f'引用「{quote[:30]}」が {src["ref"]} に無い（作った引用）', ref=src['ref']))
-            missing = sorted(numbers(text) - numbers(span), key=float)
-            if missing:
-                flags.append(_flag(f'mech:number-not-in-source:{base}', 'mechanical', 'number-not-in-source', text, bound,
-                                   f'数 {", ".join(missing)} が {src["ref"]} に無い', ref=src['ref'], numbers=missing))
+        flags.extend(_number_flags(item, scope, resolved))
     return flags
 
 
@@ -154,25 +212,68 @@ def candidates(items, scope, jl, pol, cfg):
     return out
 
 
+DISPOSITIONS_SHAPE = """期待する形（jev-dispositions.json）:
+{
+  "schema": 1,
+  "dispositions": [
+    {
+      "id": "<所見の id（出力の flags[].id）>",
+      "title": "<所見の文。今の文と照らすので、全文でも一部でもよい>",
+      "state": "accepted | deferred",
+      "reason": "<残す理由。空だと所見は open のまま>",
+      "bound_sha256": "<所見の bound_sha256。文か根拠が変わると記録は外れる>"
+    }
+  ]
+}
+直した所見は記録せず、直す。"""
+
+
+def dispositions_problems(doc):
+    """-> [problem text]. Every way the file's shape is wrong, so it is fixed in one pass (not learned one error at a time).
+    A record without a reason or a hash is not a shape problem: it loads and leaves its flag open (see disposition_state)."""
+    if isinstance(doc, list):
+        return ['配列だけが書かれている。{"schema": 1, "dispositions": [...]} で包む']
+    if not isinstance(doc, dict):
+        return ['最上位が object ではない。{"schema": 1, "dispositions": [...]} の形']
+    out = []
+    if doc.get('schema') != 1:
+        out.append(f'schema が {json.dumps(doc.get("schema"), ensure_ascii=False)}。1 を書く')
+    entries = doc.get('dispositions')
+    if not isinstance(entries, list):
+        out.append('dispositions が配列ではない（無いか、別の型）')
+        return out
+    seen = {}
+    for n, d in enumerate(entries, 1):
+        if not isinstance(d, dict):
+            out.append(f'{n} 件目が object ではない')
+            continue
+        name = d['id'] if isinstance(d.get('id'), str) and d['id'].strip() else None
+        who = f'{n} 件目' + (f'（{name}）' if name else '')
+        if name is None:
+            out.append(f'{who} に id が要る')
+        elif name in seen:
+            out.append(f'{who} の id が {seen[name]} 件目と重なっている（後のものが前のものを黙って置き換えてしまう）')
+        else:
+            seen[name] = n
+        if d.get('state') not in STATES:
+            out.append(f'{who} の state が「{d.get("state")}」。{" か ".join(STATES)} のどちらか')
+        if not isinstance(d.get('title'), str) or not d['title'].strip():
+            out.append(f'{who} に title が要る（どの文への記録かを照らすため）')
+    return out
+
+
 def read_dispositions(path):
     if not path or not Path(path).exists():
         return {}
+    name = Path(path).name
     try:
         doc = json.loads(Path(path).read_text(encoding='utf-8'))
     except json.JSONDecodeError as exc:
-        raise NotRun(f'{Path(path).name} を JSON として読めない: {exc}') from None
-    if not isinstance(doc, dict) or doc.get('schema') != 1 or not isinstance(doc.get('dispositions'), list):
-        raise NotRun(f'{Path(path).name} は {{"schema": 1, "dispositions": [...]}} の形')
-    out = {}
-    for d in doc['dispositions']:
-        if not isinstance(d, dict) or not isinstance(d.get('id'), str) or not d['id'].strip():
-            raise NotRun(f'{Path(path).name} の項目に id が要る')
-        if d.get('state') not in STATES:
-            raise NotRun(f'{d["id"]} の state が「{d.get("state")}」。{" か ".join(STATES)} のどちらか（直した所見は記録せず、直す）')
-        if not isinstance(d.get('title'), str) or not d['title'].strip():
-            raise NotRun(f'{d["id"]} に title が要る（どの文への記録かを照らすため）')
-        out[d['id']] = d
-    return out
+        raise NotRun(f'{name} を JSON として読めない: {exc}\n{DISPOSITIONS_SHAPE}') from None
+    problems = dispositions_problems(doc)
+    if problems:
+        raise NotRun(f'{name} に直すところが {len(problems)} 件ある:\n  - ' + '\n  - '.join(problems) + f'\n{DISPOSITIONS_SHAPE}')
+    return {d['id']: d for d in doc['dispositions']}
 
 
 def disposition_state(flag, dispositions):
@@ -192,6 +293,20 @@ def disposition_state(flag, dispositions):
 def _estimate(rows, cfg):
     chars = sum(len(json.dumps(c['input'], ensure_ascii=False)) for c in rows)
     return int(chars / cfg['chars_per_token']) + int(cfg['overhead_tokens_per_judgment']) * len(rows)
+
+
+def _step(pending, cfg):
+    """The judgments one run may ask: a prefix of `pending`, in order, within both per-run ceilings. The ceilings are never exceeded:
+    the step is measured the way `_estimate` measures (the result reports `_estimate(step)`), so what is reported is what was checked."""
+    step, chars = [], 0
+    for row in pending:
+        size = len(json.dumps(row['input'], ensure_ascii=False))
+        tokens = int((chars + size) / cfg['chars_per_token']) + int(cfg['overhead_tokens_per_judgment']) * (len(step) + 1)
+        if len(step) + 1 > int(cfg['max_judgments_per_run']) or tokens > int(cfg['max_input_tokens_per_run']):
+            break
+        step.append(row)
+        chars += size
+    return step
 
 
 def _replacement(ledger, cands, answers, pol, jl, scope):
@@ -262,7 +377,7 @@ def run(root, claim_set, *, dispositions=None, execute=False, usage_path=None, t
     try:
         return _run(Path(root), claim_set, dispositions, execute, usage_path, transport)
     except NotRun as exc:
-        return _not_run(str(exc))
+        return _not_run(str(exc), **exc.extra)
     except (ValueError, KeyError, TypeError, OSError) as exc:
         return _not_run(f'入力が読めない・台帳が使えない: {type(exc).__name__}: {str(exc)[:160]}')
 
@@ -299,16 +414,26 @@ def _run(root, cs, dispositions_path, execute, usage_path, transport):
     budget = {'pending': len(pending), 'cached': len(rows) - len(pending), 'max_judgments': int(cfg['max_judgments_per_run']),
               'est_input_tokens': _estimate(pending, cfg), 'max_input_tokens': int(cfg['max_input_tokens_per_run'])}
     if pending:
-        if budget['pending'] > budget['max_judgments'] or budget['est_input_tokens'] > budget['max_input_tokens']:
-            raise NotRun(f'新しく問う {budget["pending"]} 件（見積り {budget["est_input_tokens"]} token）が 1 回の上限'
-                         f'（{budget["max_judgments"]} 件・{budget["max_input_tokens"]} token）を超える。分けて走らせる')
+        step = _step(pending, cfg)
+        budget['est_input_tokens_this_run'] = _estimate(step, cfg)
         if not execute:
-            raise NotRun(f'台帳に無い判定が {budget["pending"]} 件ある（見積り {budget["est_input_tokens"]} token）。--execute で Jev に問う。問わずに合格にはしない')
-        _acquire(root, rows, pending, pol, jl, scope, usage_path, transport)
+            plan = '' if len(step) == len(pending) else \
+                f'（1 回の上限は {budget["max_judgments"]} 件・{budget["max_input_tokens"]} token。--execute は 1 回に {len(step)} 件ずつ問い、途中は partial で止まる。走らせ直すと続きから）'
+            raise NotRun(f'台帳に無い判定が {budget["pending"]} 件ある（見積り {budget["est_input_tokens"]} token）{plan}。--execute で Jev に問う。問わずに合格にはしない')
+        if not step:
+            raise NotRun(f'1 件の判定（見積り {_estimate(pending[:1], cfg)} token）が 1 回の上限（{budget["max_input_tokens"]} token）を超える。'
+                         f'問う文を短くするか、上限（execution-policy.json の claim_gate）を見直す。分けられない')
+        _acquire(root, rows, step, pol, jl, scope, usage_path, transport)
         ledger = judge.read_ledger(root)
         result = jl.evaluate(rows, ledger, policy=pol)
-        if result['uncovered']:
-            raise NotRun(f'{len(result["uncovered"])} 件の判定が台帳に無いまま（Jev の答えが足りない）。合格にしない')
+        left = len(result['uncovered'])
+        if left and len(step) < len(pending):
+            # A deliberate stop at the ceiling, not a failure: every answer is in the ledger and the rerun asks only what is left.
+            progress = {'judged': len(rows) - left, 'total': len(rows), 'asked_now': len(step), 'remaining': left}
+            raise NotRun(f'partial: {progress["judged"]} of {progress["total"]} judged（今回 {len(step)} 件・残り {left} 件）。'
+                         f'--execute で走らせ直すと、残りだけを問う。全部の判定がそろうまで合格にしない', progress=progress, budget=budget)
+        if left:
+            raise NotRun(f'{left} 件の判定が台帳に無いまま（Jev の答えが足りない）。合格にしない')
     flags = list(mech)
     for w in result['warnings']:
         meta = by_hash[w['judgment_hash']]

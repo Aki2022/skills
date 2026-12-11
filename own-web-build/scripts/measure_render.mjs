@@ -786,7 +786,7 @@ let browser;
 try{browser=await chromium.launch(fixed?fixedLaunchOptions(chromium):{});}
 catch{console.error('browser runtime unavailable');process.exit(2);}
 try{if(fixed)environment=await verifyRuntime(fixed,chromium,runtime.version,browser);}
-catch{await browser.close();console.error('fixed runtime mismatch');process.exit(2);}
+catch(error){await browser.close();console.error(error&&error.code==='runtime-mismatch'?error.message:'fixed runtime mismatch');process.exit(2);}
 const report = {
   url,
   profile,

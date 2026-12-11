@@ -176,9 +176,30 @@ function remoteFonts(value) {
   return {origins:value.origins,families:value.families,files:value.files};
 }
 
+// One printable line for a fingerprint value: a hash is cut to 12 characters, control characters and line breaks
+// become spaces, and a value is cut to 40 characters, so a pin file cannot split or flood the line.
+const shown=(key,value)=>{
+  const text=value===undefined?'(none)':String(value).replace(/[\u0000-\u001f\u007f]+/g,' ').trim();
+  return (key.endsWith('_sha256')?text.slice(0,12):text.slice(0,40))||'(empty)';
+};
+
+// Every key whose pinned value differs from the measured one, in fingerprint order. The line names them all, because
+// fixing the first one only to meet the next is the slow way to learn what differs.
+export function runtimeMismatch(actual,pinned) {
+  const keys=[...Object.keys(actual),...Object.keys(pinned||{}).filter(k=>!(k in actual))];
+  const different=keys.filter(k=>actual[k]!==(pinned||{})[k]);
+  if(!different.length)return null;
+  const parts=different.map(k=>k+' expected '+shown(k,(pinned||{})[k])+' actual '+shown(k,actual[k]));
+  // The Node that runs this file is the caller's choice (DESIGN_AUDIT_NODE, else the first node on PATH); say which one is needed.
+  if(different.includes('node_version'))
+    parts.push('to use Node '+shown('node_version',pinned.node_version)+' set DESIGN_AUDIT_NODE to that Node binary');
+  return 'fixed runtime mismatch: '+parts.join('; ');
+}
+
 export async function verifyRuntime(environment,chromium,playwrightVersion,browser) {
   const actual=fingerprint(chromium,playwrightVersion,browser);
-  if(digest(actual)!==digest(environment.config.runtime))throw Error('fixed runtime mismatch');
+  const mismatch=runtimeMismatch(actual,environment.config.runtime);
+  if(mismatch)throw Object.assign(Error(mismatch),{code:'runtime-mismatch'});
   return {runtime:actual,config_sha256:environment.config_sha256,
     fonts:environment.config.fonts,clock:environment.config.clock,
     viewports:environment.config.viewports,schemes:environment.config.schemes,

@@ -330,6 +330,16 @@ service workerはブロックし、各組合せを新しいcontextで実行す�
 不一致は失格かつrender-repeat-mismatchの未カバー。乱数や動的データを検査側で偽装せず、プロジェクトの再現可能な入力を用意する。
 環境指紋・実字体・glyph件数・時計・画素hashを結果JSONへ残し、終了時に環境設定とフォント・runtimeを再照合する。
 
+### runtimeが固定と違う時
+runtime（browser_version・browser_sha256・playwright_version・node_version・platform・arch・os_release・launch_args）は完全一致で固定する。違えば描画の前にexit 2で止まり、レポートは残らない。
+止まる行は、違うキーを全て、固定値（expected）と実測値（actual）で並べる（hashは先頭12文字）。
+`fixed runtime mismatch: node_version expected v22.12.0 actual v26.1.0; platform expected … actual …`
+node_versionが違う時は、行末に必要な版と変数が付く：`to use Node v22.12.0 set DESIGN_AUDIT_NODE to that Node binary`。
+- 直し方（node_version）: その版のNodeの実行ファイルを`DESIGN_AUDIT_NODE`で指す。測定を起こす`node`は`DESIGN_AUDIT_NODE`、無ければPATHの`node`。OS更新やバージョン管理ツールの切替でPATHのnodeは変わるので、フックやCIでは`DESIGN_AUDIT_NODE`を端末・CIの環境に置く。
+- 直し方（他のキー）: ブラウザ・Playwright・OSを固定に合わせる。意図した更新なら`probe`で取り直してpinし直し、L0を回し直す。
+- 選ばなかったこと: 版管理ツールの置き場を探して合うNodeへ自動で差し替えることはしない。置き場はツールごとに違い、探しても無ければ同じ停止に戻るため、明示（`DESIGN_AUDIT_NODE`）を1つの経路にした。呼んだNodeがpinと違えば必ず止まり、別のNodeで黙って測ることはない。
+- 行の運び: `measure_render`が標準エラーの最後の行に出す → `web_check`がL2の`missing`の理由と`errors`（`L2 <env> wrote no report: …`）に載せる（汎用の「rendering endpoint unavailable」は足さない） → `design-ship`が`errors`と標準エラー（`design-ship: …`）に載せる。
+
 ```sh
 node <own-web-build>/scripts/measure_render.mjs <url> --profile lp --manifest ux/design/.resolved/web.json --environment ux/design/render-environment.json --viewports <render-environment.jsonのviewportsの幅> --schemes <render-environment.jsonのschemes> --json ux/design/.resolved/l2.json
 ```

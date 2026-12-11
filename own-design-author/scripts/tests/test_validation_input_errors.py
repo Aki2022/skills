@@ -150,4 +150,6 @@ def test_the_ship_runner_accepts_the_gates_input_error_exit_and_says_its_message
     web = ship.json_command([str(fake)], tmp_path, dict(os.environ))  # used to raise 'validation exit status mismatch'
     assert web['exit_code'] == 3
     assert ship.validation_errors(web) == web['errors'], 'the key and its place reach the person who pushed'
-    assert ship.validation_errors({'exit_code': 2, 'errors': ['L1 failed; rendering was not run']}) == ['L0/L1/L2 validation failed']
+    # Any other failure keeps the generic first line, now followed by the cause the check reported (see test_runtime_mismatch_detail).
+    assert ship.validation_errors({'exit_code': 2, 'errors': ['L1 failed; rendering was not run']}) == [
+        'L0/L1/L2 validation failed', 'L1 failed; rendering was not run']

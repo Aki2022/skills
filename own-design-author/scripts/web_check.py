@@ -26,6 +26,11 @@ def layer_file(root,key):
     return inside(layers,PurePosixPath(layer_paths.rel(key)).relative_to(layer_paths.LAYERS_ROOT))
 
 
+class RenderUnavailableError(ValueError):
+    """A measurement stopped before it wrote its report. The message is the measurement's own last stderr line (or says it printed
+    none), so the person who pushed reads the cause, never the rendering-endpoint line that names no cause."""
+
+
 class ValidationInputError(ValueError):
     """validation.json cannot be read as written: a key in the wrong place, an unusable row or host. An input error (exit 3),
     never the rendering-endpoint line: the message names the key or row and where the fix goes."""
@@ -95,6 +100,9 @@ def host_field(hosts):
 def host_args(target):
     """The renderer's flag for a target's declared hosts (none for a target without any)."""
     return ['--measurement-hosts',','.join(target['measurement_hosts'])] if target.get('measurement_hosts') else []
+
+
+CAUSE_LIMIT=640  # room for a runtime mismatch line that names every differing key
 
 
 def stderr_detail(path,limit=240):
@@ -410,9 +418,10 @@ def main():
             output=inside(layer_paths.path(root,'resolved'),'l2-'+str(index)+'.json')
             l2=running.pop(index);l2.wait()
             if not output.is_file():
-                why=stderr_detail(inside(layer_paths.path(root,'resolved'),'l2-'+str(index)+'.stderr'))
+                # A runtime mismatch line names every differing key and the fix, so it gets room to arrive whole.
+                why=stderr_detail(inside(layer_paths.path(root,'resolved'),'l2-'+str(index)+'.stderr'),limit=CAUSE_LIMIT)
                 report['report']['missing'].append({'id':'L2:'+row['env'],'reason':'no fresh fixed rendering report'+(': '+why if why else '')})
-                raise ValueError('fresh fixed rendering report missing')
+                raise RenderUnavailableError('L2 '+row['env']+' wrote no report: '+(why or 'the measurement printed nothing to stderr'))
             measured=read_data(output)
             if measured.get('profile')!=profile:raise ValueError('rendering profile evidence mismatch')
             if measured.get('state')!=target['state']:raise ValueError('rendering state evidence mismatch')
@@ -481,6 +490,9 @@ def main():
         report['exit_code']=2
         report['errors'].append(str(error))
         report['report']['missing'].append({'id':'layout','reason':'repository layout not readable by this version'})
+    except RenderUnavailableError as error:  # named before the catch-all: it has a cause, and the endpoint line would hide it
+        report['exit_code']=2
+        report['errors'].append(str(error))
     except ValidationInputError as error:  # an input error, named before the catch-all below folds it into the rendering-endpoint line
         report['exit_code']=3
         report['errors'].append('validation input error in validation.json: '+str(error))

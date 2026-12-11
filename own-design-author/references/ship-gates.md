@@ -95,6 +95,13 @@ AFM（端末のモデル）の違反は警告にとどまり、出荷を止め�
 未判定の対は`verdicts`に入らず、合格や違反0件とは読まない（`skipped`に`AFM:unjudged`として残る）。
 L0・L1・L2・ITEMSの失格は、これまでどおり止める。
 
+## pre-pushが固定描画の不一致で止まった時
+
+設計と関係のないpushでも、設計の経路を含むpushや画面ソースを判定できないpushは描画まで走る。環境が固定と違うと、`design-ship --pre-push`はexit 2で止まり、標準エラーの`design-ship: …`行と結果JSONの`errors`に原因を出す。
+`design-ship: L2 <env> wrote no report: fixed runtime mismatch: node_version expected v22.12.0 actual v26.1.0; to use Node v22.12.0 set DESIGN_AUDIT_NODE to that Node binary`
+違うキーは全て並ぶ。node_versionなら、行末が必要な版と`DESIGN_AUDIT_NODE`を言う。その版のNodeの実行ファイルを`DESIGN_AUDIT_NODE`に指して、pushをやり直す（フックはpushしたシェルの環境で動く）。
+行の形と直し方の全体は`web-validation.md`の「runtimeが固定と違う時」。`errors`の1行目（`predicted merge ship gate failed`、次いで`L0/L1/L2 validation failed`）は総称で、原因はその後ろの行にある。
+
 ## 実経路の検証
 
 自己テストは実Chromiumと既存fontを使い、正常系と、L1違反・字体fallbackの拒否を検証する。

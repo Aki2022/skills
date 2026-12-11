@@ -44,9 +44,16 @@ def json_command(argv,root,env):
     return data
 
 
+CAUSE_LINES=5
+
+
 def validation_errors(web):
-    """What a failed design-check run tells the person who pushed: an input error (exit 3) carries its own message, the rest one generic line."""
-    return web['errors'] if web.get('exit_code')==3 and web.get('errors') else ['L0/L1/L2 validation failed']
+    """What a failed design-check run tells the person who pushed: an input error (exit 3) carries its own message; the rest
+    the generic line followed by the causes design-check reported (a bounded few, the rest stay in the nested validation)."""
+    if web.get('exit_code')==3 and web.get('errors'):return web['errors']
+    causes=[e for e in web.get('errors',[]) if isinstance(e,str) and e]
+    more=['(+'+str(len(causes)-CAUSE_LINES)+' more in validation.errors)'] if len(causes)>CAUSE_LINES else []
+    return ['L0/L1/L2 validation failed',*causes[:CAUSE_LINES],*more]
 
 
 def command(argv,root,env,*,purpose="ship"):
@@ -311,7 +318,7 @@ def pre_push(root,channels,catalogs,refs_file,integration=None):
                             raise ValueError('predicted tree changed the gate merge base')
                         result=gate(snapshot,name,predicted_channel,catalogs,source_commit=source,predicted=True,local=local)
                         results.append(result)
-                        if result['exit_code']==2:return {'exit_code':2,'errors':['predicted merge ship gate failed'],'checks':results}
+                        if result['exit_code']==2:return {'exit_code':2,'errors':['predicted merge ship gate failed',*result.get('errors',[])],'checks':results}
                     finally:git(root,'worktree','remove','--force',str(snapshot))
     return {'exit_code':0,'checks':results,'skipped':skipped if sources else ['deleted refs only; no shipment'],'notes':notes}
 
@@ -365,6 +372,7 @@ def main(argv=None):
         result={'exit_code':2,'errors':['ship input or runtime unavailable; shipment stopped']}
     if args.pre_push:  # a skipped gate is said aloud, with its reason, beside the JSON a hook caller parses
         for line in result.get('skipped',[])+result.get('notes',[]):print('design-ship: '+line,file=sys.stderr)
+        for line in result.get('errors',[]) if result['exit_code']==2 else []:print('design-ship: '+line,file=sys.stderr)
     print(json.dumps(result,ensure_ascii=False,sort_keys=True))
     return result['exit_code']
 

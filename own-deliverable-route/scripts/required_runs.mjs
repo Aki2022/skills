@@ -82,25 +82,39 @@ function record(argv) {
 }
 
 // 報告の所見（## Findings の下の「### [P0〜P3] 題」。各所見に「- Id:」と「- Scope:」の行）。Id は報告の中で 1 つだけ、Scope は page-text か other。
-// 形が悪い報告は、所見を取りこぼして緑にならないよう、読めた振りをせず止める（Error を投げる）。
+// 優先度の tag は P0〜P3 で始まれば、後ろに注記があってよい（[P3・継続]、[P2 (deferred)]。全角の括弧・空白・コロンも）。注記は題に入れない。
+// 読めないものは、黙って飛ばさず止める（Error を投げる。audit-report は終了コード 2＝走っていない）。止めるのは次のとき:
+//   「- Id:」「- Scope:」の行が、読めた所見の見出しの下に無い／「### [」で始まるのに所見の見出しとして読めない（## Findings の外も）。
+// 所見を取りこぼしたまま緑にしない、が目的。
 export const SCOPES = ['page-text', 'other'];
 const normTitle = (t) => String(t ?? '').normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+const FINDING_HEAD = /^###\s+\[(P[0-3])(?![0-9A-Za-z])[^\]]*\]\s*(.*)$/i;
+const FIELD_LINE = /^\s*[-*]\s*\**\s*(?:Id|Scope)\s*\**\s*:/i;
 
 export function parseFindings(text) {
   const lines = text.split('\n');
-  const start = lines.findIndex((l) => /^##\s+Findings\b/.test(l));
-  if (start < 0) return [];
-  const out = [];
-  let cur = null;
-  for (const l of lines.slice(start + 1)) {
-    if (/^##\s/.test(l) && !/^###/.test(l)) break;
-    const h = l.match(/^###\s+\[(P[0-3])\]\s*(.*)$/);
-    if (h) { cur = { priority: h[1], title: h[2].trim(), id: null, scope: null }; out.push(cur); continue; }
-    if (!cur) continue;
+  const out = [], problems = [];
+  let cur = null, heading = null, section = null, inFindings = false;
+  lines.forEach((raw, i) => {
+    const l = raw.normalize('NFKC'), no = i + 1;
+    const isH = /^#{1,6}\s/.test(l);
+    if (/^##\s+Findings\b/.test(l)) { inFindings = true; cur = null; heading = section = { no, text: raw.trim() }; return; }
+    if (/^#{1,2}\s/.test(l)) { inFindings = false; cur = null; section = { no, text: raw.trim() }; }
+    if (isH) heading = { no, text: raw.trim() };
+    if (/^###\s/.test(l)) {
+      const h = inFindings ? l.match(FINDING_HEAD) : null;
+      if (h) { cur = { priority: h[1].toUpperCase(), title: h[2].trim(), id: null, scope: null }; out.push(cur); return; }
+      cur = null;
+      if (/^###\s+\[/.test(l)) problems.push(`行 ${no}: 「${raw.trim().slice(0, 60)}」は所見の見出しとして読めない。属する節: ${section ? `行 ${section.no}「${section.text.slice(0, 40)}」` : '無し'}（${inFindings ? '「### [P0〜P3] 題」の形。P0〜P3 で始め、注記は括弧の中に足す' : '「## Findings」の下にある所見だけを読む。この見出しの所見は数えられない'}）`);
+      return;
+    }
+    if (!FIELD_LINE.test(l)) return;
+    if (!cur) { problems.push(`行 ${no}: 「${raw.trim().slice(0, 40)}」が、読めた所見の見出しの下に無い（直前の見出し: ${heading ? `行 ${heading.no}「${heading.text.slice(0, 60)}」` : '無し'}）。この所見は数えられない`); return; }
     const id = l.match(/^\s*[-*]\s*Id:\s*(.+?)\s*$/i), sc = l.match(/^\s*[-*]\s*Scope:\s*(.+?)\s*$/i);
     if (id && cur.id === null) cur.id = id[1];
     if (sc && cur.scope === null) cur.scope = sc[1].trim().toLowerCase();
-  }
+  });
+  if (problems.length) throw new Error(`所見を読み飛ばすところがある。黙って緑にしないので、走っていない扱いで止める（見出しを「### [P2] 題」か「### [P2・継続] 題」の形に直して、監査し直す）: ${problems.slice(0, 6).join(' ／ ')}${problems.length > 6 ? ` ／ ほか ${problems.length - 6} 件` : ''}`);
   const seen = new Set();
   for (const f of out) {
     if (!f.id) throw new Error(`所見「${f.title.slice(0, 30)}」に「- Id:」の行が無い（own-website-audit の報告の形。所見ごとに Id と Scope を書く）`);

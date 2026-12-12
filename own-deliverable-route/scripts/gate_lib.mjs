@@ -173,12 +173,34 @@ export function regulatedDecision(raw, required, list = regulatedFieldIds()) {
   return fields[0] === list.none ? out('none', [], why, []) : out('regulated', fields, why, []);
 }
 
-// 計測タグのホストの宣言（outline の measurement: {hosts, reason, consent}）。-> { state: 'none'|'declared'|'invalid', hosts, reason, consent, problems }
+// 計測ホストの種類（script＝タグを読む／connect＝送り先（fetch・beacon）／img＝画像ピクセル）。CSP のどの directive を見るかを決める（deploy_lib の KIND_CHAINS）。
+export const MEASUREMENT_HOST_KINDS = ['script', 'connect', 'img'];
+
+// outline の measurement.host_kinds（ホスト → 種類。1 つは文字列、複数は配列）を正規化する。-> { kinds: {host: [kind…]}, problems }。
+// 書くのは任意。書くホストは hosts の中にあり、種類は MEASUREMENT_HOST_KINDS のどれかで、1 つのホストに同じ種類を 2 度書かない。label は問題の頭に付ける名前。
+export function normalizeHostKinds(raw, hosts, label = 'measurement.host_kinds') {
+  const problems = [], kinds = {};
+  if (raw === undefined || raw === null) return { kinds, problems };
+  if (typeof raw !== 'object' || Array.isArray(raw)) return { kinds, problems: [`${label} は {ホスト: script|connect|img} の形で書く（ホストごとに 1 つ、複数なら [connect, img]）`] };
+  for (const [host, v] of Object.entries(raw)) {
+    const list = Array.isArray(v) ? v : [v];
+    if (!hosts.includes(host)) problems.push(`${label} の「${host.slice(0, 60)}」が hosts に無い（宣言したホストにだけ種類を付ける）`);
+    if (!list.length || !list.every((k) => typeof k === 'string')) { problems.push(`${label} の「${host.slice(0, 60)}」の種類が文字列（か文字列の配列）でない。${MEASUREMENT_HOST_KINDS.join('・')} のどれか`); continue; }
+    const bad = list.filter((k) => !MEASUREMENT_HOST_KINDS.includes(k));
+    if (bad.length) problems.push(`${label} の「${host.slice(0, 60)}」の種類「${bad.join(', ').slice(0, 60)}」が知らない種類。${MEASUREMENT_HOST_KINDS.join('・')} のどれか`);
+    const dup = list.filter((k, i) => list.indexOf(k) !== i);
+    if (dup.length) problems.push(`${label} の「${host.slice(0, 60)}」の種類が重複: ${[...new Set(dup)].join(', ')}`);
+    if (!bad.length && !dup.length && hosts.includes(host)) kinds[host] = [...list];
+  }
+  return { kinds, problems };
+}
+
+// 計測タグのホストの宣言（outline の measurement: {hosts, reason, consent, host_kinds?}）。-> { state: 'none'|'declared'|'invalid', hosts, hostKinds, reason, consent, problems }
 // 'invalid' は何も宣言していないのと同じに扱う（network は、その宣言のホストへのリクエストも未宣言として落とす）。
 // consent は「同意・告知を書いた場所」で、根拠の読み方は事実と同じ 1 つ（factCheck：positioning の id・repo のパス・https の URL）。「提案：…」「対象外：…」は場所にならない。
-const MEASUREMENT_KEYS = ['hosts', 'reason', 'consent'];
+const MEASUREMENT_KEYS = ['hosts', 'reason', 'consent', 'host_kinds'];
 export function measurementDecision(raw, opts = {}) {
-  const out = (state, hosts, reason, consent, problems) => ({ state, hosts, reason, consent, problems });
+  const out = (state, hosts, reason, consent, problems, hostKinds = {}) => ({ state, hosts, hostKinds, reason, consent, problems });
   if (raw === null || raw === undefined) return out('none', [], null, null, []);
   if (typeof raw !== 'object' || Array.isArray(raw)) return out('invalid', [], null, null, ['measurement は {hosts: […], reason: …, consent: …} で書く']);
   const problems = [];
@@ -195,7 +217,9 @@ export function measurementDecision(raw, opts = {}) {
   if (c.state === 'missing') problems.push('measurement.consent が無い（同意・告知を書いた場所：公開済みのポリシーの記事・repo のパス・https の URL）');
   else if (c.state === 'open' || c.state === 'na') problems.push('measurement.consent が場所になっていない（「提案：」「対象外：」は不可。同意・告知を書いた場所を決めてから宣言する）');
   else if (c.state === 'unresolved') problems.push(`measurement.consent の場所が実在しない: ${c.why}`);
+  const hk = normalizeHostKinds(raw.host_kinds, hosts.filter((h) => typeof h === 'string'));
+  problems.push(...hk.problems);
   for (const k of Object.keys(raw)) if (!MEASUREMENT_KEYS.includes(k)) problems.push(`measurement の知らないキー: ${k}`);
   if (problems.length) return out('invalid', hosts.filter((h) => typeof h === 'string'), reason || null, consent || null, problems);
-  return out('declared', hosts, reason, consent, []);
+  return out('declared', hosts, reason, consent, [], hk.kinds);
 }

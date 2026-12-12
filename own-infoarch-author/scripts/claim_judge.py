@@ -423,6 +423,7 @@ def _run(root, cs, dispositions_path, execute, usage_path, transport):
         if not step:
             raise NotRun(f'1 件の判定（見積り {_estimate(pending[:1], cfg)} token）が 1 回の上限（{budget["max_input_tokens"]} token）を超える。'
                          f'問う文を短くするか、上限（execution-policy.json の claim_gate）を見直す。分けられない')
+        _ledger_preflight(root)
         _acquire(root, rows, step, pol, jl, scope, usage_path, transport)
         ledger = judge.read_ledger(root)
         result = jl.evaluate(rows, ledger, policy=pol)
@@ -442,6 +443,21 @@ def _run(root, cs, dispositions_path, execute, usage_path, transport):
         flags.append(_flag(w['id'], 'jev', kind, text, meta['bound'], f'Jev: {kind} の score {w["score"]} が θ {w["theta"]} 以上',
                            ref=meta['ref'], score=w['score'], theta=w['theta']))
     return finish(flags, budget=budget, model=pol['model'])
+
+
+def _ledger_preflight(root):
+    """Check the ledger writer's own preconditions (judgment_ledger.py record/refresh) before paying for answers it would refuse."""
+    judge._design_path()
+    from design_author import design_dir, git_root
+    layer_paths = judge.layer_paths
+    try:
+        top = git_root(str(root))
+        design_dir(top)
+        paths = [layer_paths.path(top, 'judgments'), layer_paths.path(top, 'resolved')]
+    except (ValueError, OSError, layer_paths.LayerLayoutError) as exc:
+        raise NotRun(f'判定台帳に書けない（{str(exc)[:160]}）。--repo は git の repo の root を渡す。Jev は呼んでいない') from None
+    if any(p.is_symlink() for p in paths):
+        raise NotRun('判定台帳か resolved のフォルダが symlink（台帳は書かない）。Jev は呼んでいない')
 
 
 def _acquire(root, rows, pending, pol, jl, scope, usage_path, transport):

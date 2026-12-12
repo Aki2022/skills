@@ -73,7 +73,7 @@ def record(root, out, tmp_path, *, limit=500, execute=True, score=0.95, calls=No
 
 def _usage(tmp_path):
     """One usage ledger per test, shared by every recording run (the cumulative ceiling is the real one's job)."""
-    path = tmp_path / 'usage/classification-usage.json'
+    path = tmp_path / 'usage/jev-usage.json'
     return path if path.exists() else usage_ledger(tmp_path)
 
 

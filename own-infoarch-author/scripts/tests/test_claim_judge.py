@@ -45,6 +45,17 @@ def usage(tmp_path, attempted=0):
     return path
 
 
+def month_full_usage(tmp_path):
+    """A ledger whose current UTC month already holds the whole monthly cap."""
+    import classify
+    import datetime
+    now = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    entry = {'model': 'jev-1.13.0', 'questions': classify.monthly_cap(), 'status': 'succeeded', 'at': now}
+    path = tmp_path / 'usage.json'
+    path.write_text(json.dumps({'schema_version': 1, 'attempted_judgments': classify.monthly_cap(), 'batches': [entry]}), encoding='utf-8')
+    return path
+
+
 def source(text=SPAN, ref='docs/trial.md#terms', quote=None, **extra):
     return {'ref': ref, 'text': text, 'quote': quote, **extra}
 
@@ -255,8 +266,7 @@ def test_the_token_estimate_has_its_own_ceiling(repo, tmp_path, monkeypatch):
 
 
 def test_the_shared_usage_budget_is_still_enforced(repo, tmp_path):
-    import classify
-    r = cj.run(repo, claim_set(item()), execute=True, usage_path=usage(tmp_path, classify.MAX_JUDGMENTS),
+    r = cj.run(repo, claim_set(item()), execute=True, usage_path=month_full_usage(tmp_path),
                transport=lambda *a: pytest.fail('asked over the shared budget'))
     assert r['exit_code'] == 2
 

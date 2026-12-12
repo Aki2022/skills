@@ -13,8 +13,6 @@ import urllib.error
 import classify as api
 import judgment_ledger as jl
 
-USAGE = Path(__file__).resolve().parents[1]/'catalog/classification-usage.json'
-
 
 def _validate_candidate(row,policy):
     try:
@@ -94,14 +92,17 @@ def _safe_path(path):
     return not any(p.is_symlink() for p in (path,*path.parents))
 
 
-def run(source,output,limit,*,dry_run=False,timeout=30,_usage_path=USAGE,_transport=None):
+def run(source,output,limit,*,dry_run=False,timeout=30,_usage_path=None,_transport=None,_now=None):
     if type(limit) is not int or limit<=0 or not api._number(timeout) or timeout<=0:
         raise api.ClassificationError('invalid-limits')
-    source,output,usage_path=map(lambda p:Path(p).absolute(),(source,output,_usage_path))
+    explicit=_usage_path is not None
+    usage_path=Path(_usage_path) if explicit else api.default_usage_path()
+    source,output,usage_path=map(lambda p:Path(p).absolute(),(source,output,usage_path))
     if (output.name!='judgment-answers.json' or len({p.resolve() for p in (source,output,usage_path)})!=3
             or any(not _safe_path(p) for p in (source,output,usage_path))
             or not output.parent.is_dir()):raise api.ClassificationError('invalid-paths')
-    if not usage_path.is_file():raise api.ClassificationError('usage-ledger-required')
+    # A named ledger must exist (a typo must not start a fresh, empty budget); the per-machine default is created on first use.
+    if explicit and not usage_path.is_file():raise api.ClassificationError('usage-ledger-required')
     policy,policy_sha=jl.read_policy()
     if not re.fullmatch(r'jev-[0-9]+\.[0-9]+\.[0-9]+',policy['model']):raise api.ClassificationError('unpinned-model')
     prices=api.load_policy()
@@ -111,20 +112,22 @@ def run(source,output,limit,*,dry_run=False,timeout=30,_usage_path=USAGE,_transp
     answers,seen=_answers(output,policy)
     pending=[r for r in candidates if r['judgment_hash'] not in seen]
     selected=pending[:limit];batches=_batches(selected);ledger=api._usage_ledger(usage_path)
-    if ledger['attempted_judgments']+len(selected)>api.MAX_JUDGMENTS:raise api.ClassificationError('budget-exceeded')
+    ceiling=api.monthly_cap()
+    summary=api.check_month_budget(ledger,len(selected),ceiling,api.utc_now(_now))
     result={'status':'dry-run' if dry_run else ('answered' if pending else 'already-complete'),
         'pending':len(pending),'selected':len(selected),'requests':len(batches),'answered':0,
-        'remaining':len(pending),'attempted_judgments':ledger['attempted_judgments'],
-        'max_judgments':api.MAX_JUDGMENTS,'input_tokens':0,'output_tokens':0,'usage_derived_usd':0.0}
+        'remaining':len(pending),**summary,
+        'max_judgments':ceiling,'input_tokens':0,'output_tokens':0,'usage_derived_usd':0.0}
     if dry_run or not pending:return result
     key=api.read_api_key()
+    api.ensure_ledger(usage_path)
     with usage_path.with_suffix(usage_path.suffix+'.lock').open('a') as lock:
         try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:raise api.ClassificationError('usage-writer-active') from None
         # Recheck after the shared classification/acquisition lock, before reserving.
-        ledger=api._usage_ledger(usage_path);answers,seen=_answers(output,policy)
+        ledger=api._usage_ledger(usage_path);answers,seen=_answers(output,policy);moment=api.utc_now(_now)
         selected=[r for r in candidates if r['judgment_hash'] not in seen][:limit];batches=_batches(selected)
-        if ledger['attempted_judgments']+len(selected)>api.MAX_JUDGMENTS:raise api.ClassificationError('budget-exceeded')
+        result.update(api.check_month_budget(ledger,len(selected),ceiling,moment))
         if hashlib.sha256(source.read_bytes()).hexdigest()!=source_sha or jl.read_policy()[1]!=policy_sha:
             raise api.ClassificationError('input-changed')
         result.update(selected=len(selected),requests=len(batches),
@@ -133,7 +136,7 @@ def run(source,output,limit,*,dry_run=False,timeout=30,_usage_path=USAGE,_transp
         for batch in batches:
             payload=_payload(batch,policy)
             entry={'purpose':'design-evidence','model':policy['model'],'questions':len(batch),
-                'status':'reserved','request_sha256':api._hash(payload),'duration_seconds':None,
+                'status':'reserved','at':api.stamp(moment),'request_sha256':api._hash(payload),'duration_seconds':None,
                 'input_tokens':None,'output_tokens':None,'usage_derived_usd':None}
             ledger['attempted_judgments']+=len(batch);ledger['batches'].append(entry)
             api._save(usage_path,ledger)
@@ -163,7 +166,7 @@ def run(source,output,limit,*,dry_run=False,timeout=30,_usage_path=USAGE,_transp
             answers['rows'].extend(records);api._save(output,answers)
             result['answered']+=len(batch);result['remaining']-=len(batch)
             for k in ('input_tokens','output_tokens','usage_derived_usd'):result[k]+=telemetry[k]
-        result['attempted_judgments']=ledger['attempted_judgments']
+        result.update(api.usage_summary(ledger,moment))
     return result
 
 

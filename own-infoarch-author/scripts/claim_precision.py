@@ -84,10 +84,11 @@ def _ask(pending, jl, pol, usage_path, transport):
     what was already paid for through `partial` (the caller keeps it)."""
     jr = judge._jr()
     api = jr.api
-    usage = Path(usage_path) if usage_path else Path(jr.USAGE)
-    if not usage.exists():
-        usage.parent.mkdir(parents=True, exist_ok=True)
-        usage.write_text(json.dumps({'schema_version': 1, 'attempted_judgments': 0, 'batches': []}), encoding='utf-8')
+    try:
+        usage = Path(usage_path) if usage_path else api.default_usage_path()
+        api.ensure_ledger(usage)
+    except api.ClassificationError as exc:
+        return {}, f'Jev を呼べない（{exc}。使用量の台帳を用意できない）'
     got, failure = {}, None
     with tempfile.TemporaryDirectory(prefix='claim-precision-') as tmp:
         work = Path(tmp).resolve()
@@ -182,7 +183,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('--key', required=True, help='answer key JSON (schema 1): labelled claim x span pairs, written by the product session')
     p.add_argument('--execute', action='store_true', help='ask Jev for judgments the cache lacks (otherwise: not run)')
-    p.add_argument('--usage-ledger', help='usage ledger path (default: own-design-author catalog/classification-usage.json)')
+    p.add_argument('--usage-ledger', help='usage ledger path (default: per-machine state outside the skills tree, ${XDG_STATE_HOME:-~/.local/state}/own-design-author/jev-usage.json; JEV_USAGE_LEDGER overrides). The cap is per calendar month (UTC), set in execution-policy.json')
     p.add_argument('--cache', help='judgment cache path (default: <key>.judgments.json beside the key)')
     args = p.parse_args(argv)
     out = measure(args.key, execute=args.execute, usage_path=args.usage_ledger, cache_path=args.cache)

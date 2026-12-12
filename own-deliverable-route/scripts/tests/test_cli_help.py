@@ -41,6 +41,12 @@ def test_claim_gate_help_names_every_option_and_the_exit_codes():
     assert re.search(r'^\s*2\b', out, re.M), 'the exit code 2 (not run, never a pass) must be explained'
 
 
+def test_claim_gate_help_names_the_machine_ledger_and_the_monthly_cap():
+    out = run(GATE, '--help')[1]
+    assert 'classification-usage' not in out
+    assert 'JEV_USAGE_LEDGER' in out and '月' in out, 'the default ledger is per-machine state and the cap is per calendar month'
+
+
 def test_claim_gate_help_teaches_the_dispositions_format_with_a_valid_example(tmp_path):
     import claim_judge as cj
     out = run(GATE, '--help')[1]

@@ -23,7 +23,7 @@
 //   calibrate <reference-set.json> <calibration-dir> [--repo <repo>] [--out <calibration.json>]   （--repo だけでも可：置き場は policy）
 //   reference add <reference-set.json> --id <id> --page <repo の中のパス> --judgement acceptable|not-acceptable --owner-words <言葉> --judged-on YYYY-MM-DD
 // 終了コード：0 続けてよい（render 成功・echo 一致・ready・calibrated か基準なし）／1 無効・ready でない（unverified を含む）・照合に失敗／2 入力エラー・描画が無効・審査を始められない。
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, unlinkSync, realpathSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, unlinkSync, realpathSync, copyFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { InputError } from './outline_lib.mjs';
@@ -152,7 +152,17 @@ async function stampImage(browser, png, width, label, band, marks, gutter) {
   return out;
 }
 
-const PACK_FILES = /^(pc|sp)-\d+\.png$|^(identity|echo-key|proof-map|handout|VOID|section-hashes)\.json$|^page-text\.txt$/;
+// claim_gate の報告（ページの隣の jev-report.json）を、このページの版のものに限って pack に写す。別の版のものは写さない（brief は「Jev 未実行」と伝える）。
+function copyJevReport(pagePath, outDir, sha) {
+  const src = join(dirname(resolve(pagePath)), 'jev-report.json');
+  if (!existsSync(src)) { say('Jev の報告（ページの隣の jev-report.json）が無い。審査員に Jev の参考は渡らない'); return; }
+  let rep = null;
+  try { rep = JSON.parse(readFileSync(src, 'utf8')); } catch { /* 読めない報告は写さない */ }
+  if (!rep || rep.page_sha256 !== sha) { say('Jev の報告は、このページの版のものでない（古い）ので、pack に写さない。claim_gate を走らせ直す'); return; }
+  copyFileSync(src, join(outDir, 'jev-report.json'));
+}
+
+const PACK_FILES = /^(pc|sp)-\d+\.png$|^(identity|echo-key|proof-map|handout|VOID|section-hashes|jev-report)\.json$|^page-text\.txt$/;
 
 async function runRender(pos, opt) {
   if (pos.length !== 3) throw new InputError('使い方: node judging_kit.mjs render <playwright の dir か auto> <page.html> <out-dir> [--ledger ledger.json] [--diagnose] [--repo <repo>] [--slice <px>]');
@@ -225,6 +235,7 @@ async function runRender(pos, opt) {
   writeFileSync(join(outDir, 'identity.json'), JSON.stringify(identity, null, 2) + '\n');
   writeFileSync(join(outDir, 'echo-key.json'), JSON.stringify(echoKey, null, 2) + '\n');
   writeFileSync(join(outDir, 'page-text.txt'), pc.probe.text);
+  copyJevReport(pagePath, outDir, sha);
   writeFileSync(join(outDir, 'section-hashes.json'), JSON.stringify(sectionHashes(bytes.toString('utf8')), null, 2) + '\n');      // 次の巡が「変わった節」を決める材料（審査員に渡さない）
   say(`描画 1 回：pc ${pc.slices} 枚・sp ${sp.slices} 枚（${sliceH}px ずつ、隣と ${SL.overlap_px}px 重ねる。下の帯に画像ごとの確認の文字、左の帯に見出しの番号の印）。審査員に渡すのは images/ と、役ごとの nonce/<役>.png（identity.json・echo-key.json・page-text.txt は調整役のもの。渡さない）`);
   say(`nonce の確認コードと写す見出しの文字は文字列でプロンプトに書かない（brief が書かない形で頼む文を作る）。確かめ役 vf の確認コードは nonce/vf.png。HTML を渡す役は、次に handout を作る`);
@@ -260,6 +271,8 @@ function runBrief(pos, opt) {
   if (pos.length !== 2) throw new InputError('使い方: node judging_kit.mjs brief <pack-dir> <out-dir> [--handout <handout-dir>] [--target <target.txt>] [--types <dir>] [--note <text>] [--prev <decision.json>]');
   const r = briefRun({ pack: pos[0], out: pos[1], handout: opt.handout ?? null, target: opt.target ?? null, types: opt.types ?? null, note: opt.note ?? '', prev: opt.prev ?? null, judges: opt.judges ?? null, dispositions: opt.dispositions ?? null });
   for (const j of r.jobs) out(`${j.id}\t${j.model}\t${j.folder}`);
+  if (r.jev.state === 'ok') say(`Jev の参考 ${r.jev.count} 件を、頼む文に「見る場所」として添えた（未検証の目印。所見ではない）${r.jev.omitted ? `。上限で ${r.jev.omitted} 件を省いた` : ''}`);
+  else say(`Jev 未実行: ${r.jev.reason}。審査員には Jev の参考を渡していない（0 件の意味ではない）`);
   say(`brief: ${r.jobs.length} 件の仕事を ${r.out}/jobs.json に書いた。調整役は、jobs.json の各行を、そのモデルで、prompt.md を頼む文としてそのまま立てる（頼む文を書き足さない・書き換えない）。返事は answers/ に書かれる`);
   return 0;
 }

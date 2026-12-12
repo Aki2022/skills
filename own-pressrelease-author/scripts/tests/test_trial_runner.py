@@ -90,3 +90,20 @@ def test_interrupted_launch_marks_usage_unknown(monkeypatch, tmp_path):
         m.run_case(1)
     ledger = json.loads((m.OUTPUT / 'ledger.json').read_text())
     assert ledger['unknown_usage'] == ['case-1']
+
+
+def test_unexpected_checkpoint_never_receives_scripted_answer(monkeypatch, tmp_path):
+    import pytest
+    m = load(monkeypatch)
+    monkeypatch.setattr(m, 'OUTPUT', tmp_path / 'output')
+    monkeypatch.setattr(m, 'read_usage_log', lambda _: 3)
+    calls = []
+    def fake(command, *, input, cwd, env, text, capture_output, timeout):
+        calls.append(input)
+        return SimpleNamespace(returncode=0, stderr='', stdout=json.dumps({
+            'result': '準備しました。', 'session_id': '00000000-0000-0000-0000-000000000001',
+            'usage': {'input_tokens': 1}}))
+    monkeypatch.setattr(m.subprocess, 'run', fake)
+    with pytest.raises(RuntimeError, match='checkpoint'):
+        m.run_case(1)
+    assert len(calls) == 1

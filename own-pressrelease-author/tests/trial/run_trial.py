@@ -126,6 +126,11 @@ def run_case(n, attempt=None):
             trace['error'] = 'permission request or tool denial'; save()
             raise RuntimeError(trace['error'])
         if index < len(script):
+            expected = ('intake', 'choice', 'final')[index]
+            if kind != expected:
+                turns.append({'kind': kind, 'observed_turn_end': True, 'timed_out': False, 'files': files, 'response': response})
+                trace['error'] = 'unexpected checkpoint'; save()
+                raise RuntimeError(trace['error'])
             turns.append({'kind': kind, 'observed_turn_end': True, 'timed_out': False, 'files': files, 'response': response})
             save()
             prompt = script[index]

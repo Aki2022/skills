@@ -62,11 +62,16 @@ repo では `ux/infoarch/directions/<成果物の id>.yaml` に置く（手順�
 | `proof-refs` | 型が `proof_scope=` を持つとき、ページの `data-proof` の ref（複数なら空白で区切った 1 つずつ）が、すべて outline の持つ ref（`message.proofs` と、`facts` の根拠の値）のどれかである。無い ref を指す印は落ちる（`message.proofs` に足して `proof_scope` を書くか、印を直す） |
 | `fonts` | `--repo` があるとき。デザインの固定環境（`render-environment.json` の `fonts`・`remote_fonts.families`）が指す web フォントを、build folder に自前で置いている（`@font-face` の読めるファイルがある）。repo にファイルがあるのに置いていなければ落ち（写す元を出す）、repo にファイルが無いホスト指定のフォントは、outline の `facts.fonts` が「提案：…」のときだけ**逸脱として記録**して通る（ledger の `fonts.deviations`、聞く事実に数える）。「提案：」が無ければ落ちる（黙って別の書体にしない）。`file:` のフォントの読み込み失敗があれば落ちる（失敗した読み込みのある描画は無効） |
 | `regulated` | 型が `regulated=required` を持つとき（lp・flyer・poster）か、outline に `regulated:` があるとき。`regulated: {field, why}` の `field` が `assets/regulated-fields.json` の id（複数なら `[a, b]`）か `none` で、`why` に理由が 1 行ある。無い・一覧に無い id・`none` と id を並べた・理由が無いと落ちる。決めるまでは規制ありとして扱い、`external-audit` を必須にする（迷ったら規制あり。`persuade-rules.md` の 1） |
+| `hero-fields` | 型が `hero=required` を持つとき（lp）。outline の `hero`（`authority`・`offer`・`cta_microcopy`・`ad_keywords`）と `ad_traffic` が、型の求めどおりにそろう。**値は根拠の id か「対象外：理由」**：書いていない・「対象外」に理由が無い（`none` だけも同じ）・`authority` が 2 つ以上・outline の `message.proofs` にも根拠のある `facts` にも無い id・「提案：」のままの事実を頼る `offer`／`cta_microcopy` は落ちる。`ad_traffic` が有料の種類（`listing` など）なら `ad_keywords` が 1 つ以上要る（広告を使わないと決めたなら「対象外：理由」）。チラシ・ポスターは型が求めないので走らない（`references/types/lp.md` の「最初の画面の項目」） |
+| `hero-trust-strip` | 同上。`trust_strip.cue`（trust-strip にだけ置く手がかり）が `hero.authority` と同じ手がかりなら落ちる（`facts` の id と、その id が立つ根拠の ref は同じ手がかりと見る）。`trust_strip` を書いていなければ見られず、警告が出る |
+| `hero-authority`・`hero-offer` | 同上。`authority`（`offer`）が根拠の id なら、その根拠を指す `data-proof` が、ページの `hero` 節の中にある。「対象外」なら何も求めない |
+| `hero-microcopy` | 同上。`cta_microcopy` が事実の id を挙げているとき、`hero` 節の中に `data-cta-microcopy` の印のある見える 1 行が、1280px と 375px のそれぞれにある。**数字を含む行は `data-proof` を持ち、その ref は、宣言した id の根拠だけ**（言えない約束・別の根拠を借りた数を落とす）。ボタンの隣にあるか・最初の画面に収まるかは描画の検査（`fold-microcopy`・`microcopy-distance`） |
+| `message-match` | 同上。`hero.ad_keywords` があるとき、少なくとも 1 つのキーワードの**全部の語**が、`hero` 節の見える文（`innerText`）に、1280px でも 375px でも出ている。正規化：NFKC・小文字・文字と数字以外（空白・改行・記号）を除く。語は空白で区切って、順は問わない。別の節にだけある語は数えない。キーワードが無ければ走らない（広告を使わないと宣言したページに、検査は要らない） |
 | `required-runs` | `--repo` に `ux/design/` があるとき、または規制ありのとき。必須の検査（下）が、`--receipts` の受け取り証ですべて走っている。走っていない・走れなかった・古いページを測ったものは「未測定」（exit 3）、赤は不合格 |
 
 `verdict` は、`draft`（型の `draft_when_open`・`draft_open_total` の線を超えて決まっていない事実がある。lp.md「決まっていない事実が多いとき」）が最優先で、次が `unmeasured`（必須の検査が走っていない）、次に `pass`／`fail`。`judging` は、不合格・未測定なら `blocked`（審査員を立てない。直す前の診断だけは `judging_kit.mjs render --diagnose` で、台帳を書き換えずに回せる。結果の行は `diagnosis-only (machine gate red: …)`）、draft なら `diagnosis-only`（結果の行は `diagnosis-only (draft)`）、それ以外は `allowed`。
 
-警告（落ちない）：`brand:` が無い、`data-proof` が 1 件も無い、outline に無い行動の id、型が「省けない」節の omit、未知のキー、`--repo` が無い、核がどこにも無い、オーナーに聞く事実が残っている、**送り先を約束する文の隣の行動が、どこへもつながっていない**（下）、**ページに生のメールアドレスがあるのに、outline に `raw_contact: {allowed: <理由>}` が無い**（`raw-contact`。`persuade-rules.md` の 5。`reserved` の例示ドメインと、メールでない `@` は数えない。控えの `raw_contact`＝`emails`・`masked`〔伏せた形〕・`allowed`・`reason`）。
+警告（落ちない）：`brand:` が無い、trust-strip 節があるのに outline に `trust_strip` が無い（hero の権威との重複を見られない）、hero の知らないキー、`hero.cta_microcopy` が「対象外」なのにページの hero に `data-cta-microcopy` の印がある、`data-proof` が 1 件も無い、outline に無い行動の id、型が「省けない」節の omit、未知のキー、`--repo` が無い、核がどこにも無い、オーナーに聞く事実が残っている、**送り先を約束する文の隣の行動が、どこへもつながっていない**（下）、**ページに生のメールアドレスがあるのに、outline に `raw_contact: {allowed: <理由>}` が無い**（`raw-contact`。`persuade-rules.md` の 5。`reserved` の例示ドメインと、メールでない `@` は数えない。控えの `raw_contact`＝`emails`・`masked`〔伏せた形〕・`allowed`・`reason`）。
 
 **機械で見えないこと**：事実を述べる文に印が付いているか（印の中身が空でないかだけ見る）、文言の良し悪し、見た目。審査員と 9 の段の読み戻しで見る。
 
@@ -93,6 +98,8 @@ node scripts/outline_check.mjs auto outline.yaml index.html --repo <repo> --rece
 昇格の決まり（`blocking_kinds`・人が付けたラベルの測定・precision 0.8 以上・正例 20 件以上）は `judging.md` の「段階の審査」。昇格していない種類の Jev の所見は、`jev-report.json` に残り、審査員に「見る場所」として渡るだけ。
 
 `render-measure` の読み方（上の行は、`<…>` を埋めるだけで動く）：
+
+- **lp の最初の画面の検査**（profile `lp`。`measure_render.mjs` が持つ。product-ui は当てない）：`fold-visual`（主の絵が最初の画面に半分以上見える。**印は `data-hero-visual`。無ければ `hero` 節の中でいちばん大きい絵。見つからないのは失格**）・`fold-microcopy`（`data-cta-microcopy` の 1 行が最初の画面に収まる。印があるときだけ）・`hero-image-weight`（警告。主の絵が重い・古い形式）・`microcopy-distance`（警告。1 行がボタンから遠い）。閾値は `own-design-author` の `measurement-profiles.json`、理由は `measurement-thresholds.md`。
 
 - **`measure_items.py` で走らせる**：`measure_render.mjs` は項目の検査（`dom:h1-title`・`dom:ol`・`dom:table-align` など）を集めるだけで落とさない。`measure_items.py` は同じ測定のあと、push 前の ITEMS と同じ関数で判定する。`measure_render.mjs` だけの受け取り証は「未測定」（2026-12-08、ここを通った LP が push 前に項目 3 つで落ちた）。
 - **ページは build folder の中の相対パス**（`index.html`）。`--folder <build folder>` で、測定が build folder を自分で配る（合成の origin `https://build.invalid`。サーバーは立てず、ポートも使わない。`judging.md` の「ローカルのサーバーも立てない」と両立する）。**`file://` の URL は固定環境で測れない**（フォントを URL で照らすので、自前で置いたフォントが必ず `font-fallback` で赤になる）。`--folder` は `--environment` と一緒に使う。

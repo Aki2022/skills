@@ -9,6 +9,7 @@ import sys
 import pytest
 
 from test_core import project, write, check, approve, item, SKILL  # noqa: F401  (fixture reuse)
+from layer_testkit import hero_block  # noqa: E402
 import layer_paths as lp  # noqa: E402  (test_core puts scripts/ on the path)
 from classify import load_policy, classify_response
 from item_checks import load_map, document_key, heading_path, L2_GATED, COLLECTED
@@ -146,7 +147,7 @@ def test_nice_to_have_item_with_uncovered_rule_fails_ship(project):
 PAGE = ('<html lang="en"><head><title>Fixture</title><meta name="viewport" content="width=device-width">'
         '<style>@font-face{font-family:Inter;src:url(/fixture.woff2)}body{font:16px/1.5 Inter,sans-serif;background:white;color:black}'
         '*{border-radius:0;border-color:black;outline-color:black;text-decoration-color:black}'
-        ':focus-visible{outline:2px solid black}@media(min-width:1px){}</style></head><body><main><h1>Fixture</h1>BODY</main></body></html>')
+        ':focus-visible{outline:2px solid black}@media(min-width:1px){}</style></head><body><main>' + hero_block('Fixture') + 'BODY</main></body></html>')
 
 
 @pytest.fixture

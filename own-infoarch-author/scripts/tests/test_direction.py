@@ -893,6 +893,38 @@ def test_an_outline_that_records_a_raw_contact_reason_passes_the_placement_check
     assert rc != 2 and 'IA_SCHEMA' not in codes(report), report
 
 
+def test_an_outline_with_the_first_view_fields_passes_the_placement_check(tmp_path):
+    """hero ({authority, offer, cta_microcopy, ad_keywords}), ad_traffic and trust_strip are the route's keys (lp: hero=required). The placement
+    check sees only their shape; whether the ids resolve and the page matches is the route's outline_check (hero-fields and the page checks)."""
+    hero = {'authority': 'prf-0001', 'offer': '対象外：特典は無い', 'cta_microcopy': ['duration', 'action-destination'], 'ad_keywords': ['介護 シフト']}
+    write_directions(tmp_path, {**copy.deepcopy(DIRECTION), 'hero': hero, 'ad_traffic': 'listing', 'trust_strip': {'cue': 'prf-0002'}})
+    rc, report = run_check(tmp_path)
+    assert rc != 2 and 'IA_SCHEMA' not in codes(report), codes(report)
+
+
+@pytest.mark.parametrize('bad', [
+    {'hero': 'prf-0001'},                                                   # a string, not a mapping
+    {'hero': {'authority': 'prf-0001', 'headline': 'x'}},                   # an unknown key inside hero
+    {'hero': {'authority': ''}},                                            # an empty value
+    {'hero': {'cta_microcopy': ['']}},                                      # a blank id in the list
+    {'hero': {'cta_microcopy': {'a': 'b'}}},                                # neither an id nor a list
+    {'hero': {'ad_keywords': [1]}},                                         # keywords are strings
+    {'ad_traffic': ''},
+    {'trust_strip': {'cue': 'prf-0002', 'extra': 'x'}},
+    {'trust_strip': 'prf-0002'},
+])
+def test_the_schema_rejects_a_malformed_first_view_field(tmp_path, bad):
+    write_directions(tmp_path, {**copy.deepcopy(DIRECTION), **bad})
+    rc, report = run_check(tmp_path)
+    assert rc == 2 and 'IA_SCHEMA' in codes(report), (bad, report)
+
+
+def test_an_unknown_top_level_key_is_still_refused_after_the_first_view_keys_were_added(tmp_path):
+    write_directions(tmp_path, {**copy.deepcopy(DIRECTION), 'headline_text': 'x'})
+    rc, report = run_check(tmp_path)
+    assert rc == 2 and 'IA_SCHEMA' in codes(report), report
+
+
 def test_the_template_left_unfilled_fails_the_check(tmp_path):
     text = (ROUTE / 'assets/outline.template.yaml').read_text(encoding='utf-8').replace('id: <成果物の id。例：lp-university>', 'id: lp-template')
     base = write_directions(tmp_path)

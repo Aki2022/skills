@@ -467,7 +467,7 @@ def test_template_is_in_the_supported_subset():
 
 def test_template_stays_short():
     content = [l for l in TEMPLATE.read_text(encoding='utf-8').splitlines() if l.strip() and not l.lstrip().startswith('#')]
-    assert len(content) <= 20
+    assert len(content) <= 23   # the 20 original lines plus the three one-line first-view fields (hero, ad_traffic, trust_strip)
 
 
 # ---------------------------------------------------------------- colour literals: where they may appear

@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_core import project, write, check, approve_rows  # noqa: E402,F401
 import layer_paths as lp  # noqa: E402
-from test_measurement_profiles import prepare, measure, NORMAL, BODY, browser  # noqa: E402,F401
+from test_measurement_profiles import prepare, measure, LP_NORMAL, BODY, browser  # noqa: E402,F401
 
 NO_NAV = {'id': 'no-nav', 'kind': 'count', 'targets': ['nav', '[role=navigation]'], 'maximum': 0}
 ROW = {'id': 'no-nav', 'statement': 'ナビゲーションの帯を置かない', 'rule': 'no-nav'}
@@ -117,10 +117,10 @@ def with_prohibition(project):
 @browser
 def test_a_page_that_uses_a_prohibited_part_is_red_and_a_page_without_it_is_green(project):
     root = with_prohibition(project)
-    ok, report = measure(root, NORMAL.replace('CONTENT', BODY), 'lp')
+    ok, report = measure(root, LP_NORMAL.replace('CONTENT', BODY), 'lp')
     assert ok.returncode == 0, ok.stdout + ok.stderr
     assert report['failures'] == []
-    bad, broken = measure(root, NORMAL.replace('CONTENT', '<nav><a href="#a">Menu</a></nav>' + BODY), 'lp')
+    bad, broken = measure(root, LP_NORMAL.replace('CONTENT', '<nav><a href="#a">Menu</a></nav>' + BODY), 'lp')
     assert bad.returncode == 1, bad.stdout + bad.stderr
     rows = [r for r in broken['failures'] if r['id'] == 'design-prohibition']
     assert rows and rows[0]['prohibition'] == 'no-nav' and rows[0]['count'] == 1, broken['failures']
@@ -133,7 +133,7 @@ def test_a_prohibition_that_could_not_be_measured_is_not_a_pass(project):
     data = json.loads(manifest_path.read_text())
     data['item_checks']['collect'] = [c for c in data['item_checks']['collect'] if c != 'rule:no-nav']
     manifest_path.write_text(json.dumps(data))
-    stopped, report = measure(root, NORMAL.replace('CONTENT', BODY), 'lp')
+    stopped, report = measure(root, LP_NORMAL.replace('CONTENT', BODY), 'lp')
     assert stopped.returncode == 1, stopped.stdout + stopped.stderr
     assert any(r['id'] == 'design-prohibition' and 'not measured' in r['note'] for r in report['failures']), report['failures']
 
@@ -143,7 +143,7 @@ def test_an_uncovered_prohibition_is_reported_as_uncovered_on_a_green_page(proje
     root = prepare(project)
     declare(root, [{'id': 'no-quote', 'statement': '引用の枠を置かない'}])
     assert check(project)['exit_code'] != 2
-    ok, report = measure(root, NORMAL.replace('CONTENT', BODY), 'lp')
+    ok, report = measure(root, LP_NORMAL.replace('CONTENT', BODY), 'lp')
     assert 'prohibition:no-quote' in report['uncovered']
 
 

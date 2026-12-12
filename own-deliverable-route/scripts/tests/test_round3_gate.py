@@ -235,5 +235,5 @@ def test_a_final_build_with_blockers_says_blocked_in_the_ledger_and_the_result(p
 def test_a_clean_build_says_ready(pw_dir, work, tmp_path):
     design = make_design(tmp_path / 'repo', record=True)
     rc, d, out = run_design(pw_dir, work, page_html(), design)
-    assert rc == 0 and d['ship'] == {'state': 'ready', 'line': 'ship: ready', 'items': []}, out
+    assert rc == 0 and d['ship'] == {'state': 'ready', 'line': 'ship: ready', 'items': [], 'notes': []}, out
     assert out.splitlines()[-1] == 'ship: ready'

@@ -20,7 +20,7 @@ import { resolveBrandCore, colourLiterals, normaliseColour } from './brand_sourc
 import { layerPath, layerRel } from '../../own-design-author/scripts/layer_paths.mjs';
 import { draftState, omitNeedsProblems, proofScopeProblems, askFirst, verdictOf, factCheck, shipState, proofRefs, regulatedDecision, measurementDecision } from './gate_lib.mjs';
 import { classify, stubFor } from '../../own-design-author/scripts/measurement_hosts.mjs';
-import { REQUIRED_RUNS, gateOf, readReceipts, sha256File } from './required_runs.mjs';
+import { REQUIRED_RUNS, gateOf, readReceipts, sha256File, advisoryNotes } from './required_runs.mjs';
 import { checkFonts } from './fonts_source.mjs';
 import { loadChromium, PW_HELP } from './pw_loader.mjs';
 import { repeatedFacts, faqDuplication, faqIsDuplicative, deadActions, ungroundedPromises, rawEmails, FAIL_AT_SECTIONS } from './page_checks.mjs';
@@ -397,10 +397,12 @@ async function runCheck(pos, opt) {
   const receiptRuns = readReceipts(opt.receipts ? resolve(opt.receipts) : null);
   const requiredRuns = [...designRuns, ...(regulated.audit_required || receiptRuns['external-audit'] ? ['external-audit'] : []), ...(receiptRuns['deploy-layout'] ? ['deploy-layout'] : [])];
   if (receiptRuns['jev-outline']) requiredRuns.push('jev-outline');      // 組む前の Jev の段は、走らせたときだけ拘束する（赤なら組み始めない）
-  if (requiredRuns.length === 0) gate = { required: [], passed: [], passed_with_warnings: [], failed: [], unmeasured: [], status: repoDir ? 'not_required' : 'unchecked', detail: {} };
+  if (requiredRuns.length === 0) gate = { required: [], passed: [], passed_with_warnings: [], failed: [], unmeasured: [], advisory_not_run: [], status: repoDir ? 'not_required' : 'unchecked', detail: {} };
   else {
     gate = gateOf(requiredRuns, receiptRuns, sha256File(resolve(pagePath)));
-    record('required-runs', gate.status === 'passed', gate.status === 'passed' ? `必須の検査 ${gate.required.length} 件が走った: ${gate.passed.join(', ')}${gate.passed_with_warnings.length ? `（警告つき: ${gate.passed_with_warnings.join(', ')}）` : ''}`
+    // Jev の段は参考（止めない）。走っていないときは、止めずに、名前つきで警告する（黙って通さない）。
+    for (const n of gate.advisory_not_run) warnings.push(`${gate.detail[n]}。この段は参考で出荷は止めないが、Jev に突き合わせていない（引き渡しの先頭にそう書く。審査員には Jev の「見る場所」が付かない）`);
+    record('required-runs', gate.status === 'passed', gate.status === 'passed' ? `必須の検査 ${gate.required.length - gate.advisory_not_run.length} 件が走った: ${gate.passed.join(', ')}${gate.passed_with_warnings.length ? `（警告つき: ${gate.passed_with_warnings.join(', ')}）` : ''}${gate.advisory_not_run.length ? `。走っていない（止めない）: ${advisoryNotes(gate).join('、')}` : ''}`
       : `${gate.status === 'failed' ? '赤' : '未測定'}の必須の検査: ${[...gate.failed, ...gate.unmeasured].map((n) => `${n}（${gate.detail[n]}）`).join('／')}。`
         + `${gate.unmeasured.length ? '走っていない検査は「確かめていない」で、合格にしない。理由を ledger に残し、引き渡しの先頭にそう書き、審査員を立てない（playbooks/persuade.md の 8）。' : ''}`
         + `${gate.unmeasured.includes('external-audit') ? '外部の基準の監査は、own-website-audit の報告（Target の行に page_sha256）を required_runs.mjs record … external-audit --page <html> -- node required_runs.mjs audit-report <報告> --page <html> で残す（references/outline-check.md）。' : ''}`);
@@ -424,7 +426,7 @@ async function runCheck(pos, opt) {
   const failedChecks = Object.entries(checks).filter(([, c]) => !c.ok).map(([k]) => k);
   const verdict = verdictOf({ ok, draft: draft.draft, gateStatus: gate.status, failedChecks });
   const blockers = { sample: wide.samples.length, proposal: wide.proposals.length, core: coreBlocker, dead_action: dead.length, ungrounded_promise: promised.length, open_facts: facts ? facts.open.length : 0 };
-  const ship = shipState(blockers, verdict.verdict);
+  const ship = shipState(blockers, verdict.verdict, advisoryNotes(gate));
   const proofSources = [...new Set(wide.proofs.flatMap((p) => proofRefs(p.source)))].sort();
   const ledger = {
     id: outline.id, type: outline.type, brand: outline.brand, target: outline.target, tone: outline.tone,

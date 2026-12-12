@@ -13,6 +13,9 @@
 //       再監査は前回の報告とページを渡す：止めるのは、前回から続く開いた所見と、変わった本文の新しい止める所見だけ。
 // outline_check.mjs は --receipts でこの受け取り証を読み、必須の検査の受け取り証が無い・走れなかった（終了コード 2）・
 // 古いものは「未測定」として控え（ledger）の machine_gate に名前つきで書く。未測定のまま「合格」にしない。
+// ただし advisory の検査（Jev の段: jev-text・jev-outline）は、精度が証明されるまで出荷を止めない（オーナーの決定 2026-12-12）。受け取り証が無い・走れなかった（終了コード 2）・
+// 古い・知らない終了コードは「未測定」ではなく「Jev 未実行」として machine_gate.advisory_not_run に名前つきで書き、警告と ship の行に出す（黙って通さない）。
+// 赤（終了コード 1）は止める：claim_gate が 1 で終わるのは、止める所見（機械の検査の所見と、昇格した種類の所見）があるときだけで、Jev の参考の所見は 0。
 import { readFileSync, writeFileSync, existsSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -29,7 +32,8 @@ export const REQUIRED_RUNS = {
   'render-measure': { pass: [0], fail: [1], via: 'measure_items.py', what: 'own-web-build の measure_items.py（measure_render.mjs と項目の検査。LP は profile lp）' },
   // 段階の審査（機械 → Jev → LLM）の Jev の段。機械の門のあと、審査員より前。claim_gate.mjs page で走らせる（引き先の原文との突き合わせと、文ごとの Jev の 3 問）。
   // 終了コード 2（鍵が無い・サービスが落ちている・1 回の上限を超える・対象 0 件・台帳に無い判定があるのに --execute が無い）は未測定。合格にしない。
-  'jev-text': { pass: [0], fail: [1], via: 'claim_gate.mjs', what: 'claim_gate.mjs page（ページの文を、引き先の原文と Jev に突き合わせる。1 は、直しも理由の記録もされていない所見がある）' },
+  // advisory：Jev の所見は参考で止めない（claim_gate は 0）。1 は機械の検査か昇格した種類の止める所見＝赤。走れなかった・無い・古いは止めず、「Jev 未実行」と報告する。
+  'jev-text': { pass: [0], fail: [1], via: 'claim_gate.mjs', advisory: true, notRunLabel: 'Jev 未実行', what: 'claim_gate.mjs page（ページの文を、引き先の原文と Jev に突き合わせる。1 は、直しも理由の記録もされていない「止める所見」＝機械の検査の所見か昇格した種類の所見がある。Jev の参考の所見は 0）' },
 };
 
 // 条件つきで必須になる検査。external-audit は、outline の regulated が規制ありのとき（決定が無い・壊れているときも。迷ったら規制あり）。
@@ -41,7 +45,7 @@ export const CONDITIONAL_RUNS = {
 CONDITIONAL_RUNS['deploy-layout'] = { pass: [0], fail: [1], what: '配信ビルドの出力に、ページが参照するファイルがそろい、自前のフォントが固定環境の pin と同じ中身か（deploy_check.mjs。3＝未確認は未測定）' };
 
 // 組む前の段 0（claim_gate.mjs outline）。走らせたときだけ拘束する（deploy-layout と同じ）。走らせて赤なら、組み始めない。
-CONDITIONAL_RUNS['jev-outline'] = { pass: [0], fail: [1], via: 'claim_gate.mjs', what: 'claim_gate.mjs outline（outline の主張を、引き先の原文と Jev に突き合わせる）' };
+CONDITIONAL_RUNS['jev-outline'] = { pass: [0], fail: [1], via: 'claim_gate.mjs', advisory: true, notRunLabel: 'Jev 未実行', what: 'claim_gate.mjs outline（outline の主張を、引き先の原文と Jev に突き合わせる。止める所見は jev-text と同じ）' };
 
 export const sha256File = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
 
@@ -51,21 +55,31 @@ export function readReceipts(path) {
 }
 
 // required: 必須の名前の一覧。runs: { 名前: { exit_code, page_sha256? } }。pageSha: 今のページの sha256（古い受け取り証の判定に使う）。
+// advisory の検査（spec.advisory）は、走っていない・走れなかった・古い・知らない終了コードを advisory_not_run に入れ、status を変えない（赤は変わらず止める）。
 export function gateOf(required, runs, pageSha) {
-  const passed = [], passedWithWarnings = [], failed = [], unmeasured = [], detail = {};
+  const passed = [], passedWithWarnings = [], failed = [], unmeasured = [], advisoryNotRun = [], detail = {};
   for (const name of required) {
     const spec = REQUIRED_RUNS[name] ?? CONDITIONAL_RUNS[name] ?? { pass: [0], fail: [1] };
     const r = runs?.[name];
-    if (!r || typeof r.exit_code !== 'number') { unmeasured.push(name); detail[name] = '受け取り証が無い（走っていない）'; continue; }
-    if (spec.via && typeof r.command === 'string' && !r.command.split(' ').includes(spec.via)) { unmeasured.push(name); detail[name] = `${spec.via} で走らせていない（${r.command}）。項目の検査を見ていない`; continue; }
-    if (r.page_sha256 && pageSha && r.page_sha256 !== pageSha) { unmeasured.push(name); detail[name] = '古いページを測った受け取り証（ページを直したあとに走っていない）'; continue; }
+    const notRun = (why) => {
+      if (spec.advisory) { advisoryNotRun.push(name); detail[name] = `${spec.notRunLabel ?? '未実行'}: ${why}`; }
+      else { unmeasured.push(name); detail[name] = why; }
+    };
+    if (!r || typeof r.exit_code !== 'number') { notRun('受け取り証が無い（走っていない）'); continue; }
+    if (spec.via && typeof r.command === 'string' && !r.command.split(' ').includes(spec.via)) { notRun(`${spec.via} で走らせていない（${r.command}）。項目の検査を見ていない`); continue; }
+    if (r.page_sha256 && pageSha && r.page_sha256 !== pageSha) { notRun('古いページを測った受け取り証（ページを直したあとに走っていない）'); continue; }
     if (spec.pass.includes(r.exit_code)) { passed.push(name); detail[name] = `終了コード ${r.exit_code}`; }
     else if ((spec.warn ?? []).includes(r.exit_code)) { passedWithWarnings.push(name); detail[name] = `終了コード ${r.exit_code}（警告つきで走った。続行してよい）`; }
     else if (spec.fail.includes(r.exit_code)) { failed.push(name); detail[name] = `終了コード ${r.exit_code}（走って赤）`; }
-    else { unmeasured.push(name); detail[name] = `終了コード ${r.exit_code}（走れなかった）`; }
+    else notRun(`終了コード ${r.exit_code}（走れなかった）`);
   }
   const status = failed.length ? 'failed' : unmeasured.length ? 'unmeasured' : 'passed';
-  return { required, passed, passed_with_warnings: passedWithWarnings, failed, unmeasured, status, detail };
+  return { required, passed, passed_with_warnings: passedWithWarnings, failed, unmeasured, advisory_not_run: advisoryNotRun, status, detail };
+}
+
+// ship の行・警告に出す、advisory の検査の「未実行」の名前つきの一覧。-> ['Jev 未実行（jev-text）', …]
+export function advisoryNotes(gate) {
+  return (gate?.advisory_not_run ?? []).map((n) => `${(REQUIRED_RUNS[n] ?? CONDITIONAL_RUNS[n])?.notRunLabel ?? '未実行'}（${n}）`);
 }
 
 function record(argv) {

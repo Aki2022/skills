@@ -19,7 +19,7 @@ import {
 import { tmpdir } from "node:os";
 import { constants as osConstants } from "node:os";
 import { dirname, join, relative, resolve, isAbsolute } from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import {
   writeReceipt,
   REPO_CHECKS,
@@ -40,10 +40,18 @@ import {
 
 const say = (s = "") => process.stderr.write(s + "\n");
 
+// 進捗（標準エラーだけ。標準出力・受け取り証・check の log には入れない）。長い check が黙っていると固まって見え、止められる。
+const DEFAULT_HEARTBEAT_SECONDS = 60;
+const fmtElapsed = (ms) => {
+  const s = Math.floor(ms / 1000);
+  return s >= 60 ? `${Math.floor(s / 60)}分${s % 60}秒` : `${s}秒`;
+};
+const fmtSeconds = (ms) => `${(ms / 1000).toFixed(1)} 秒`;
+
 const HELP = `repo_checks.mjs — repo 自身の必須 check を、commit する木のクリーンな checkout で流し、受け取り証（--receipts の repo-checks）を残す。
 
 使い方:
-  node repo_checks.mjs run --repo <repo の root> --receipts <receipts.json> [--logs <dir>] [--contexts <json>] [--keep]
+  node repo_checks.mjs run --repo <repo の root> --receipts <receipts.json> [--logs <dir>] [--contexts <json>] [--heartbeat <秒>] [--keep]
   node repo_checks.mjs discover --repo <repo の root> [--gh]
   node repo_checks.mjs --help | -h
 
@@ -52,6 +60,8 @@ run: 今 \`git commit\` が記録する木（HEAD に add 済みの変更を足�
   受け取り証は木のハッシュに結ばれ、各 check の終了コードと log のパスを持つ。木が変わる（ページ・outline・生成物を直す）と古くなり、出荷は止まる。
   宣言を読むのも、その木の中のもの：作業ツリーにだけある宣言は宣言ではない（git add する）。
   コマンドは CI=true で流す。依存の取得などのネットワークは、宣言が setup に書いたものだけが行う（ここでは何も入れない）。
+  進捗は標準エラーに出す：check ごとに「開始」の行（log のパスつき）と「終了」の行（終了コードと経過秒）、走っている間は --heartbeat 秒ごとに「実行中」の行。
+  check 自身の出力は log に書くだけで、端末には流さない（log を tail -f で見られる）。標準出力と受け取り証には進捗を入れない。
 
 宣言（repo の ${DECLARATION_REL}。repo が自分の CI の必須 check を写して書く。コマンドは推測しない）:
 ${DECLARATION_SHAPE}
@@ -66,6 +76,7 @@ ${DECLARATION_SHAPE}
 --contexts <json>  branch protection・ruleset の必須 status check の名前（文字列の配列／{"contexts": […]}／{"checks": [{"context": …}]}。discover --gh が読む）。
                    全部が、どれかの check の ci か uncovered に入っていなければ赤（宣言が必須 check から外れても気づく）。渡さなければ「突き合わせ未実施」と受け取り証に残る。
 --logs <dir>       log の置き場。既定は <receipts のフォルダ>/repo-checks-logs/<木の先頭 12 桁>
+--heartbeat <秒>   長い check が走っている間、この秒数ごとに標準エラーへ「実行中」の行を出す（小数可。既定 ${DEFAULT_HEARTBEAT_SECONDS}。0 で出さない）
 --keep             一時の checkout を消さない（失敗の調べ用）
 
 discover: 宣言を書く手がかりを JSON で標準出力へ出す（.github/workflows の job と run の行。--gh を付けると、gh で必須 status check も読む）。
@@ -118,15 +129,27 @@ const relLog = (receiptsDir, p) => {
 };
 const codeOfSignal = (sig) => 128 + (osConstants.signals[sig] ?? 0);
 
-function run(argv) {
+async function run(argv) {
   const { opt } = parseArgs(
     argv,
-    ["--repo", "--receipts", "--logs", "--contexts"],
+    ["--repo", "--receipts", "--logs", "--contexts", "--heartbeat"],
     ["--keep"],
   );
   if (!opt.repo || !opt.receipts) {
     say(
-      "使い方: node repo_checks.mjs run --repo <repo の root> --receipts <receipts.json> [--logs <dir>] [--contexts <json>] [--keep]",
+      "使い方: node repo_checks.mjs run --repo <repo の root> --receipts <receipts.json> [--logs <dir>] [--contexts <json>] [--heartbeat <秒>] [--keep]",
+    );
+    return 2;
+  }
+  const heartbeatSeconds =
+    opt.heartbeat === undefined
+      ? DEFAULT_HEARTBEAT_SECONDS
+      : /^\d+(\.\d+)?$/.test(String(opt.heartbeat).trim())
+        ? Number(opt.heartbeat)
+        : NaN;
+  if (!Number.isFinite(heartbeatSeconds) || heartbeatSeconds < 0) {
+    say(
+      `--heartbeat は 0 以上の秒数（小数可。0 で出さない）: ${JSON.stringify(opt.heartbeat)}`,
     );
     return 2;
   }
@@ -230,27 +253,66 @@ function run(argv) {
         timed_out: false,
         log: relLog(receiptsDir, logPath),
       };
-      const runArgv = (argv) => {
-        const r = spawnSync(argv[0], argv.slice(1), {
-          cwd: co,
-          env,
-          stdio: ["ignore", fd, fd],
-          timeout: c.timeout_seconds * 1000,
-          killSignal: "SIGKILL",
+      const startedAt = Date.now();
+      say(`repo_checks: 開始 ${c.id}（log: ${logPath}）`);
+      const beat =
+        heartbeatSeconds > 0
+          ? setInterval(
+              () =>
+                say(
+                  `repo_checks: 実行中 ${c.id}（${out.stage}・${fmtElapsed(Date.now() - startedAt)}経過）`,
+                ),
+              heartbeatSeconds * 1000,
+            )
+          : null;
+      const runArgv = (argv) =>
+        new Promise((done) => {
+          let timedOut = false,
+            settled = false,
+            timer = null;
+          const finish = (r) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            done(r);
+          };
+          const cannotStart = (e) => {
+            appendFileSync(
+              logPath,
+              `\n[repo_checks] 起動できない: ${String(e.message).split("\n")[0]}\n`,
+            );
+            finish({ code: 127, timedOut: false });
+          };
+          let child;
+          try {
+            child = spawn(argv[0], argv.slice(1), {
+              cwd: co,
+              env,
+              stdio: ["ignore", fd, fd],
+            });
+          } catch (e) {
+            return cannotStart(e);
+          }
+          // 上限を超えたら SIGKILL（spawnSync の timeout と同じ。止めた check は 124）
+          timer = setTimeout(() => {
+            timedOut = true;
+            child.kill("SIGKILL");
+          }, c.timeout_seconds * 1000);
+          child.on("error", cannotStart);
+          child.on("close", (status, signal) => {
+            if (timedOut) {
+              appendFileSync(
+                logPath,
+                `\n[repo_checks] ${c.timeout_seconds} 秒の上限で止めた\n`,
+              );
+              return finish({ code: 124, timedOut: true });
+            }
+            finish({ code: status ?? codeOfSignal(signal), timedOut: false });
+          });
         });
-        if (r.error) {
-          const timedOut = r.error.code === "ETIMEDOUT";
-          appendFileSync(
-            logPath,
-            `\n[repo_checks] ${timedOut ? `${c.timeout_seconds} 秒の上限で止めた` : `起動できない: ${String(r.error.message).split("\n")[0]}`}\n`,
-          );
-          return { code: timedOut ? 124 : 127, timedOut };
-        }
-        return { code: r.status ?? codeOfSignal(r.signal), timedOut: false };
-      };
       try {
         for (const s of c.setup) {
-          const r = runArgv(s);
+          const r = await runArgv(s);
           if (r.code !== 0) {
             out.stage = "setup";
             out.exit_code = r.code;
@@ -259,13 +321,17 @@ function run(argv) {
           }
         }
         if (out.stage === "run") {
-          const r = runArgv(c.run);
+          const r = await runArgv(c.run);
           out.exit_code = r.code;
           out.timed_out = r.timedOut;
         }
       } finally {
+        if (beat) clearInterval(beat);
         closeSync(fd);
       }
+      say(
+        `repo_checks: 終了 ${c.id} ${out.stage === "setup" ? "setup が" : ""}終了コード ${out.exit_code}${out.timed_out ? "・時間切れ" : ""}（${fmtSeconds(Date.now() - startedAt)}）`,
+      );
       checks.push(out);
     }
   } finally {
@@ -372,7 +438,7 @@ try {
   ) {
     process.stdout.write(HELP);
     process.exitCode = sub ? 0 : 2;
-  } else if (sub === "run") process.exitCode = run(rest);
+  } else if (sub === "run") process.exitCode = await run(rest);
   else if (sub === "discover") process.exitCode = discover(rest);
   else {
     say(`知らないサブコマンド ${sub}（run か discover。--help で使い方）`);

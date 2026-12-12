@@ -13,8 +13,10 @@ say so, never a pass. All fixtures are invented; the "checks" are `true`, `false
 """
 import json
 import os
+import re
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -345,13 +347,135 @@ def test_the_declare_message_points_at_the_workflow_jobs_it_found(tmp_path):
     assert rc == 2 and 'verify' in err and 'make verify' in err, err
 
 
+# ================================================================ progress on stderr: a long check must not look hung
+
+# Observed (a real repo run, generic description): `run --contexts` was correct and green but each run took about 15 minutes and printed nothing
+# until the end. A silent long run looks hung and invites killing it. Decision: stderr gets a start line and an end line (exit code, elapsed
+# seconds) per check, plus a heartbeat every N seconds while a check runs. The check's own output stays in its log (its path is in the start
+# line) and is not echoed. stdout and the receipt are unchanged.
+
+def lines_with(err, word):
+    return [ln for ln in err.splitlines() if word in ln]
+
+
+def test_stderr_has_a_start_line_with_the_log_path_and_an_end_line_with_the_exit_code_and_elapsed_seconds_per_check(tmp_path):
+    repo = make_repo(tmp_path, declaration=decl([{'id': 'ok-one', 'run': ['sh', '-c', 'echo hello-from-ok']}, {'id': 'bad-one', 'run': ['sh', '-c', 'echo boom >&2; exit 7']}]))
+    rc, out, err = run_cli(repo, tmp_path / 'r.json')
+    assert rc == 1, err
+    r = receipt(tmp_path / 'r.json')
+    for c in r['checks']:
+        start = lines_with(err, f'開始 {c["id"]}')
+        end = lines_with(err, f'終了 {c["id"]}')
+        assert len(start) == 1 and len(end) == 1, (c['id'], err)
+        assert str((tmp_path / c['log']).resolve()) in start[0] or str(tmp_path / c['log']) in start[0], ('the start line carries the log path', start)
+        assert f'終了コード {c["exit_code"]}' in end[0] and re.search(r'\d+(\.\d+)? 秒', end[0]), end
+        assert err.index(start[0]) < err.index(end[0])
+    first, second = r['checks']
+    assert err.index(lines_with(err, f'終了 {first["id"]}')[0]) < err.index(lines_with(err, f'開始 {second["id"]}')[0]), 'checks still run one after another'
+
+
+def test_the_end_line_marks_a_timeout_and_a_failed_setup(tmp_path):
+    repo = make_repo(tmp_path, declaration=decl([{'id': 'slow', 'run': ['sleep', '30'], 'timeout_seconds': 1},
+                                                  {'id': 'needs-setup', 'setup': [['sh', '-c', 'exit 3']], 'run': ['true']}]))
+    rc, out, err = run_cli(repo, tmp_path / 'r.json')
+    assert rc == 1, err
+    assert '時間切れ' in lines_with(err, '終了 slow')[0] and '終了コード 124' in lines_with(err, '終了 slow')[0]
+    assert 'setup' in lines_with(err, '終了 needs-setup')[0] and '終了コード 3' in lines_with(err, '終了 needs-setup')[0]
+
+
+def test_a_heartbeat_is_printed_on_stderr_every_interval_while_a_check_runs(tmp_path):
+    repo = make_repo(tmp_path, declaration=decl([{'id': 'slow-ok', 'run': ['sleep', '1.5']}]))
+    rc, out, err = run_cli(repo, tmp_path / 'r.json', '--heartbeat', '0.2')
+    assert rc == 0, err
+    beats = lines_with(err, '実行中 slow-ok')
+    assert len(beats) >= 3, err
+    assert err.index(lines_with(err, '開始 slow-ok')[0]) < err.index(beats[0]) < err.index(lines_with(err, '終了 slow-ok')[0])
+    assert all('秒' in b for b in beats), beats
+
+
+def test_progress_appears_while_the_check_is_still_running_not_only_at_the_end(tmp_path):
+    release = tmp_path / 'release'
+    wait = ['sh', '-c', f'while [ ! -f {release} ]; do sleep 0.1; done']
+    repo = make_repo(tmp_path, declaration=decl([{'id': 'waits', 'run': wait, 'timeout_seconds': 60}]))
+    p = subprocess.Popen(['node', str(CLI), 'run', '--repo', str(repo), '--receipts', str(tmp_path / 'r.json'), '--heartbeat', '0.2'],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    watchdog = threading.Timer(40, p.kill)
+    watchdog.start()
+    try:
+        seen = []
+        while not any('実行中 waits' in ln for ln in seen):
+            ln = p.stderr.readline()
+            assert ln, f'stderr closed before a heartbeat: {seen}'
+            seen.append(ln)
+        assert p.poll() is None, 'the heartbeat arrived while the check was still running'
+        assert any('開始 waits' in ln for ln in seen), seen
+        release.write_text('go', encoding='utf-8')
+        p.wait(timeout=30)
+    finally:
+        watchdog.cancel()
+        if p.poll() is None:
+            p.kill()
+        p.stdout.close()
+        p.stderr.close()
+    assert p.returncode == 0
+
+
+def test_a_quick_check_prints_no_heartbeat_with_the_default_interval(tmp_path):
+    repo = make_repo(tmp_path, declaration=decl([{'id': 'quick', 'run': ['true']}]))
+    rc, out, err = run_cli(repo, tmp_path / 'r.json')
+    assert rc == 0, err
+    assert lines_with(err, '開始 quick') and lines_with(err, '終了 quick') and not lines_with(err, '実行中'), err
+
+
+def test_heartbeat_zero_turns_the_heartbeat_off_and_a_bad_value_is_refused(tmp_path):
+    repo = make_repo(tmp_path, declaration=decl([{'id': 'slow-ok', 'run': ['sleep', '0.6']}]))
+    rc, out, err = run_cli(repo, tmp_path / 'r.json', '--heartbeat', '0')
+    assert rc == 0 and not lines_with(err, '実行中') and lines_with(err, '終了 slow-ok'), err
+    for bad in ('abc', '-1', 'NaN', 'Infinity', ''):
+        rc, out, err = run_cli(repo, tmp_path / 'r2.json', '--heartbeat', bad)
+        assert rc == 2 and '--heartbeat' in err, (bad, err)
+
+
+def test_the_checks_own_output_is_not_dumped_to_the_terminal_and_the_log_has_no_progress_lines(tmp_path):
+    repo = make_repo(tmp_path, declaration=decl([{'id': 'chatty', 'run': ['sh', '-c', 'echo MARK-STDOUT-LINE; echo MARK-STDERR-LINE >&2; sleep 0.8']}]))
+    rc, out, err = run_cli(repo, tmp_path / 'r.json', '--heartbeat', '0.2')
+    assert rc == 0, err
+    assert 'MARK-' not in out + err, 'the check output is summarised by its log, not echoed'
+    log = (tmp_path / receipt(tmp_path / 'r.json')['checks'][0]['log']).read_text(encoding='utf-8')
+    assert 'MARK-STDOUT-LINE' in log and 'MARK-STDERR-LINE' in log
+    assert '実行中' not in log and '開始' not in log and '終了' not in log, 'progress never goes into the check log'
+
+
+def test_stdout_and_the_receipt_are_byte_for_byte_what_they_were_before_progress_was_added(tmp_path):
+    # pinned from the behaviour before this change: stdout is empty, and the receipt's keys, their order and their values are exactly these
+    # (`at` is the run's clock, so it is the one value masked)
+    repo = make_repo(tmp_path, declaration=decl([{'id': 'ok', 'run': ['sh', '-c', 'echo fine'], 'ci': 'build / ok'}, {'id': 'bad', 'run': ['sh', '-c', 'exit 5']}]))
+    rc, out, err = run_cli(repo, tmp_path / 'quiet.json', '--heartbeat', '0')
+    rc2, out2, err2 = run_cli(repo, tmp_path / 'noisy.json', '--heartbeat', '0.1')
+    assert rc == rc2 == 1, (err, err2)
+    assert out == '' and out2 == '', 'stdout stays empty'
+    tree, head = git(repo, 'write-tree'), git(repo, 'rev-parse', 'HEAD')
+    sha = receipt(tmp_path / 'noisy.json')['declaration_sha256']
+    expected = {'schema': 1, 'runs': {'repo-checks': {
+        'exit_code': 1, 'command': 'node repo_checks.mjs run', 'at': 'MASKED', 'tree': tree, 'head': head, 'worktree': {'unstaged': [], 'untracked': []},
+        'declaration_sha256': sha, 'mode': 'checks',
+        'checks': [{'id': 'ok', 'ci': ['build / ok'], 'stage': 'run', 'exit_code': 0, 'timed_out': False, 'log': f'repo-checks-logs/{tree[:12]}/ok.log'},
+                   {'id': 'bad', 'ci': [], 'stage': 'run', 'exit_code': 5, 'timed_out': False, 'log': f'repo-checks-logs/{tree[:12]}/bad.log'}],
+        'contexts': {'state': 'not-checked'}, 'log_dir': f'repo-checks-logs/{tree[:12]}'}}}
+    want = json.dumps(expected, indent=2) + '\n'
+    for name in ('quiet', 'noisy'):
+        got = re.sub(r'("at": )"[^"]*"', r'\1"MASKED"', (tmp_path / f'{name}.json').read_text(encoding='utf-8'))
+        assert got == want, (name, got)
+    assert (tmp_path / f'repo-checks-logs/{tree[:12]}/ok.log').read_text(encoding='utf-8') == 'fine\n'
+
+
 # ================================================================ help
 
 def test_help_names_the_subcommands_the_exit_codes_and_the_declaration_shape(tmp_path):
     for args in (['--help'], ['run', '--help'], ['-h']):
         rc, out, err = node(CLI, *args)
         assert rc == 0 and not err, err
-        for needle in ('run', 'discover', '--repo', '--receipts', '--logs', '--contexts', '--gh', '終了コード', DECL_REL, 'none', 'argv', 'timeout_seconds', 'setup', 'uncovered'):
+        for needle in ('run', 'discover', '--repo', '--receipts', '--logs', '--contexts', '--heartbeat', '--gh', '終了コード', DECL_REL, 'none', 'argv', 'timeout_seconds', 'setup', 'uncovered'):
             assert needle in out, (args, needle)
     rc, out, err = node(CLI, '--help')
     block = out[out.index('{'):out.index('\n}') + 2]

@@ -93,6 +93,25 @@
       "description": "ページに生のメールアドレスを書いてよい理由（repo のガードが許している根拠。own-deliverable-route の persuade-rules.md の 5）。書かないときは連絡ページへのリンクにする",
       "properties": {"allowed": {"$ref": "#/$defs/text"}}
     },
+    "hero": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "最初の画面の項目（own-deliverable-route の types/<型>.md の `hero=required`。lp）。authority・offer は根拠の id（証拠の id・outline の facts の id・repo のパス・https の URL）か「対象外：理由」、cta_microcopy はボタンの隣の 1 行が頼る事実の id の並び（か「対象外：理由」）、ad_keywords は広告のキーワード（語は空白で区切る）。そろっているか・id が outline に実在するか・ページと合うかは outline_check が見る。ここでは形だけ見る",
+      "properties": {
+        "authority": {"$ref": "#/$defs/text"},
+        "offer": {"$ref": "#/$defs/text"},
+        "cta_microcopy": {"oneOf": [{"$ref": "#/$defs/text"}, {"type": "array", "items": {"$ref": "#/$defs/text"}}]},
+        "ad_keywords": {"type": ["array", "null"], "items": {"$ref": "#/$defs/text"}}
+      }
+    },
+    "ad_traffic": {"$ref": "#/$defs/text", "description": "有料の流入（広告）の種類（listing・display・social など）か、「対象外：理由」。有料なら hero.ad_keywords が要る（outline_check の hero-fields）"},
+    "trust_strip": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cue"],
+      "description": "trust-strip にだけ置く手がかり（根拠の id か「対象外：理由」）。hero.authority と同じにしない（outline_check の hero-trust-strip）",
+      "properties": {"cue": {"$ref": "#/$defs/text"}}
+    },
     "variant": {
       "type": ["object", "null"],
       "additionalProperties": false,

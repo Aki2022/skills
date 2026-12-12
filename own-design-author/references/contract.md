@@ -24,8 +24,9 @@ Python 3.10以上と、既存環境に導入済みの PyYAML / jsonschema（refe
 - `assets/`: ファイルのsha256から `assets.json` を生成する。別の手書き台帳を正典にしない。
 - `ux/approvals.yaml`（`ux/design/` の外、`ux/` の直下）: 人間確認を根拠にした行の配列。positioning・infoarch の承認も同じ台帳に入る。
 - `ux/judgments.json`（同じく `ux/` の直下）: 任意。doc証拠とn-a理由への保存済み確率判定、pinされたpolicy、評価用ラベルの有無。schema2は完全なcandidateとscoreを持ち、人間ラベルが無い時は明示的に精度未測定とする。高scoreは補助指摘、未登録・古い入力・不正台帳は出荷停止。
+- `ux/repo-checks.json`（同じく `ux/` の直下）: repo 自身の必須 check（CI が必須にしているもの）の宣言。argv の配列の `checks`、または理由つきの `none`。design の入力ではない（L0 のハッシュに入らない）。own-deliverable-route が、出荷の前に commit する木のクリーンな checkout で流し、受け取り証を要求する。形と流し方は own-deliverable-route の `references/outline-check.md`。置き場所は layer-paths の `repo_checks`。
 - `NOTICE`: JSON互換YAML、`sources` 配列。各参照のid / url / commit / license / copyright / editedを必須とする。`edited`は真偽値。
-- `tailwind.json`: 任意の生成設定。対象別content・宣言的plugin・tokenを参照するthemeを持つ。詳細は `web-validation.md`。
+- `tailwind.json`: 任意の生成設定。対象別content・宣言的plugin・tokenを参照するthemeを持つ。生成contentはビルド出力フォルダを否定globで除外し、行ごとの任意の `exclude`・`exclude_conventional` で調整する。詳細は `web-validation.md`。
 - `asset-exports.json`: `schema_version: 1` と `exports` 配列。各行にassets/以下のsourceとrepo相対targetsを置き、syncで配置、L1で実バイトを照合する。
 - `validation.json`: design-checkのL1/L2対象とviewport/scheme。詳細は `web-validation.md`。
 - `.resolved/tailwind.config.cjs`: 解決済みの色から生成するCommonJS設定。contentとSHA256はwebマニフェストのartifactsにも保存。

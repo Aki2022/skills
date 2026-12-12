@@ -136,8 +136,20 @@ def test_cli_prints_one_report_without_candidate_text(tmp_path):
 
 # --- bounded Jev acquisition ---
 
+def month_nearly_full_ledger(tmp_path, room):
+    """A ledger whose current UTC month has `room` judgments left under the monthly cap."""
+    import datetime
+    now = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    used = classify.monthly_cap() - room
+    path = tmp_path / 'usage/jev-usage.json'
+    path.parent.mkdir()
+    path.write_text(json.dumps({'schema_version': 1, 'attempted_judgments': used,
+                                'batches': [{'model': 'jev-1.13.0', 'questions': used, 'status': 'succeeded', 'at': now}]}), encoding='utf-8')
+    return path
+
+
 def usage_ledger(tmp_path, attempted=0):
-    path = tmp_path / 'usage/classification-usage.json'
+    path = tmp_path / 'usage/jev-usage.json'
     path.parent.mkdir()
     path.write_text(json.dumps({'schema_version': 1, 'attempted_judgments': attempted, 'batches': []}), encoding='utf-8')
     return path
@@ -218,7 +230,7 @@ def test_acquire_over_budget_fails_without_calling(repo, tmp_path):
     answers = tmp_path / 'answers'
     answers.mkdir()
     result = evaluate.run(repo, DATE, ['lp-municipal'], acquire={
-        'limit': 5, 'answers_dir': answers, 'execute': True, '_usage_path': usage_ledger(tmp_path, attempted=classify.MAX_JUDGMENTS - 2),
+        'limit': 5, 'answers_dir': answers, 'execute': True, '_usage_path': month_nearly_full_ledger(tmp_path, room=2),
         '_transport': lambda *a: pytest.fail('over budget call')})
     assert result['exit_code'] == 2 and 'IA_EVALUATE_ACQUIRE' in codes(result, 'fail')
     assert 'budget-exceeded' in result['acquisition']['error']

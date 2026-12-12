@@ -7,13 +7,49 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, cpSync
 import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { InputError } from './outline_lib.mjs';
-import { POLICY, JUDGES_PATH, CRITERIA_PATH, RUBRIC_PATH, readJson, norm, evaluateRun, findingKey, verifyHandout, elementProofIds, readSource, partName, stagedState, sectionOfFinding, loadFindingDispositions, isRecorded } from './judging_lib.mjs';
+import { POLICY, sha256, JUDGES_PATH, CRITERIA_PATH, RUBRIC_PATH, readJson, norm, evaluateRun, findingKey, verifyHandout, elementProofIds, readSource, partName, stagedState, sectionOfFinding, loadFindingDispositions, isRecorded } from './judging_lib.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SKILL = join(HERE, '..');
 const SCHEMA_PATH = join(SKILL, 'assets', 'judge-output.schema.json');
 const DEFAULT_TYPES = join(SKILL, 'references', 'types');
 const isStr = (v) => typeof v === 'string' && v.trim() !== '';
+const EXEC_POLICY_PATH = join(SKILL, '..', 'own-design-author', 'references', 'execution-policy.json');
+
+// ---- Jev の所見を、審査員への「見る場所」として渡す（精度が証明されるまで、所見ではなく目印）
+// claim_gate が書く jev-report.json を、render が pack に写している。無い・読めない・古い・走っていない のどれも、「0 件」とは書かない（Jev 未実行と伝える）。
+function advisoryPolicy() {
+  const a = JSON.parse(readFileSync(EXEC_POLICY_PATH, 'utf8')).claim_gate?.advisory;
+  const posInt = (v) => Number.isInteger(v) && v > 0;
+  if (!a || !posInt(a.handoff_max_pointers) || !posInt(a.handoff_text_chars) || !a.kind_labels || typeof a.kind_labels !== 'object' || !isStr(a.fallback_label))
+    throw new InputError('execution-policy.json の claim_gate.advisory に handoff_max_pointers・handoff_text_chars（正の整数）、kind_labels、fallback_label が要る');
+  return a;
+}
+
+export function jevHandoff(pack, ident) {
+  const path = join(pack, 'jev-report.json');
+  if (!existsSync(path)) return { state: 'absent', block: '', count: 0, omitted: 0, reason: 'jev-report.json が pack に無い（claim_gate の報告を、ページの隣に置いて render し直す）' };
+  let rep;
+  try { rep = JSON.parse(readFileSync(path, 'utf8')); } catch { return { state: 'unreadable', block: '', count: 0, omitted: 0, reason: 'jev-report.json を JSON として読めない' }; }
+  if (!rep || typeof rep !== 'object' || !Array.isArray(rep.findings)) return { state: 'unreadable', block: '', count: 0, omitted: 0, reason: 'jev-report.json に findings の配列が無い' };
+  if (rep.page_sha256 !== ident.content_sha256) return { state: 'stale', block: '', count: 0, omitted: 0, reason: 'jev-report.json は、このページの版の報告でない（古い）' };
+  if (rep.status === 'not-run' || rep.exit_code === 2) return { state: 'not-run', block: '', count: 0, omitted: 0, reason: isStr(rep.reason) ? rep.reason : 'Jev が走っていない' };
+  const pol = advisoryPolicy();
+  const open = rep.findings
+    .filter((f) => f && f.kind === 'jev' && f.state === 'open' && isStr(f.text))
+    .sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0) || String(a.id).localeCompare(String(b.id)));
+  if (!open.length) return { state: 'ok', block: '', count: 0, omitted: 0, reason: '' };
+  const cap = pol.handoff_max_pointers, shown = open.slice(0, cap), omitted = open.length - shown.length;
+  const cut = (t) => [...t.replace(/\s+/g, ' ').trim()].slice(0, pol.handoff_text_chars).join('');
+  const lines = shown.map((f) => `- 「${cut(f.text)}」— ${pol.kind_labels[f.code] ?? pol.fallback_label}`);
+  const block = [
+    '## Jev の参考（未検証）',
+    'これは、機械の読み手（Jev）が「見る場所」として挙げた文。Jev の精度はまだ証明されていないので、**所見として扱わない**。自分で画像とページを読んで、当たるかどうかを決める。挙がっていない所も、いつも通り見る。',
+    ...lines,
+    omitted ? `ほか ${omitted} 件は省いた（上限 ${cap} 件）。` : '',
+  ].filter(Boolean).join('\n');
+  return { state: 'ok', block, count: shown.length, omitted, reason: '' };
+}
 
 export function loadJudges(path = JUDGES_PATH) {
   const cfg = readJson(path, '審査員の設定（judges.json）');
@@ -28,6 +64,14 @@ function checkModels(cfg, roles) {
     if (!cfg.allowed_models.includes(j.model)) throw new InputError(`${role} のモデル「${j.model}」は許可された一覧（${cfg.allowed_models.join('・')}）に無い`);
     if (!Number.isInteger(j.runs) || j.runs < 1) throw new InputError(`${role} の runs が 1 以上の整数でない`);
   }
+}
+
+// One line of jobs.json: what to stand up, the exact one-line launch text (policy `launch`), and the sha256 of the prompt.md as written. The
+// judge copies that hash into echo.prompt_sha256; decide / verify compare it (judging_lib.mjs promptProblem). Call it after prompt.md is written.
+function jobOf({ id, role, model, folder, answer }) {
+  if (typeof POLICY.launch?.template !== 'string' || !POLICY.launch.template.includes('{{folder}}')) throw new InputError('judging-policy.json の launch.template（{{folder}} を含む 1 行）が無い');
+  const prompt = join(folder, 'prompt.md');
+  return { id, role, model, folder, prompt, answer, prompt_sha256: sha256(readFileSync(prompt)), launch: POLICY.launch.template.replaceAll('{{folder}}', folder) };
 }
 
 // {{名前}} を 1 回の走査で埋める（埋めた文の中の {{ }} は見ない）。埋める値が無い名前があれば止まる。
@@ -142,6 +186,7 @@ function detailInstruction(ident, n, via) {
 export function briefRun({ pack, out, handout = null, target = null, types = null, note = '', prev = null, judges = null, dispositions = null }) {
   const { key, ident } = checkPack(pack);
   const slice_note = sliceNote(ident);
+  const jev = jevHandoff(pack, ident);
   const { cfg, dir: cfgDir } = loadJudges(judges ?? JUDGES_PATH);
   const roles = Object.keys(cfg.judges).filter((r) => r !== 'vf');
   checkModels(cfg, roles);
@@ -183,7 +228,7 @@ export function briefRun({ pack, out, handout = null, target = null, types = nul
       const vars = {
         persona: j.persona, folder, answer_path: answer, role,
         detail_instruction: detailInstruction(ident, k.detail_index, via),
-        build_note: isStr(note) ? note.trim() : '', prior_findings: [priorBlock(role, prior, k.detail), changedBlock(st)].filter(Boolean).join('\n\n'), slice_note,
+        build_note: [isStr(note) ? note.trim() : '', jev.block].filter(Boolean).join('\n\n'), prior_findings: [priorBlock(role, prior, k.detail), changedBlock(st)].filter(Boolean).join('\n\n'), slice_note,
       };
       vars.common = fill(commonTemplate, vars, 'judge-prompts/_common.md');
       plan.push({ id, role, slot: n, j, folder, answer, prompt: fill(template, vars, j.prompt) });
@@ -207,13 +252,13 @@ export function briefRun({ pack, out, handout = null, target = null, types = nul
     copyFileSync(SCHEMA_PATH, join(p.folder, 'schema.json'));
     writeFileSync(join(p.folder, 'prompt.md'), p.prompt);
     writeFileSync(join(p.folder, 'answer-path.txt'), `${p.answer}\n`);      // 返事を書く場所は、この 1 つだけ（prompt.md にも同じ絶対パスがある）
-    jobs.push({ id: p.id, role: p.role, model: p.j.model, folder: p.folder, prompt: join(p.folder, 'prompt.md'), answer: p.answer });
+    jobs.push(jobOf({ id: p.id, role: p.role, model: p.j.model, folder: p.folder, answer: p.answer }));
   }
   writeFileSync(join(outAbs, 'jobs.json'), JSON.stringify(jobs, null, 2) + '\n');
   // 名簿：この巡で返事が要る役 × 回数。ここで決める。decide は名簿にある返事だけを数え、無い返事を役と回で報告する（黙って少ない採点で集計しない）。
-  const expected = plan.map((p) => ({ id: p.id, role: p.role, slot: p.slot, file: basename(p.answer) }));
+  const expected = plan.map((p) => ({ id: p.id, role: p.role, slot: p.slot, file: basename(p.answer), prompt_sha256: jobs.find((j) => j.id === p.id).prompt_sha256 }));
   writeFileSync(join(outAbs, 'roster.json'), JSON.stringify({ schema: 1, expected }, null, 2) + '\n');
-  return { jobs, out: outAbs };
+  return { jobs, out: outAbs, jev };
 }
 
 export function candidatesRun({ judging, pack, out, handout = null, repo = null, judges = null, prev = null, dispositions = [] }) {
@@ -265,7 +310,7 @@ export function candidatesRun({ judging, pack, out, handout = null, repo = null,
   copyNonce(pack, folder, 'vf');
   writeFileSync(join(folder, 'prompt.md'), prompt);
   mkdirSync(join(outAbs, 'answers'), { recursive: true });
-  const jobs = [{ id: 'vf-1', role: 'vf', model: j.model, folder, prompt: join(folder, 'prompt.md'), answer }];
+  const jobs = [jobOf({ id: 'vf-1', role: 'vf', model: j.model, folder, answer })];
   writeFileSync(join(outAbs, 'jobs.json'), JSON.stringify(jobs, null, 2) + '\n');
   return { count: cands.length, jobs, notes: e.notes };
 }

@@ -129,7 +129,7 @@ def test_green_fixture_passes_and_lists_the_page(pw_dir, work):
     assert all(a['id'] == 'act-1' and a['label'] == LABEL for a in d['actions'])
     assert d['proofs'][0] == {'section': 'a-top', 'text': '仮の文', 'source': 'src-1'}
     assert d['counts'] == {'sections': 4, 'actions': 4, 'proofs': 4, 'proposals': 0, 'samples': 0}
-    assert d['blockers'] == {'sample': 0, 'proposal': 0, 'core': 0, 'dead_action': 0, 'ungrounded_promise': 0, 'open_facts': 0}
+    assert d['blockers'] == {'sample': 0, 'proposal': 0, 'core': 0, 'dead_action': 0, 'ungrounded_promise': 0, 'open_facts': 0, 'repo_checks': 1}   # no --repo: the repo's own checks cannot be tied to a tree (test_repo_checks_gate.py)
     assert d['ok'] is True
 
 
@@ -137,7 +137,7 @@ def test_samples_and_proposals_are_counted_as_shipping_blockers_not_failures(pw_
     html = page_html(section_extra={'b-mid': '<p data-sample="true">見本</p><p data-proposal="true">提案の文</p><p data-sample="true">見本 2</p>'})
     rc, d, out = run_check(pw_dir, work, html)
     assert rc == 0, out
-    assert d['blockers'] == {'sample': 2, 'proposal': 1, 'core': 0, 'dead_action': 0, 'ungrounded_promise': 0, 'open_facts': 0}
+    assert d['blockers'] == {'sample': 2, 'proposal': 1, 'core': 0, 'dead_action': 0, 'ungrounded_promise': 0, 'open_facts': 0, 'repo_checks': 1}
     assert d['proposals'][0]['section'] == 'b-mid' and d['proposals'][0]['text'] == '提案の文'
     assert '出荷の前に止まる' in out
 
@@ -467,7 +467,7 @@ def test_template_is_in_the_supported_subset():
 
 def test_template_stays_short():
     content = [l for l in TEMPLATE.read_text(encoding='utf-8').splitlines() if l.strip() and not l.lstrip().startswith('#')]
-    assert len(content) <= 20
+    assert len(content) <= 23   # the 20 original lines plus the three one-line first-view fields (hero, ad_traffic, trust_strip)
 
 
 # ---------------------------------------------------------------- colour literals: where they may appear

@@ -23,8 +23,12 @@ model_digestはproviderと版付きmodel idの識別情報のdigestであり、�
 ## 保存形式と読み取り
 
 ux/judgments.jsonのschema3は、記録した時点のpolicy、rows、holdoutを持つ。共有の値（schema_version・model・theta・prompt_version）は今のpolicyと一致しなければならない。各行は記録した時点のpolicyで再計算して照合し、合わなければ改ざんとして拒否する。その種類のプロンプトが今のpolicyと違う行は、失効した行として何も覆わない（拒否はしない）。schema2は今のpolicy全体と一致する時だけ読む。
-rowsは`{"candidate": <check --include-candidatesの候補全体>, "score": <実回答>}`の配列。
-candidateの入力・文脈・全hashを再計算し、policyとの一致を確認する。scoreはNoulのYes確率で、説明不足を確定する値ではない。
+rowsは`{"candidate": <候補>, "score": <実回答>}`の配列。ledgerはリポジトリにコミットするので、**書き込む行は文面を持たない**（ページ・原文・文書の本文、節の本文、文脈の中身は保存しない）。
+保存する候補は`id`・`judgment_hash`・`span_hash`（本文のhash）・`context_hash`（文脈のhash）・`model_digest`・`prompt_version`・`prompt_digest`・`theta`と、`input: {kind, catalog_id, input_hash}`だけ。`input_hash`は入力全体（kind・id・本文・文脈）のhashで、migrate/refreshが「同じ入力を判定した」ことを確かめるのに使う。
+読む側は、文面なしの行を「今の入力から作った候補のjudgment_hash」で引く（本文は今のページ・原文から作り直す）ので、再利用・carry-over・precisionの測定・報告に本文は要らない。人が読む抜粋が要る時は、ページか原文から、そのhashに合う箇所を取り直す（台帳からは出せない）。ページの隣に書く報告（`jev-report.json`）はコミットしない前提なので、文の先頭を載せてよい。
+文面つきの行（以前の版が書いたもの）もそのまま読める。recorder（record・refresh・migrate）が次に書く時に、全行と、migration/refreshの証拠が持つ`previous_rows`から文面を落とす。判定（score）は落とさない。
+文面なしの行も、記録した時点のpolicyで再計算できる全部（hash・model・prompt・theta・id）を照合し、合わなければ改ざんとして拒否する。文面を持つフィールドが戻った行は受け付けない。
+文面ありの行は、候補の入力・文脈・全hashを再計算し、policyとの一致を確認する。scoreはNoulのYes確率で、説明不足を確定する値ではない。
 ラベルが無い場合は`"holdout": {"source": "unmeasured"}`を明示し、recall・誤検出率を作らない。
 実際の人間ラベルがある場合はsource: ownerとcases（id・positive・実score）を持ち、recall等を再計算する。
 旧schema1のhash/score行と正規のowner holdoutも読める。旧形式をラベルなしへ黙って変更しない。
@@ -42,8 +46,10 @@ python3 <skill>/scripts/judgment_run.py --candidates candidates.json --answers u
 
 checkが未承認mustでexit 2でも候補は取得できる。候補以外のcheck結果を合格扱いにしない。
 既定はdry-runで認証読取・通信・書込みなし。executeは別途許可された外部送信と従量予算内だけで使う。
-新しいSDK・認証設定を作らず、classify.pyと同じcatalog/classification-usage.jsonをlockして累計2,000判定を守る。
-既存使用量ファイルが無ければ停止する。CLIから別ファイルや上限増加を指定できない。
+新しいSDK・認証設定を作らず、classify.pyと同じ使用量台帳をlockして、暦月ごとの上限を守る。上限は `execution-policy.json` の `jev_usage.max_judgments_per_month` が唯一の出所で、コードに数を持たない。
+台帳は skills の外の、この machine 専用の置き場にある（`${XDG_STATE_HOME:-$HOME/.local/state}/own-design-author/jev-usage.json`。環境変数 `JEV_USAGE_LEDGER` で変える。無ければ作る）。skills のtreeの中を指す値は拒否する。旧 `catalog/classification-usage.json` はもう書かない・読まない（履歴の記録として残るだけ）。
+月は UTC の暦月。各batchは予約時の時刻（`at`）を持ち、当月の合計は当月の `at` を持つbatchの件数。`at` を持たない旧い台帳の件数（`undated_attempted_judgments`）は報告するが、どの月にも数えない（累計 `attempted_judgments` は参考値）。形の壊れた `at` は拒否する。
+通信前の確認は「当月の件数＋この回の選択件数」が上限以内か。越えるなら 1 件も送らず `budget-exceeded`（未実行・exit 2。合格ではない）。CLIから上限を上げられない（`--max-judgments` は下げるだけ）。台帳を明示する時（`--usage-ledger`）、judgment_run は既存ファイルだけを受ける（打ち間違いで空の台帳＝上限のやり直しにならないように）。
 10問/16,000文字以内に分割し、通信前に問数を予約する。失敗や未検証回答も予約数を消費し、自動再試行しない。
 小規模試行後の実使用量に基づいて残りを見積もる。usage_derived_usdは使用量と設定単価からの計算で、請求額・金額上限ではない。
 成功バッチごとに保存し、同じcandidate/policyの回答は再取得しない。入力・policy変更、破損した回答、symlink、対象0件は拒否する。

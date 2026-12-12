@@ -65,7 +65,7 @@ def errors_with(result, word):
 
 # ---- 1. flag-gated: a repository without the switch is untouched ----
 
-GOLDEN_OFF_MANIFEST = '9bc93799b1ef5092ffbf76f31f55dc65110edb86ee1a42f2e117a50272de518b'  # re-taken on purpose when claim/page prompts joined judgment-policy.json (only `judgment_policy_sha256` moved)
+GOLDEN_OFF_MANIFEST = '2fc689abf94dcd562b1afc97b4a2e29bfa349a890bd173b0bbfb7f76934557c0'  # re-taken on purpose when the generated Tailwind content gained its output-folder negations (only the `tailwind.config.cjs` artifact's `content` and `sha256` moved, checked by diffing the whole manifest before and after), and earlier when claim/page prompts joined judgment-policy.json, and again when the merged claim-unsupported-overclaim prompt joined it (only `judgment_policy_sha256` moved, checked by diffing the whole manifest before and after)
 
 
 def test_without_the_switch_the_manifest_is_the_one_the_skill_always_built(project):

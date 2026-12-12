@@ -173,16 +173,29 @@ def test_an_edited_sentence_is_uncached_so_without_execute_it_is_not_run(tmp_pat
     assert rc == 2 and json.loads(out)['status'] == 'not-run' and '未測定' in err
 
 
-def test_a_high_score_blocks_and_a_recorded_reason_releases_it(tmp_path, repo):
+def test_a_high_jev_score_is_advisory_it_informs_and_does_not_block(tmp_path, repo):
     page = write_page(tmp_path)
     cs = tmp_path / 'set.json'
     gate('page', page, '--repo', repo, '--emit-set', cs)
     prefill(cs, repo, scores={'page-absolute-wording': 0.9})
     rc, out, err = gate('page', page, '--repo', repo)
+    data = json.loads(out)
+    flags = [f for f in data['flags'] if f['state'] == 'open']
+    assert rc == 0 and data['status'] == 'advisory' and data['open'] == 0 and data['open_advisory'] == len(flags) > 0, err
+    assert all(f['code'] == 'page-absolute-wording' and f['blocking'] is False for f in flags)
+    assert '参考' in err and '止めない' in err and 'bound_sha256' not in err
+
+
+def test_a_mechanical_flag_blocks_and_a_recorded_reason_releases_it(tmp_path, repo):
+    page = write_page(tmp_path, '<p data-proof="docs/trial.md#terms">無料の試用期間は30日間です。</p>')
+    rc, out, err = gate('page', page, '--repo', repo)
     flags = [f for f in json.loads(out)['flags'] if f['state'] == 'open']
-    assert rc == 1 and flags and all(f['code'] == 'page-absolute-wording' for f in flags) and 'bound_sha256' in err
-    records = [{'id': f['id'], 'title': f['text'], 'state': 'accepted', 'reason': '比較の基準を本文で示している', 'bound_sha256': f['bound_sha256']} for f in flags]
+    assert rc == 1 and flags and all(f['code'] == 'number-not-in-source' and f['blocking'] for f in flags) and 'bound_sha256' in err
+    records = [{'id': f['id'], 'title': f['text'], 'state': 'accepted', 'reason': '30 日は別の契約の条件で、本文で示している', 'bound_sha256': f['bound_sha256']} for f in flags]
     (tmp_path / 'jev-dispositions.json').write_text(json.dumps({'schema': 1, 'dispositions': records}), encoding='utf-8')
+    cs = tmp_path / 'set.json'
+    gate('page', page, '--repo', repo, '--emit-set', cs)
+    prefill(cs, repo)
     rc, out, err = gate('page', page, '--repo', repo)
     assert rc == 0 and json.loads(out)['open'] == 0, err
 
@@ -210,6 +223,7 @@ def test_a_key_file_in_home_is_never_read_by_the_default_test_environment(tmp_pa
     (home / '.config/typesafe').mkdir(parents=True)
     (home / '.config/typesafe/api-key').write_text('canary-not-a-real-key', encoding='utf-8')
     python = subprocess.run(['sh', str(SKILLS / 'own-design-author/scripts/dependency-python')], capture_output=True, text=True, env=env()).stdout.strip()
+    subprocess.run(['git', 'init', '-q', str(repo)], check=True)    # the ledger preflight needs a git repo; without one the run stops before the key is ever looked up
     rc, out, err = gate('page', write_page(tmp_path), '--repo', repo, '--execute', '--usage-ledger', tmp_path / 'usage.json',
                         environ=env(HOME=str(home), CLAIM_GATE_PYTHON=python))    # the interpreter is found with the real HOME, then HOME moves
     assert rc == 2 and 'auth-unavailable' in json.loads(out or '{}').get('reason', err)
@@ -247,9 +261,168 @@ def test_an_open_flag_whose_record_does_not_fit_says_why_in_the_report(tmp_path,
     page = write_page(tmp_path)
     cs = tmp_path / 'set.json'
     gate('page', page, '--repo', repo, '--emit-set', cs)
-    prefill(cs, repo, scores={'page-absolute-wording': 0.9})
+    page = write_page(tmp_path, '<p data-proof="docs/trial.md#terms">無料の試用期間は30日間です。</p>')
     flags = [f for f in json.loads(gate('page', page, '--repo', repo)[1])['flags'] if f['state'] == 'open']
     records = [{'id': f['id'], 'title': f['text'], 'state': 'accepted', 'reason': '理由', 'bound_sha256': '0' * 64} for f in flags]
     (tmp_path / 'jev-dispositions.json').write_text(json.dumps({'schema': 1, 'dispositions': records}), encoding='utf-8')
     rc, out, err = gate('page', page, '--repo', repo)
     assert rc == 1 and '記録の bound_sha256 が今の文・根拠と違う' in err
+
+
+# ---- the redesign, end to end ----
+
+BUTTONS = ('<section data-section="hero"><p>小さな医院を営む方へ</p><button class="cta">14 日間無料で試す</button>'
+           '<div role="button">資料を 3 分で請求</div><p>14日間は無料です。<a href="#t">料金の詳しい条件はこちら</a></p></section>')
+
+
+def test_a_button_a_link_label_and_a_role_button_are_interactive_labels_and_a_paragraph_is_not(tmp_path, repo):
+    items = {i['text']: i for i in emit(tmp_path, 'page', write_page(tmp_path, BUTTONS), '--repo', repo)['items']}
+    assert items['14 日間無料で試す']['interactive'] is True
+    assert items['資料を 3 分で請求']['interactive'] is True
+    assert items['小さな医院を営む方へ']['interactive'] is False
+    assert items['14日間は無料です。']['interactive'] is False, 'a sentence in a paragraph is a sentence, even when the paragraph holds a link'
+
+
+# A control's text is never asked the dropped-condition / absolute-wording questions, whatever words it holds and wherever it sits:
+# the answer is decided per character of text, not per block (a link next to other text shares its block with that text).
+CTA_PAGE = ('<section data-section="a"><div class="row"><span>今なら無料。</span><a class="btn" href="#x">無料で申し込む</a></div></section>'
+            '<section data-section="b"><div><a class="btn" href="#x">無料で申し込む</a> <small>※お申し込みの前にご確認ください</small></div></section>'
+            '<section data-section="c"><p>まずは<a href="#x">無料で申し込む</a></p></section>'
+            '<section data-section="d"><div data-action="act-1"><span>無料で申し込む</span></div></section>'
+            '<section data-section="e"><div data-cta><span>無料で試す</span></div></section>'
+            '<section data-section="f"><p>詳しくは<a href="#x">料金のページ</a>をご覧ください。</p></section>'
+            '<section data-section="g"><form><input type="submit" value="無料で申し込む"><input type="button" value="無料で試す"></form></section>')
+
+
+def questions_asked(tmp_path, repo, html):
+    """-> {text: [page kinds the planner would ask]} for a page, with no model (claim_judge.plan on the collected set)."""
+    import claim_judge
+    items = emit(tmp_path, 'page', write_page(tmp_path, html), '--repo', repo)['items']
+    cfg = claim_judge.policy()
+    class _L:    # only the kinds matter here
+        @staticmethod
+        def candidate(kind, ident, text, ctx, policy=None):
+            return (kind, text)
+    out, _ = claim_judge.plan(items, 'page', _L, {}, cfg)
+    asked = {}
+    for (kind, text), _flag in out:
+        asked.setdefault(text, []).append(kind)
+    return items, asked
+
+
+def condition_questions(asked):
+    return {t: k for t, k in asked.items() if 'page-dropped-condition' in k or 'page-absolute-wording' in k}
+
+
+def test_the_text_of_a_control_is_never_asked_a_condition_question_whatever_its_words(tmp_path, repo):
+    items, asked = questions_asked(tmp_path, repo, f'<html><body>{CTA_PAGE}</body></html>')
+    wrong = {t for t in condition_questions(asked) if '申し込む' in t or '無料で試す' in t}
+    assert not wrong, f'condition questions asked of control text: {wrong}'
+
+
+def test_a_short_offer_line_beside_a_button_is_still_asked_because_its_conditions_may_be_elsewhere(tmp_path, repo):
+    _, asked = questions_asked(tmp_path, repo, f'<html><body>{CTA_PAGE}</body></html>')
+    assert 'page-dropped-condition' in asked['今なら無料。'] and 'page-absolute-wording' in asked['今なら無料。']
+
+
+def test_an_outline_marked_cta_is_a_control_even_inside_a_plain_element(tmp_path, repo):
+    items = emit(tmp_path, 'page', write_page(tmp_path, f'<html><body>{CTA_PAGE}</body></html>'), '--repo', repo)['items']
+    by_section = {i['section']: i for i in items}
+    assert by_section['d']['interactive'] is True and by_section['e']['interactive'] is True
+
+
+def test_a_sentence_that_holds_a_link_keeps_its_words_outside_the_link_for_the_question(tmp_path, repo):
+    items, asked = questions_asked(tmp_path, repo, '<html><body><section data-section="a"><p>14日間は無料です。<a href="#t">条件はこちら</a></p></section></body></html>')
+    assert 'page-dropped-condition' in asked['14日間は無料です。']
+
+
+def test_a_link_that_is_the_whole_block_is_a_label(tmp_path, repo):
+    items = emit(tmp_path, 'page', write_page(tmp_path, '<ul><li><a href="/p">料金のご案内を見る</a></li></ul>'), '--repo', repo)['items']
+    assert [i['interactive'] for i in items] == [True]
+
+
+def test_the_interactive_tags_come_from_the_policy(tmp_path, repo, monkeypatch):
+    import re
+    policy = SKILLS / 'own-design-author/references/execution-policy.json'
+    doc = json.loads(policy.read_text(encoding='utf-8'))
+    assert doc['claim_gate']['interactive_tags'] == ['a', 'button'] and doc['claim_gate']['interactive_roles'] == ['button', 'link']
+    src = (SCRIPTS / 'claim_gate.mjs').read_text(encoding='utf-8')
+    assert not re.search(r"""['"]button['"]\s*,\s*['"]a['"]|\[\s*['"]a['"]\s*,\s*['"]button""", src.replace('"button",\n  "br"', '')), 'the tag list must not be a literal in the collector'
+
+
+def test_the_run_writes_a_report_beside_the_page_that_names_the_page_it_judged(tmp_path, repo):
+    import hashlib
+    page = write_page(tmp_path)
+    cs = tmp_path / 'set.json'
+    gate('page', page, '--repo', repo, '--emit-set', cs)
+    prefill(cs, repo, scores={'page-absolute-wording': 0.9})
+    rc, out, err = gate('page', page, '--repo', repo)
+    report = json.loads((tmp_path / 'jev-report.json').read_text(encoding='utf-8'))
+    assert rc == 0 and report['page_sha256'] == hashlib.sha256(page.read_bytes()).hexdigest() and report['mode'] == 'page'
+    assert report['status'] == 'advisory' and report['exit_code'] == 0
+    assert report['findings'] and all(f['code'] == 'page-absolute-wording' and f['state'] == 'open' and f['blocking'] is False for f in report['findings'])
+    assert {'id', 'text', 'score'} <= set(report['findings'][0])
+
+
+def test_a_run_that_did_not_run_still_writes_a_report_that_says_why(tmp_path, repo):
+    page = write_page(tmp_path)
+    rc, out, err = gate('page', page, '--repo', repo)            # nothing cached, no --execute
+    report = json.loads((tmp_path / 'jev-report.json').read_text(encoding='utf-8'))
+    assert rc == 2 and report['status'] == 'not-run' and report['exit_code'] == 2 and report['reason'] and report['findings'] == []
+
+
+def test_the_report_goes_where_report_says(tmp_path, repo):
+    page = write_page(tmp_path)
+    where = tmp_path / 'elsewhere' / 'r.json'
+    where.parent.mkdir()
+    gate('page', page, '--repo', repo, '--report', where)
+    assert where.exists() and not (tmp_path / 'jev-report.json').exists()
+
+
+def test_an_input_error_still_leaves_a_not_run_report_not_a_stale_one(tmp_path, repo):
+    page = write_page(tmp_path)
+    (tmp_path / 'jev-report.json').write_text(json.dumps({'schema': 1, 'status': 'clean', 'exit_code': 0}), encoding='utf-8')
+    rc, _, _ = gate('page', page, '--repo', tmp_path / 'no-such-repo')
+    report = json.loads((tmp_path / 'jev-report.json').read_text(encoding='utf-8'))
+    assert rc == 2 and report['status'] == 'not-run'
+
+
+def test_the_report_names_what_was_left_out_of_jev(tmp_path, repo):
+    page = write_page(tmp_path, BUTTONS)
+    cs = tmp_path / 'set.json'
+    gate('page', page, '--repo', repo, '--emit-set', cs)
+    prefill(cs, repo)
+    rc, out, err = gate('page', page, '--repo', repo)
+    data = json.loads(out)
+    assert rc == 0 and data['jev_skipped']['interactive_label'] == 3 and data['jev_skipped']['no_offer_or_claim'] == 1    # the link in the paragraph is a label too: its policy word 料金 was the defect
+    assert 'Jev に送らなかった' in err and 'jev_skipped' in json.loads((tmp_path / 'jev-report.json').read_text(encoding='utf-8'))
+
+
+def test_a_claim_that_cites_code_is_reported_as_skipped_and_still_checked_mechanically(tmp_path, repo):
+    (repo / 'src').mkdir()
+    (repo / 'src/service.ts').write_text('export const TRIAL_DAYS = 14;\n', encoding='utf-8')
+    claims = tmp_path / 'claims.json'
+    claims.write_text(json.dumps({'schema': 1, 'scope': 'o', 'claims': [
+        {'id': 'c-code', 'text': '無料の試用は 14 日間です', 'proofs': ['src/service.ts']},
+        {'id': 'c-doc', 'text': '無料の試用期間は 14 日間です', 'proofs': ['docs/trial.md#terms']}]}), encoding='utf-8')
+    cs = tmp_path / 'set.json'
+    gate('outline', '--claims', claims, '--repo', repo, '--emit-set', cs)
+    prefill(cs, repo)
+    rc, out, err = gate('outline', '--claims', claims, '--repo', repo)
+    data = json.loads(out)
+    assert rc == 0 and [s['id'] for s in data['jev_skipped']['code_source']] == ['c-code'] and 'コード' in err
+    bad = tmp_path / 'bad.json'
+    bad.write_text(json.dumps({'schema': 1, 'scope': 'o', 'claims': [{'id': 'c-code', 'text': '無料の試用は 30 日間です', 'proofs': ['src/service.ts']}]}), encoding='utf-8')
+    rc, out, err = gate('outline', '--claims', bad, '--repo', repo)
+    assert rc == 1 and json.loads(out)['flags'][0]['code'] == 'number-not-in-source'
+
+
+def test_an_unresolved_url_cleared_by_a_co_cited_source_is_named_not_hidden(tmp_path, repo):
+    html = '<p data-proof="docs/trial.md#terms https://example.test/terms">無料の試用期間は14日間です。</p>'
+    page = write_page(tmp_path, html)
+    cs = tmp_path / 'set.json'
+    gate('page', page, '--repo', repo, '--emit-set', cs)
+    prefill(cs, repo)
+    rc, out, err = gate('page', page, '--repo', repo)
+    data = json.loads(out)
+    assert rc == 0 and data['cleared_unresolved'][0]['refs'] == ['https://example.test/terms'] and 'https://example.test/terms' in err

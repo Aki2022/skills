@@ -5,12 +5,20 @@ locally; nothing here ships real cases. The questions asked are the ones `claim_
 span (same prompt, context and judgment hash), so what is measured is what the gate asks. Answers are cached by judgment hash
 in a sidecar file beside the key (`<key>.judgments.json`); this module never reads or writes a product's judgment ledger.
 
-Answer key (schema 1): {"schema": 1, "pairs": [{"id", "claim", "span", "label"}]}. `label` is the truth about the claim
-against the span: `supports`, `contradicts`, `says_nothing` (the span does not say it) or `overclaim` (stronger or wider than
-the span). Per claim kind a pair is positive when its label is that kind's (contradicted <- contradicts, unsupported <-
-says_nothing, overclaim <- overclaim); every other label is negative. `any` pools the three kinds: positive is every label but
-`supports`, flagged is any kind at or above theta. A kind with no positive or no negative label is "unmeasurable" (null, never a
-number), and the exit code says so.
+Answer key (schema 1): {"schema": 1, "labeled_by"?, "pairs": [{"id", "claim", "span", "label", "labeled_by"?}]}. `label` is the
+truth about the claim against the span: `supports`, `contradicts`, `says_nothing` (the span does not say it) or `overclaim`
+(stronger or wider than the span). Per claim kind a pair is positive when its label is that kind's (contradicted <- contradicts,
+unsupported-overclaim <- says_nothing or overclaim: the two were one kind in practice, see claim_judge); every other label is
+negative. `any` pools the kinds: positive is every label but `supports`, flagged is any kind at or above theta. A kind with no
+positive or no negative label is "unmeasurable" (null, never a number), and the exit code says so.
+
+`labeled_by` says who gave the label: `person` or `ai` (a pair's own value wins over the key's; none at all is "unspecified"). A
+measurement is provisional unless EVERY pair is labelled by a person: ai-labelled or unsaid labels give numbers that are worth
+looking at and never a reason to promote a kind (claim_judge.promoted_kinds recounts the labels and refuses anything else).
+
+The result is also the evidence file that backs a kind in the policy's `blocking_kinds`: save the JSON as
+`<evidence_dir>/<kind>.json`. It carries the labels' count, the model, theta, the question design and the kind's prompt hash,
+so a measurement of another question cannot be passed off as this one.
 
 Exit codes: 0 measured; 1 at least one kind unmeasurable; 2 not run (bad key file, no API key, service down, over the per-run
 ceiling, uncached judgments without --execute). 2 is never a number.
@@ -28,7 +36,8 @@ import claim_judge as cj
 import judge
 
 LABELS = ('supports', 'contradicts', 'says_nothing', 'overclaim')
-POSITIVE_LABEL = {'claim-contradicted': 'contradicts', 'claim-unsupported': 'says_nothing', 'claim-overclaim': 'overclaim'}
+POSITIVE_LABELS = {'claim-contradicted': ('contradicts',), 'claim-unsupported-overclaim': ('says_nothing', 'overclaim')}
+LABELLERS = ('person', 'ai')
 SCOPE = 'precision'
 SIDECAR_SUFFIX = '.judgments.json'
 
@@ -38,12 +47,15 @@ def _not_run(reason, **extra):
 
 
 def read_key(path):
+    """-> [pair], each with `labeled_by` resolved to person / ai / unspecified."""
     try:
         doc = json.loads(Path(path).read_text(encoding='utf-8'))
     except (OSError, json.JSONDecodeError) as exc:
         raise cj.NotRun(f'答え合わせの key を読めない: {exc}') from None
     if not isinstance(doc, dict) or doc.get('schema') != 1 or not isinstance(doc.get('pairs'), list) or not doc['pairs']:
         raise cj.NotRun('answer key の形が違う（schema 1 と、1 件以上の pairs が要る。0 件は測れない）')
+    if 'labeled_by' in doc and doc['labeled_by'] not in LABELLERS:
+        raise cj.NotRun(f'key の labeled_by は {" / ".join(LABELLERS)} のどちらか（{doc["labeled_by"]!r}）。ラベルを付けたのが誰かを偽らない')
     seen = set()
     for p in doc['pairs']:
         if not isinstance(p, dict):
@@ -57,7 +69,9 @@ def read_key(path):
         for field in ('claim', 'span'):
             if not isinstance(p.get(field), str) or not p[field].strip():
                 raise cj.NotRun(f'{pid}: {field} が空')
-    return doc['pairs']
+        if 'labeled_by' in p and p['labeled_by'] not in LABELLERS:
+            raise cj.NotRun(f'{pid}: labeled_by は {" / ".join(LABELLERS)} のどちらか（{p["labeled_by"]!r}）。ラベルを付けたのが誰かを偽らない')
+    return [{**p, 'labeled_by': p.get('labeled_by', doc.get('labeled_by', 'unspecified'))} for p in doc['pairs']]
 
 
 def _read_cache(path):
@@ -84,10 +98,11 @@ def _ask(pending, jl, pol, usage_path, transport):
     what was already paid for through `partial` (the caller keeps it)."""
     jr = judge._jr()
     api = jr.api
-    usage = Path(usage_path) if usage_path else Path(jr.USAGE)
-    if not usage.exists():
-        usage.parent.mkdir(parents=True, exist_ok=True)
-        usage.write_text(json.dumps({'schema_version': 1, 'attempted_judgments': 0, 'batches': []}), encoding='utf-8')
+    try:
+        usage = Path(usage_path) if usage_path else api.default_usage_path()
+        api.ensure_ledger(usage)
+    except api.ClassificationError as exc:
+        return {}, f'Jev を呼べない（{exc}。使用量の台帳を用意できない）'
     got, failure = {}, None
     with tempfile.TemporaryDirectory(prefix='claim-precision-') as tmp:
         work = Path(tmp).resolve()
@@ -115,7 +130,7 @@ def _rates(tp, fp, fn, tn):
 
 def _measure(key_path, execute, usage_path, transport, cache_path):
     pairs = read_key(key_path)
-    cfg = cj.policy()
+    cfg = {**cj.policy(), 'code_source_extensions': []}   # measure the question for every pair: a key's span is not a code file to skip
     jl = judge._jl()
     pol = jl.load_policy()
     items = [{'id': p['id'], 'text': p['claim'], 'sources': [{'ref': p['id'], 'text': p['span']}]} for p in pairs]
@@ -151,9 +166,11 @@ def _measure(key_path, execute, usage_path, transport, cache_path):
     label = {p['id']: p['label'] for p in pairs}
     out_kinds = {}
     for kind in cj.CLAIM_KINDS:
-        pos = {i for i, lab in label.items() if lab == POSITIVE_LABEL[kind]}
+        pos = {i for i, lab in label.items() if lab in POSITIVE_LABELS[kind]}
         neg = set(label) - pos
         row = _rates(len(pos & flagged[kind]), len(neg & flagged[kind]), len(pos - flagged[kind]), len(neg - flagged[kind]))
+        row['positives'] = len(pos)
+        row['prompt_sha256'] = jl.prompt_digest(pol, kind)
         row['false_positives'] = sorted(neg & flagged[kind])
         row['misses'] = sorted(pos - flagged[kind])
         out_kinds[kind] = row
@@ -163,9 +180,17 @@ def _measure(key_path, execute, usage_path, transport, cache_path):
     row = _rates(len(pos & any_flag), len(neg & any_flag), len(pos - any_flag), len(neg - any_flag))
     row['false_positives'], row['misses'] = sorted(neg & any_flag), sorted(pos - any_flag)
     out_kinds['any'] = row
+    row['positives'] = len(pos)
     measurable = all(r['measurable'] for r in out_kinds.values())
-    return {'status': 'measured' if measurable else 'unmeasurable', 'exit_code': 0 if measurable else 1, 'theta': theta,
-            'model': pol['model'], 'pairs': len(pairs), 'budget': budget, 'kinds': out_kinds, 'cache': cache_path.name}
+    labels = {who: sum(p['labeled_by'] == who for p in pairs) for who in (*LABELLERS, 'unspecified')}
+    provisional = labels['person'] != len(pairs)
+    out = {'status': 'measured' if measurable else 'unmeasurable', 'exit_code': 0 if measurable else 1, 'theta': theta,
+           'model': pol['model'], 'question_design': cj.QUESTION_DESIGN, 'pairs': len(pairs), 'labels': labels, 'provisional': provisional,
+           'budget': budget, 'kinds': out_kinds, 'cache': cache_path.name}
+    if provisional:
+        out['provisional_reason'] = (f'ラベルのうち person が付けたのは {labels["person"]}/{len(pairs)} 件（AI {labels["ai"]}・不明 {labels["unspecified"]}）。'
+                                     'この数は参考で、種類を昇格する根拠にならない（全部の pair を人が付けた key で測り直す）')
+    return out
 
 
 def measure(key_path, *, execute=False, usage_path=None, transport=None, cache_path=None):
@@ -182,7 +207,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('--key', required=True, help='answer key JSON (schema 1): labelled claim x span pairs, written by the product session')
     p.add_argument('--execute', action='store_true', help='ask Jev for judgments the cache lacks (otherwise: not run)')
-    p.add_argument('--usage-ledger', help='usage ledger path (default: own-design-author catalog/classification-usage.json)')
+    p.add_argument('--usage-ledger', help='usage ledger path (default: per-machine state outside the skills tree, ${XDG_STATE_HOME:-~/.local/state}/own-design-author/jev-usage.json; JEV_USAGE_LEDGER overrides). The cap is per calendar month (UTC), set in execution-policy.json')
     p.add_argument('--cache', help='judgment cache path (default: <key>.judgments.json beside the key)')
     args = p.parse_args(argv)
     out = measure(args.key, execute=args.execute, usage_path=args.usage_ledger, cache_path=args.cache)

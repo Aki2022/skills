@@ -24,7 +24,7 @@ from test_outline_check import SCRIPTS, SKILL, node, mod_eval, page_html, pw_dir
 KIT = SCRIPTS / 'judging_kit.mjs'
 POLICY = json.loads((SKILL / 'assets' / 'judging-policy.json').read_text(encoding='utf-8')) if (SKILL / 'assets' / 'judging-policy.json').exists() else {}
 ROLES = ('ad', 'mk', 'tg', 'r1')
-ITEMS = {'ad': [f'A{i}' for i in range(1, 7)], 'mk': [f'M{i}' for i in range(1, 10)], 'tg': [f'T{i}' for i in range(1, 7)]}
+ITEMS = {'ad': [f'A{i}' for i in range(1, 7)], 'mk': [f'M{i}' for i in range(1, 10)], 'tg': [f'T{i}' for i in range(1, 8)]}
 SECTIONS = ['hero', 'problem', 'proof']
 PAGE_TEXT = '仮の見出し 小さな店の在庫確認が早くなります。 導入した店舗では確認時間が半分以下になりました。 無料で試せます。 見本 画面の例です。 申し込む'
 OVERCLAIM_QUOTE = '導入した店舗では確認時間が半分以下になりました'
@@ -33,6 +33,13 @@ SOURCE_QUOTE = '確認時間は平均 40% 短くなった'
 
 
 # ---------------------------------------------------------------- fixture builders (no browser)
+
+
+def vf_echo(vf, nonce):
+    """The echo a verifier writes: its nonce, and the sha256 of its prompt.md (candidates records it in jobs.json; a verifier reads it off the file)."""
+    jobs = json.loads((Path(vf) / 'jobs.json').read_text(encoding='utf-8')) if (Path(vf) / 'jobs.json').exists() else []
+    return {'nonce': nonce, **({'prompt_sha256': jobs[0]['prompt_sha256']} if jobs and jobs[0].get('prompt_sha256') else {})}
+
 
 class Run:
     """One judging run on disk: base/pack (coordinator files) and base/judging (judge files), plus a tiny repo."""
@@ -118,7 +125,7 @@ class Run:
         cands = json.loads((vf / 'vf-1' / 'candidates.json').read_text(encoding='utf-8'))['candidates']
         rulings = [dict({'id': c['id'], 'ruling': ruling, 'rule': 'stronger', 'reason': 'x'}, **({'source_quote': c['source_quote']} if c['source_quote'] else {})) for c in cands]
         (vf / 'answers').mkdir(parents=True, exist_ok=True)
-        (vf / 'answers' / 'vf-1.json').write_text(json.dumps({'role': 'vf', 'echo': {'nonce': key['roles']['vf']['nonce']}, 'rulings': rulings}, ensure_ascii=False), encoding='utf-8')
+        (vf / 'answers' / 'vf-1.json').write_text(json.dumps({'role': 'vf', 'echo': vf_echo(vf, key['roles']['vf']['nonce']), 'rulings': rulings}, ensure_ascii=False), encoding='utf-8')
         return vf
 
     def decide(self, *extra, check=None):
@@ -146,7 +153,7 @@ def overclaim(**kw):
     return f
 
 
-THREE_WITH_TWO_2S = {'ad': [3, 3, 3, 3, 2, 2], 'mk': [3, 3, 3, 3, 3, 3, 3, 2, 2], 'tg': [3, 3, 3, 3, 2, 2]}   # the observed profile: 7 of 9 are 3, two are 2
+THREE_WITH_TWO_2S = {'ad': [3, 3, 3, 3, 2, 2], 'mk': [3, 3, 3, 3, 3, 3, 3, 2, 2], 'tg': [3, 3, 3, 3, 3, 2, 2]}   # the observed profile (T7 was added 2026-12-12: a 3 here): the low two stay two
 
 
 def reference_set(path, entries):
@@ -210,7 +217,7 @@ def test_high_scores_do_not_make_a_page_with_a_confirmed_finding_ready(tmp_path)
 
 def test_low_scores_alone_do_not_decide_a_pass_or_a_fail(tmp_path):
     # ordinary items only: the gate items (policy below_standard.items: A1, M8) are covered in test_round5
-    run = Run(tmp_path / 'run').full({'ad': [3] + [1] * 5, 'mk': [2] * 9, 'tg': [2] * 6})   # the advisory profile is poor; no evidenced finding
+    run = Run(tmp_path / 'run').full({'ad': [3] + [1] * 5, 'mk': [2] * 9, 'tg': [2] * 7})   # the advisory profile is poor; no evidenced finding
     rc, d, text = run.decide()
     assert d['verdict'] == 'ready' and rc == 0, text
     assert all(d['roles'][r]['profile']['below_advisory'] for r in ('ad', 'mk', 'tg'))
@@ -931,7 +938,7 @@ def test_a_real_render_with_one_claim_wider_than_its_source_decides_not_ready_wi
     assert rc == 0, so + se
     nonce = json.loads((run.pack / 'echo-key.json').read_text(encoding='utf-8'))['roles']['vf']['nonce']
     (vf / 'answers').mkdir(exist_ok=True)
-    (vf / 'answers' / 'vf-1.json').write_text(json.dumps({'role': 'vf', 'echo': {'nonce': nonce}, 'rulings': [{'id': 'c-001', 'ruling': 'upheld', 'rule': 'wider', 'reason': 'x', 'source_quote': SOURCE_QUOTE}]}, ensure_ascii=False), encoding='utf-8')
+    (vf / 'answers' / 'vf-1.json').write_text(json.dumps({'role': 'vf', 'echo': vf_echo(vf, nonce), 'rulings': [{'id': 'c-001', 'ruling': 'upheld', 'rule': 'wider', 'reason': 'x', 'source_quote': SOURCE_QUOTE}]}, ensure_ascii=False), encoding='utf-8')
     rc, d, text = run.decide('--verify', vf)
     assert rc == 1 and d['verdict'] == 'not-ready' and d['confirmed_findings'][0]['basis'] == ['verified'], text
     assert d['confirmed_findings'][0]['quote'] == '見出し a-top 仮の文' and d['confirmed_findings'][0]['source'] == 'p-001'

@@ -10,6 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import layer_paths as lp
+from layer_testkit import hero_block
 from design_author import check_design, init_design, migrate_design, value_hash
 from dtcg import resolve_tokens
 from classify import load_policy, classify_response
@@ -503,7 +504,7 @@ def test_real_l2_palette_empty_targets_and_layout_regression(project, tmp_path):
               '<style>body{background:white;font:16px/1.5 sans-serif}'
               '*{color:black;border-color:black;outline-color:black;text-decoration-color:black;'
               'background-color:transparent;border-radius:0}body{background-color:white}'
-              '</style></head><body><main><h1>Fixture</h1><p>Readable fixture text.</p>'
+              '</style></head><body><main>' + hero_block('Fixture') + '<p>Readable fixture text.</p>'
               '</main></body></html>')
     script = SKILL.parent / 'own-web-build/scripts/measure_render.mjs'
     def measure(source, html, name):
@@ -515,7 +516,7 @@ def test_real_l2_palette_empty_targets_and_layout_regression(project, tmp_path):
         assert run.returncode in (0,1), run.stderr
         return json.loads(output.read_text())
     green = measure(script, normal, 'green')
-    assert green['runs'][0]['design']['targetCount'] == 3
+    assert green['runs'][0]['design']['targetCount'] == 5  # 3 elements of the plain page + the hero section and its visual
     assert green['runs'][0]['design']['failures'] == []
     assert not any(f['id'] == 'zero-targets' for f in green['failures'])
     if os.environ.get('AXE_CORE_PATH'):
@@ -737,7 +738,7 @@ def test_web_check_runs_real_l1_and_l2_and_detects_palette_mutation(project):
             '<style>@font-face{font-family:Inter;src:url(/fixture.woff2)}body{font:16px/1.5 Inter,sans-serif;background:white;color:black}'
             '*{border-radius:0;border-color:black;outline-color:black;text-decoration-color:black}'
             ':focus-visible{outline:2px solid black}@media(min-width:1px){}</style></head>'
-            '<body><main><h1>Fixture</h1></main></body></html>')
+            '<body><main>' + hero_block('Fixture') + '</main></body></html>')
     (root / 'index.html').write_text(normal)
     class Handler(SimpleHTTPRequestHandler):
         def log_message(self,*args):pass

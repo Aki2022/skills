@@ -270,7 +270,7 @@ v5 の木（旧い名前 `info_arch.yaml` の版 3（今の置き場所は `ux/p
 ## 意味の判定（`judge`）
 
 意味の判定は Jev が行い、その結果を判定台帳に固定する。検査は台帳だけを読み、その場で Jev を呼ばない。
-方針ファイル（モデル・θ・プロンプト）・台帳（`ux/judgments.json`）・使用量の台帳（累計 2,000 判定）は、own-design-author と共有する
+方針ファイル（モデル・θ・プロンプト）・台帳（`ux/judgments.json`）・使用量の台帳（暦月ごとの判定件数の上限。skills の外の machine 専用の置き場）は、own-design-author と共有する
 （own-design-author の `references/judgments-and-modules.md`）。
 
 意味の判定は `ia-value-fit`（文案 × その文案が指す提供価値）の **1 種類だけ**（情報設計の要件 11・ADR-20261123）。出荷を止める判定は作らない。表記ゆれは辞書の検査（`check`）が持つ。ほかの種類（未登録の主張・target との相性・最初の画面の強調）が要ると分かったら、精度を測ってから spec に足す。
@@ -292,7 +292,7 @@ v5 までの `ia-name-variant`・`ia-unregistered-claim`・`ia-audience-fit`・`
 
 - `answer-key --root . --out DIR`：承認済みの提供価値に立つ文案ごとに、自分の提供価値との組（own）と、同じ positioning のほかの承認済みの提供価値に付け替えた組（swap。提供価値が 1 つしか無い positioning では、別の positioning の提供価値と組む）を作る。`answer-key.json`（組と判定のハッシュ、正解表の id）・`candidates.json`（swap の組だけの `ia-value-fit` の候補。own の組は出荷の判定そのものなので入れない）・`answer-key-page.html`（オーナーが ○ 伝わる／× 伝わらない／？ 分からないを付けて labels.json を保存するページ。外部の読み込み無し）を書く。既にあるファイルは上書きしない。機械が作るのは外れの候補まで。正解はオーナーのラベルで決まる。
 - **Jev の答えの置き場所**（ADR-20261123）：own の組は、`judge` が聞くのと同じ候補（id が `<台本>/<まとまり>/<文案>`。`@提供価値` が付かない）なので、共有の判定台帳（`ux/judgments.json`）の答えをそのまま使う（測ったものと出荷で使うものが同じ）。swap の組（id が `<台本>/<まとまり>/<文案>@<提供価値>`）は測るためだけにあるので、答えを**測定用の台帳**（`DIR/measurement-judgments.json`。共有の台帳と同じ形。`answer-key.json` と同じ場所）に記録する。出荷（`ship`・`judge`・`evaluate`）は測定用の台帳を読まず、`answer-key --record` は共有の台帳を書かない。
-- `answer-key --root . --record --key DIR/answer-key.json --limit N [--execute]`：swap の組のうち測定用の台帳に答えが無いものを、上限つきで Jev に聞いて記録する。`--execute` が無ければ見積もりだけ（件数と要求数。キーを読まず、通信せず、何も書かない）。`--execute` があれば own-design-author の `judgment_run`（共有の使用量台帳。累計の上限を超えるなら 1 件も送らない）で取り、回答を `DIR/judgment-answers.json` に足して（次の実行で続きから取る）、測定用の台帳を更新する。own の組は聞かない（出荷の判定と同じ問いなので、`evaluate --acquire` で共有の台帳へ）。
+- `answer-key --root . --record --key DIR/answer-key.json --limit N [--execute]`：swap の組のうち測定用の台帳に答えが無いものを、上限つきで Jev に聞いて記録する。`--execute` が無ければ見積もりだけ（件数と要求数。キーを読まず、通信せず、何も書かない）。`--execute` があれば own-design-author の `judgment_run`（共有の使用量台帳。当月の上限を超えるなら 1 件も送らない）で取り、回答を `DIR/judgment-answers.json` に足して（次の実行で続きから取る）、測定用の台帳を更新する。own の組は聞かない（出荷の判定と同じ問いなので、`evaluate --acquire` で共有の台帳へ）。
 - `answer-key --root . --measure labels.json --key DIR/answer-key.json`：ラベルと答え（own は共有の台帳、swap は測定用の台帳。θ 以上＝伝わらない）を比べ、一致の割合・見逃し（オーナーが × で Jev が通した組）・誤検出（オーナーが ○ で Jev が止めた組）を出す。？ は数えない。答えが無い組（置き場所が違う答えも含む）は `uncovered` に並べて数えない。数えた組に own か swap のどちらかが 0 件、または ○ か × のどちらかが 0 件なら、数字を出さず `status: unmeasurable`（`reason` に足りない側）。ラベルが別の正解表のもの（正解表の id が違う）・知らない組を含む・台本や提供価値が作った後で変わった・測定用の台帳が読めない（symlink・今の policy と合わない）は失格（作り直す・記録し直す）。
 - `answer-key --root . --carry-over OLD_LABELS --from-key OLD_KEY --key NEW_KEY --carry-out FILE`：v6 の正解表のラベル（オーナーの ○× ？）を今の組へ移す。判定の id が `sec-` から `blk-` に変わったので id では対応せず、**文案の本文と提供価値（id と文面）が同じ組**に引き継ぐ。同じ問いに○と×の両方が付いていた・組が今は無い・文案か提供価値が変わったものは引き継がず、`dropped`（移さなかった古い id）と `unmatched`（ラベルが付かない今の組。？ として書く）に出す。ラベルが別の正解表のもの・古い正解表に無い組を含むものは失格。既にあるファイルは上書きしない。Jev の答えは移さない（判定のキーが id を含むので、新しい id は台帳に無い＝未カバーの警告。要るなら `evaluate --acquire` で取り直す）。
 - モデルを呼ぶのは `--record --execute` だけ。
@@ -344,7 +344,7 @@ holdout はそのまま引き継ぐ。回答の policy が今の共有 policy �
 `--acquire --answers-dir DIR --limit N` は、台帳に無い判定を Jev で取る。
 
 - `--execute` が無ければ見積もりだけ（件数と要求数。キーを読まず、通信せず、何も書かない）。
-- `--execute` があれば、own-design-author の `judgment_run`（共有の使用量台帳。累計の上限を超えるなら 1 件も送らない）で取り、回答を `DIR/judgment-answers.json` に足す（次の実行で続きから取る）。
+- `--execute` があれば、own-design-author の `judgment_run`（共有の使用量台帳。当月の上限を超えるなら 1 件も送らない）で取り、回答を `DIR/judgment-answers.json` に足す（次の実行で続きから取る）。
 - 取った回答から台帳の置き換えを作り、`judgment_ledger.py` で記録する（台帳が無ければ record、あれば refresh）。その後、評価をやり直す。
 - 評価が失格している時は取らない（`acquisition.status: refused`）。
 - 従量課金なので、`--execute` は実行の前に件数と上限を確かめる。

@@ -14,6 +14,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import layer_paths as lp
+from layer_testkit import hero_block  # noqa: E402
 from test_core import SKILL, check, project, write  # noqa: F401  (project is a fixture)
 
 BROWSER = pytest.mark.skipif(os.environ.get('DESIGN_BROWSER_TEST') != '1',
@@ -61,7 +62,7 @@ PAGE = ('<!doctype html><html lang="en"{decl}><head><title>Fixture</title>'
         '<style>body{{background:white;font:16px/1.5 sans-serif}}'
         '*{{color:black;border-color:black;outline-color:black;text-decoration-color:black;'
         'background-color:transparent;border-radius:0}}body{{background-color:white}}'
-        '</style></head><body><main><h1>Fixture</h1><p>Readable <span style="color:{ink}">accent</span> text.</p>'
+        '</style></head><body><main>' + hero_block('Fixture') + '<p>Readable <span style="color:{ink}">accent</span> text.</p>'
         '</main></body></html>')
 
 

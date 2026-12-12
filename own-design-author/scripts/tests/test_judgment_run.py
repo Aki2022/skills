@@ -60,7 +60,10 @@ def test_reserve_shared_budget_resume_and_preserve_unlabeled_answers(tmp_path,mo
 
 def test_budget_and_missing_usage_fail_before_auth(tmp_path,monkeypatch):
     paths=setup(tmp_path);monkeypatch.setattr(classify,'read_api_key',lambda:pytest.fail('auth'))
-    paths[2].write_text(json.dumps({'schema_version':1,'attempted_judgments':classify.MAX_JUDGMENTS,'batches':[]}))
+    import datetime
+    now=datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ');cap=classify.monthly_cap()
+    paths[2].write_text(json.dumps({'schema_version':1,'attempted_judgments':cap,
+        'batches':[{'model':'jev-1.13.0','questions':cap,'status':'succeeded','at':now}]}))
     with pytest.raises(classify.ClassificationError,match='budget'):run(paths)
     paths[2].unlink()
     with pytest.raises(classify.ClassificationError,match='usage-ledger-required'):run(paths,dry_run=True)

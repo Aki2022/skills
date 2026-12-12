@@ -9,6 +9,15 @@
   4. 書き込み経路: ドットなしのファイルにも GOOGLE_APPLICATION_CREDENTIALS が [env] に入り、
      値はホームを `{{env.HOME}}` で書く（repo に個人のパスを残さない）
   5. どちらかのファイルに GOOGLE_APPLICATION_CREDENTIALS があれば追記しない
+
+2026-12-12 に分かった不具合: 宣言済みの GOOGLE_APPLICATION_CREDENTIALS を無視して
+`<repo>_adc.json` に書き、そのファイルで疎通確認して ✅ を出していた。mise が使う ADC は
+古いまま残る（seedion の `seedion_stage_adc.json` / `seedion_prod_adc.json`）。また
+`.mise.prod.toml` のような環境別ファイルを走査しなかった。次を固定する:
+  6. 宣言済みのパスに書き、疎通確認も同じパスで行う（`<repo>_adc.json` は作らない）
+  7. 環境別ファイル（`.mise.<env>.toml` / `mise.<env>.toml`）の SA と ADC の組も作る
+  8. 同じ ADC のパスに別々の SA が当たるときは、何も書かずに止まる
+  9. 展開できないパスの宣言は、何も書かずに止まる
 """
 import json
 import os
@@ -131,7 +140,9 @@ class RefreshAdcTest(unittest.TestCase):
 
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual((dotted.read_text(), dotless.read_text()), before)
-        self.assertTrue((self.gcloud_dir / "split_adc.json").exists())
+        # 宣言済みのパスに書く（6）。以前は宣言を無視して split_adc.json に書いていた
+        self.assertTrue((self.home / "x_adc.json").exists())
+        self.assertFalse((self.gcloud_dir / "split_adc.json").exists())
 
 
     # 4 の補足: [env] が無いファイルでも、末尾の別の表（[tasks.*]）へ入れない
@@ -147,6 +158,69 @@ class RefreshAdcTest(unittest.TestCase):
         self.assertIn("[env]", tail, text)
         self.assertIn("GOOGLE_APPLICATION_CREDENTIALS", tail.split("[env]", 1)[1], text)
         self.assertNotIn("GOOGLE_APPLICATION_CREDENTIALS", tail.split("[env]", 1)[0], text)
+
+    # 6
+    def test_declared_adc_path_is_written_and_checked(self):
+        _write(self.code / "decl" / ".mise.toml",
+               f'[env]\nCLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT = "{SA_A}"\n'
+               'GOOGLE_APPLICATION_CREDENTIALS = "{{env.HOME}}/.config/gcloud/decl_stage_adc.json"\n')
+
+        r = self._run()
+
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        declared = self.gcloud_dir / "decl_stage_adc.json"
+        self.assertIn(SA_A, json.loads(declared.read_text())["service_account_impersonation_url"])
+        self.assertFalse((self.gcloud_dir / "decl_adc.json").exists(), "宣言と違うファイルを作った")
+        self.assertIn("decl_stage_adc.json", r.stdout)
+        listed = self._run("--list", source_adc=False).stdout
+        self.assertIn(str(declared), listed)
+
+    # 7
+    def test_env_variant_file_gets_its_own_pair(self):
+        _write(self.code / "multi" / ".mise.toml",
+               f'[env]\nCLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT = "{SA_A}"\n'
+               'GOOGLE_APPLICATION_CREDENTIALS = "{{env.HOME}}/.config/gcloud/multi_stage_adc.json"\n')
+        _write(self.code / "multi" / ".mise.prod.toml",
+               f'[env]\nCLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT = "{SA_B}"\n'
+               'GOOGLE_APPLICATION_CREDENTIALS = "{{env.HOME}}/.config/gcloud/multi_prod_adc.json"\n')
+
+        r = self._run()
+
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        stage = json.loads((self.gcloud_dir / "multi_stage_adc.json").read_text())
+        prod = json.loads((self.gcloud_dir / "multi_prod_adc.json").read_text())
+        self.assertIn(SA_A, stage["service_account_impersonation_url"])
+        self.assertIn(SA_B, prod["service_account_impersonation_url"])
+
+    # 8
+    def test_variant_sa_without_own_adc_path_stops_without_writing(self):
+        _write(self.code / "clash" / ".mise.toml",
+               f'[env]\nCLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT = "{SA_A}"\n'
+               'GOOGLE_APPLICATION_CREDENTIALS = "{{env.HOME}}/.config/gcloud/clash_adc.json"\n')
+        _write(self.code / "clash" / ".mise.prod.toml",
+               f'[env]\nCLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT = "{SA_B}"\n')
+        self._run("--list", source_adc=True)
+        before = self._snapshot()
+
+        for args in (("--list",), ()):
+            r = self._run(*args)
+            self.assertNotEqual(r.returncode, 0, f"{args}: {r.stdout}")
+            self.assertIn("clash", r.stdout + r.stderr)
+            self.assertEqual(self._snapshot(), before, f"{args}: 衝突なのに書いた")
+
+    # 9
+    def test_unresolvable_adc_path_stops_without_writing(self):
+        _write(self.code / "tmpl" / ".mise.toml",
+               f'[env]\nCLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT = "{SA_A}"\n'
+               'GOOGLE_APPLICATION_CREDENTIALS = "{{env.XDG_STATE}}/tmpl_adc.json"\n')
+        self._run("--list", source_adc=True)
+        before = self._snapshot()
+
+        r = self._run()
+
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("tmpl", r.stdout + r.stderr)
+        self.assertEqual(self._snapshot(), before)
 
 
 if __name__ == "__main__":

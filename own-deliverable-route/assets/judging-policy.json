@@ -5,7 +5,7 @@
   "roles": {
     "ad": { "scored": true, "items": ["A1", "A2", "A3", "A4", "A5", "A6"], "kinds": ["visual-breakage"] },
     "mk": { "scored": true, "items": ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9"], "kinds": ["overclaim", "dead-action", "fabricated-sample"] },
-    "tg": { "scored": true, "items": ["T1", "T2", "T3", "T4", "T5", "T6"], "kinds": ["unclear-section", "dead-action", "fabricated-sample"] },
+    "tg": { "scored": true, "items": ["T1", "T2", "T3", "T4", "T5", "T6", "T7"], "kinds": ["unclear-section", "dead-action", "fabricated-sample"] },
     "r1": { "scored": false, "kinds": ["unclear-section"] }
   },
   "min_scorings_per_role": 2,
@@ -16,6 +16,7 @@
   "score_range": [0, 4],
   "explain_score": { "needs_missing_for_4": [3], "needs_evidence_at_or_below": 2, "needs_a_finding": [0] },
   "advisory": { "role_min_percent": 70, "role_avg_min_percent": 75, "item_min": 2 },
+  "launch": {"comment": "How the coordinator starts a judge: one line that points at the judge's prompt.md, never the prompt pasted in (7-9 KB pasted by hand gets mis-copied). The proof that the judge read that exact file is its echo.prompt_sha256: brief records the sha256 of each prompt.md it writes (jobs.json, roster.json), the judge runs the hash command on the file and copies the 64 hex digits, and decide / verify refuse a reply whose value is missing or differs. {{folder}} is the judge's folder (absolute).", "template": "{{folder}}/prompt.md を読み、その指示にそのまま従う。最初に `shasum -a 256 {{folder}}/prompt.md`（無ければ `sha256sum`）を実行し、出た 64 桁を返事の echo.prompt_sha256 に写す。"},
   "echo": { "nonce_alphabet": "ABCDEFGHJKMNPQRSTUVWXYZ23456789", "nonce_length": 8, "detail_similarity_min": 0.8, "detail_index_max": { "ad": 3, "mk": 6, "tg": 6, "r1": 6 }, "image_code_length": 4 },
   "slice": { "height_px": 1600, "overlap_px": 200, "code_band_px": 40, "min_tail_px": 400, "mark_gutter_px": 48, "mark_px": 24 },
   "source_cap_bytes": 24000,

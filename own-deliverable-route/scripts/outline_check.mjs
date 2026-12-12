@@ -10,6 +10,8 @@
 // --receipts <receipts.json>：必須の検査（pre-build・static-audit・render-measure）の受け取り証（required_runs.mjs record が書く）。
 //   ux/design/ のある repo では、受け取り証の無い必須の検査は「未測定」（合格にしない・審査員を立てない）。
 //   outline の regulated が規制あり（か、決定が無い・壊れている）なら external-audit も必須（repo に関係なく）。
+//   repo 自身の必須 check（repo_checks.mjs run が書く repo-checks の受け取り証）は、出荷の止める項目：今 commit する木（--repo の index の木）の受け取り証が無い・古い・赤・
+//   走れなかったなら、ship の行は blocked（repo checks <状態>）。--repo が無ければ確かめようがないので、それも blocked。審査員の前の機械の門（required-runs）には入れない。
 // 終了コード：0 合格／1 検査に落ちた／2 入力エラー（ファイルが無い・型が無い・outline が読めない・節の印が 0 件 など。合格にしない）／3 未測定（落ちた検査は無いが、必須の検査が走っていない）。
 // 控えは --ledger があればそのファイルへ、無ければ標準出力へ。人が読む報告は標準エラーへ。
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
@@ -20,8 +22,10 @@ import { resolveBrandCore, colourLiterals, normaliseColour } from './brand_sourc
 import { layerPath, layerRel } from '../../own-design-author/scripts/layer_paths.mjs';
 import { draftState, omitNeedsProblems, proofScopeProblems, askFirst, verdictOf, factCheck, shipState, proofRefs, regulatedDecision, measurementDecision } from './gate_lib.mjs';
 import { classify, stubFor } from '../../own-design-author/scripts/measurement_hosts.mjs';
-import { REQUIRED_RUNS, gateOf, readReceipts, sha256File } from './required_runs.mjs';
+import { REQUIRED_RUNS, gateOf, readReceipts, sha256File, advisoryNotes, repoChecksGate, CONTEXTS_NOT_CHECKED_NOTE } from './required_runs.mjs';
+import { treeState } from './repo_checks_lib.mjs';
 import { checkFonts } from './fonts_source.mjs';
+import { heroDecision, keywordMatchAcrossWidths, heroMarkProblems, HERO_MARKS } from './hero_gate.mjs';
 import { loadChromium, PW_HELP } from './pw_loader.mjs';
 import { repeatedFacts, faqDuplication, faqIsDuplicative, deadActions, ungroundedPromises, rawEmails, FAIL_AT_SECTIONS } from './page_checks.mjs';
 
@@ -71,6 +75,9 @@ const head = (s, n = 40) => norm(s).slice(0, n);
 
 // declared: outline の measurement.hosts（宣言が完全なときだけ）。宣言したホストへのリクエストは、ネットワークへ出さず空の応答で返して数える。
 // それ以外の外へのリクエストは、止めて external に数える（宣言していない）。
+// 測る画面の幅（px）。hero の検査の報告が幅を名指すときも、この 1 つを使う
+const VIEWPORT = { wide: 1280, narrow: 375 };
+
 async function measure(browser, url, width, height, declared = new Set()) {
   const page = await browser.newPage({ viewport: { width, height } });
   const external = [], failedImages = [], failedFonts = [], measurementHits = {};
@@ -92,7 +99,7 @@ async function measure(browser, url, width, height, declared = new Set()) {
   });
   await page.goto(url, { waitUntil: 'load' });
   await page.waitForTimeout(400);
-  const dom = await page.evaluate(async () => {
+  const dom = await page.evaluate(async (heroMarks) => {
     const sectionOf = (e) => e.closest('[data-section]')?.getAttribute('data-section') ?? null;
     const text = (e) => (e.tagName === 'INPUT' ? e.value : e.textContent ?? '');
     const visible = (e) => {
@@ -188,10 +195,19 @@ async function measure(browser, url, width, height, declared = new Set()) {
         tag: e.tagName.toLowerCase(), href: e.getAttribute('href'), context: climb(e),
         targetExists: t.exists, targetContainsAction: t.containsAction, targetHasForm: t.hasForm, targetHasOutbound: t.hasOutbound }; }),
       proofs: [...document.querySelectorAll('[data-proof]')].map((e) => ({ section: sectionOf(e), text: text(e), source: e.getAttribute('data-proof') })),
+      // 最初の画面の、ボタンの隣の 1 行の印（data-cta-microcopy）。印の中の文と、その文を支える data-proof（印の要素か、hero の中の祖先）
+      heroMicro: [...document.querySelectorAll('[data-section="hero"] [data-cta-microcopy]')].map((e) => {
+        const hero = e.closest('[data-section="hero"]');
+        const holder = e.closest('[data-proof]');
+        return { text: (e.innerText ?? e.textContent ?? '').trim(), visible: visible(e), proof: holder && hero.contains(holder) ? holder.getAttribute('data-proof') : null };
+      }),
+      // hero の権威・特典の行の印（data-hero-authority・data-hero-offer）。印の要素が見えるか・文があるか・その要素自身の data-proof（祖先のは数えない）
+      heroMarked: Object.fromEntries(Object.entries(heroMarks).map(([name, attr]) => [name, [...document.querySelectorAll(`[data-section="hero"] [${attr}]`)].map((e) => ({
+        text: (e.innerText ?? e.textContent ?? '').trim(), visible: visible(e), proof: e.getAttribute('data-proof') }))])),
       proposals: [...document.querySelectorAll('[data-proposal]')].map((e) => ({ section: sectionOf(e), text: text(e) })),
       samples: [...document.querySelectorAll('[data-sample]')].map((e) => ({ section: sectionOf(e), text: text(e) })),
     };
-  });
+  }, HERO_MARKS);
   await page.close();
   return { ...dom, external, failedImages, failedFonts, measurementHits };
 }
@@ -215,8 +231,8 @@ async function runCheck(pos, opt) {
   const declaredHosts = new Set(measurementDecl.state === 'declared' ? measurementDecl.hosts : []);
   let wide, narrow;
   try {
-    wide = await measure(browser, url, 1280, 800, declaredHosts);
-    narrow = await measure(browser, url, 375, 700, declaredHosts);
+    wide = await measure(browser, url, VIEWPORT.wide, 800, declaredHosts);
+    narrow = await measure(browser, url, VIEWPORT.narrow, 700, declaredHosts);
   } finally { await browser.close(); }
 
   if (wide.sections.length === 0) throw new InputError('節の印（data-section）が 1 つも無い。印の無いページは検査できない（合格にしない）');
@@ -382,6 +398,70 @@ async function runCheck(pos, opt) {
     if (fonts.deviations.length) warnings.push(`web フォントを自前で置けない（ファイルが repo に無い）: ${fonts.deviations.join(', ')}。逸脱として記録した。オーナー・design への質問に載せる`);
   }
 
+  // 14b. 最初の画面（hero）の項目：権威 1 つ・特典・ボタンの隣の 1 行・広告のキーワード（型が hero=required のとき）。
+  //      outline の側（hero-fields・hero-trust-strip）と、ページの側（hero-microcopy・hero-authority・hero-offer・message-match）。
+  //      権威は hero に 1 つだけ置き、ほかの手がかりは trust-strip に置く（オーナーの決定 2026-12-12）。見出しの長さ・ボタンの数は検査にしない（2026-12-03 の決定）
+  let heroLedger = null;
+  if (type.heroRequired) {
+    const hd = heroDecision(outline, type, { repoDir, trustStripExpected: expected.ids.includes('trust-strip') });
+    warnings.push(...hd.warnings);
+    record('hero-fields', hd.groups.fields.length === 0, hd.groups.fields.length ? hd.groups.fields.join('／') : 'authority・offer・cta_microcopy・ad_traffic・ad_keywords がそろい、根拠の id がすべて outline にある');
+    record('hero-trust-strip', hd.groups.trust_strip.length === 0, hd.groups.trust_strip.length ? hd.groups.trust_strip.join('／')
+      : hd.trust_strip.state === 'not-declared' ? 'outline が trust-strip の手がかりを持たないので、hero の権威との重複は見ていない（警告）' : 'trust-strip の手がかりは hero の権威と別（または対象外）');
+    // 権威・特典：outline が根拠を宣言したなら、その行そのものに印（data-hero-authority・data-hero-offer）が要る。印の要素は hero の中で
+    // 1280px・375px の両方に見え、その要素自身の data-proof が宣言した根拠を含む。同じ ref を引く別の行・祖先の data-proof・印の無い行では満たさない
+    for (const name of Object.keys(HERO_MARKS)) {
+      const d = hd[name];
+      if (d?.state !== 'ref') {
+        record(`hero-${name}`, true, d?.state === 'none' ? `対象外（${d.reason}）` : `outline 側で ${name} が決まっていない（hero-fields が見る）`);
+        if (d?.state === 'none' && [...wide.heroMarked[name], ...narrow.heroMarked[name]].length) warnings.push(`hero.${name} は「対象外」なのに、ページの hero に ${HERO_MARKS[name]} の印がある（outline か印のどちらかが古い）`);
+        continue;
+      }
+      const mp = heroMarkProblems({ name, attr: HERO_MARKS[name], declared: d, wide: wide.heroMarked[name], narrow: narrow.heroMarked[name], widths: VIEWPORT, proofRefs });
+      record(`hero-${name}`, mp.length === 0, mp.length ? mp.join('／') : `hero の ${HERO_MARKS[name]} の行が 1280px・375px の両方に見え、その行自身の data-proof に ${d.canonical} がある`);
+    }
+
+    // ボタンの隣の 1 行：outline が根拠つきの 1 行を約束したなら、印（data-cta-microcopy）が hero に要る。数を含む文は data-proof で支える（宣言した id の根拠だけ）
+    const mc = hd.cta_microcopy;
+    const micro = [...wide.heroMicro, ...narrow.heroMicro];
+    if (mc?.state === 'ids') {
+      const mp = [];
+      const shown = (m) => m.heroMicro.some((x) => x.visible && x.text !== '');
+      if (!shown(wide)) mp.push('1280px の hero に、見える data-cta-microcopy の 1 行が無い（ボタンの隣の 1 行に印を付ける）');
+      if (!shown(narrow)) mp.push('375px の hero に、見える data-cta-microcopy の 1 行が無い');
+      const allowed = new Set(mc.refs);
+      for (const x of micro.filter((m) => m.visible && /[0-9]/.test(String(m.text).normalize('NFKC')))) {
+        const refs = proofRefs(x.proof);
+        if (refs.length === 0) mp.push(`数を含む 1 行「${head(x.text, 24)}」に data-proof が無い（数は outline の事実の id が支える根拠に結ぶ: ${[...allowed].join(', ')}）`);
+        else {
+          const stray = refs.filter((r) => !allowed.has(r));
+          if (stray.length) mp.push(`1 行「${head(x.text, 24)}」の data-proof ${stray.join(', ')} が、outline の hero.cta_microcopy（${mc.ids.join(', ')}）が頼る根拠（${[...allowed].join(', ')}）に無い`);
+        }
+      }
+      const uniq = [...new Set(mp)];
+      record('hero-microcopy', uniq.length === 0, uniq.length ? uniq.join('／') : `hero に 1 行の印があり、頼る事実 ${mc.ids.join(', ')} と合っている`);
+    } else {
+      record('hero-microcopy', true, mc?.state === 'none' ? `対象外（${mc.reason}）` : 'outline 側で cta_microcopy が決まっていない（hero-fields が見る）');
+      if (mc?.state === 'none' && micro.length) warnings.push('hero.cta_microcopy は「対象外」なのに、ページの hero に data-cta-microcopy の印がある（outline か印のどちらかが古い）');
+    }
+
+    // 広告のキーワードと最初の画面の言葉：宣言したキーワードの全部が、1280px でも 375px でも、hero の見える文に出ている（広告が約束した言葉を 1 つでも欠かさない）
+    const heroText = (m) => m.sectionTexts.filter((t) => t.id === 'hero').map((t) => t.text).join('\n');
+    let messageMatch = null;
+    if (hd.ad_keywords.length) {
+      const mm = keywordMatchAcrossWidths(hd.ad_keywords, heroText(wide), heroText(narrow), [VIEWPORT.wide, VIEWPORT.narrow]);
+      messageMatch = { keywords: hd.ad_keywords, matched: mm.matched, missing: mm.missing, matched_wide: mm.matched_wide, matched_narrow: mm.matched_narrow, missing_wide: mm.missing_wide, missing_narrow: mm.missing_narrow };
+      const noHero = !wide.sectionTexts.some((t) => t.id === 'hero');
+      const detail = mm.ok ? `広告のキーワード ${hd.ad_keywords.length} 件の全部が hero の見える文に出ている（${VIEWPORT.wide}px・${VIEWPORT.narrow}px とも）`
+        : noHero ? 'ページに hero 節が無い（sections の検査も見る）'
+        : `広告のキーワードが hero の見える文に出ていない: ${mm.missing.map((m) => `「${m.keyword}」（${m.widths.map((w) => `${w}px`).join('・')}）`).join('、')}。宣言したキーワードは全部が要る（広告が約束した言葉を、見に来た人が見つけられるように）。最初の画面の見出し・説明を広告の言葉に合わせる（別の節にあるだけでは数えない）。この LP の広告が約束していないキーワードは hero.ad_keywords に書かない`;
+      record('message-match', mm.ok, detail);
+    }
+    heroLedger = { authority: hd.authority, offer: hd.offer, cta_microcopy: hd.cta_microcopy, ad_traffic: hd.ad_traffic, ad_keywords: hd.ad_keywords,
+      trust_strip: hd.trust_strip, message_match: messageMatch,
+      microcopy_on_page: { wide: wide.heroMicro.length, narrow: narrow.heroMicro.length } };
+  }
+
   // 15. 規制のある分野の決定（playbooks/persuade.md の 1）。型が regulated=required なら outline に要る。閉じた一覧は assets/regulated-fields.json
   const regulated = regulatedDecision(outline.regulated, type.regulatedRequired);
   if (type.regulatedRequired || outline.regulated !== null) {
@@ -397,10 +477,12 @@ async function runCheck(pos, opt) {
   const receiptRuns = readReceipts(opt.receipts ? resolve(opt.receipts) : null);
   const requiredRuns = [...designRuns, ...(regulated.audit_required || receiptRuns['external-audit'] ? ['external-audit'] : []), ...(receiptRuns['deploy-layout'] ? ['deploy-layout'] : [])];
   if (receiptRuns['jev-outline']) requiredRuns.push('jev-outline');      // 組む前の Jev の段は、走らせたときだけ拘束する（赤なら組み始めない）
-  if (requiredRuns.length === 0) gate = { required: [], passed: [], passed_with_warnings: [], failed: [], unmeasured: [], status: repoDir ? 'not_required' : 'unchecked', detail: {} };
+  if (requiredRuns.length === 0) gate = { required: [], passed: [], passed_with_warnings: [], failed: [], unmeasured: [], advisory_not_run: [], status: repoDir ? 'not_required' : 'unchecked', detail: {} };
   else {
     gate = gateOf(requiredRuns, receiptRuns, sha256File(resolve(pagePath)));
-    record('required-runs', gate.status === 'passed', gate.status === 'passed' ? `必須の検査 ${gate.required.length} 件が走った: ${gate.passed.join(', ')}${gate.passed_with_warnings.length ? `（警告つき: ${gate.passed_with_warnings.join(', ')}）` : ''}`
+    // Jev の段は参考（止めない）。走っていないときは、止めずに、名前つきで警告する（黙って通さない）。
+    for (const n of gate.advisory_not_run) warnings.push(`${gate.detail[n]}。この段は参考で出荷は止めないが、Jev に突き合わせていない（引き渡しの先頭にそう書く。審査員には Jev の「見る場所」が付かない）`);
+    record('required-runs', gate.status === 'passed', gate.status === 'passed' ? `必須の検査 ${gate.required.length - gate.advisory_not_run.length} 件が走った: ${gate.passed.join(', ')}${gate.passed_with_warnings.length ? `（警告つき: ${gate.passed_with_warnings.join(', ')}）` : ''}${gate.advisory_not_run.length ? `。走っていない（止めない）: ${advisoryNotes(gate).join('、')}` : ''}`
       : `${gate.status === 'failed' ? '赤' : '未測定'}の必須の検査: ${[...gate.failed, ...gate.unmeasured].map((n) => `${n}（${gate.detail[n]}）`).join('／')}。`
         + `${gate.unmeasured.length ? '走っていない検査は「確かめていない」で、合格にしない。理由を ledger に残し、引き渡しの先頭にそう書き、審査員を立てない（playbooks/persuade.md の 8）。' : ''}`
         + `${gate.unmeasured.includes('external-audit') ? '外部の基準の監査は、own-website-audit の報告（Target の行に page_sha256）を required_runs.mjs record … external-audit --page <html> -- node required_runs.mjs audit-report <報告> --page <html> で残す（references/outline-check.md）。' : ''}`);
@@ -423,8 +505,13 @@ async function runCheck(pos, opt) {
   const draft = draftState(type, outline.facts);
   const failedChecks = Object.entries(checks).filter(([, c]) => !c.ok).map(([k]) => k);
   const verdict = verdictOf({ ok, draft: draft.draft, gateStatus: gate.status, failedChecks });
-  const blockers = { sample: wide.samples.length, proposal: wide.proposals.length, core: coreBlocker, dead_action: dead.length, ungrounded_promise: promised.length, open_facts: facts ? facts.open.length : 0 };
-  const ship = shipState(blockers, verdict.verdict);
+  const blockers = { sample: wide.samples.length, proposal: wide.proposals.length, core: coreBlocker, dead_action: dead.length, ungrounded_promise: promised.length, open_facts: facts ? facts.open.length : 0, repo_checks: 0 };
+  // repo 自身の必須 check：今 commit する木に結んだ受け取り証があるか（repo_checks.mjs run）。無い・古い・赤・走れなかった・確かめようが無いは、出荷を止める。
+  const repoState = repoDir ? treeState(repoDir) : { tree: null, why: '--repo が無い' };
+  const repoChecks = repoChecksGate(receiptRuns, repoState);
+  blockers.repo_checks = repoChecks.blocks ? 1 : 0;
+  const contextNotes = repoChecks.state === 'passed' && repoChecks.contexts?.state !== 'covered' ? [CONTEXTS_NOT_CHECKED_NOTE] : [];
+  const ship = shipState(blockers, verdict.verdict, [...advisoryNotes(gate), ...contextNotes], repoChecks);
   const proofSources = [...new Set(wide.proofs.flatMap((p) => proofRefs(p.source)))].sort();
   const ledger = {
     id: outline.id, type: outline.type, brand: outline.brand, target: outline.target, tone: outline.tone,
@@ -438,10 +525,12 @@ async function runCheck(pos, opt) {
     proof_sources: proofSources,
     facts: facts ? { required: facts.required, grounded: facts.grounded.length, not_applicable: facts.na.length, open: facts.open.length, open_ids: facts.open } : null,
     build_status: draft.draft ? 'draft' : 'final', draft_reasons: draft.reasons,
+    hero: heroLedger,
     machine_gate: gate, fonts,
+    repo_checks: repoChecks,
     regulated: { required: regulated.required, state: regulated.state, fields: regulated.fields, why: regulated.why, audit_required: regulated.audit_required },
     raw_contact: rawContact,
-    measurement: { state: measurementDecl.state, hosts: hits, reason: measurementDecl.reason, consent: measurementDecl.consent, undeclared: ext, stale, problems: measurementDecl.problems },
+    measurement: { state: measurementDecl.state, hosts: hits, host_kinds: measurementDecl.hostKinds, reason: measurementDecl.reason, consent: measurementDecl.consent, undeclared: ext, stale, problems: measurementDecl.problems },
     verdict: verdict.verdict, judging: verdict.judging,
     brand_core: brandCore,
     dead_actions: dead,
@@ -459,8 +548,9 @@ async function runCheck(pos, opt) {
   say(`outline_check: ${outline.id}（型 ${outline.type}、ブランド ${outline.brand ?? '未記入'}、規制のある分野 ${regulated.state === 'regulated' ? regulated.fields.join(',') : regulated.state}${regulated.audit_required ? '・外部の監査が必須' : ''}）`);
   for (const [k, c] of Object.entries(checks)) say(`${c.ok ? 'OK' : 'NG'} ${k}: ${c.detail}`);
   for (const w of warnings) say(`警告: ${w}`);
-  const nBlock = blockers.sample + blockers.proposal + blockers.core + blockers.dead_action + blockers.ungrounded_promise + blockers.open_facts;
-  say(`出荷の前に止まるもの: 見本 ${blockers.sample}・提案 ${blockers.proposal}・未承認の核 ${blockers.core}・つながっていない行動 ${blockers.dead_action}・根拠の無い約束 ${blockers.ungrounded_promise}・オーナーに聞く事実 ${blockers.open_facts}${nBlock ? '（残っている間は出荷の承認依頼を作らない）' : ''}`);
+  const nBlock = blockers.sample + blockers.proposal + blockers.core + blockers.dead_action + blockers.ungrounded_promise + blockers.open_facts + blockers.repo_checks;
+  say(`出荷の前に止まるもの: 見本 ${blockers.sample}・提案 ${blockers.proposal}・未承認の核 ${blockers.core}・つながっていない行動 ${blockers.dead_action}・根拠の無い約束 ${blockers.ungrounded_promise}・オーナーに聞く事実 ${blockers.open_facts}・repo の必須 check ${repoChecks.blocks ? repoChecks.state : '緑'}${nBlock ? '（残っている間は出荷の承認依頼を作らない）' : ''}`);
+  say(`repo の必須 check: ${repoChecks.state} — ${repoChecks.detail}`);
   const nFail = failedChecks.length;
   if (draft.draft) {
     say(`機械の検査: ${ok ? '合格' : `不合格 ${nFail} 項目`}（draft の間、この結果は合否としては使わない）`);

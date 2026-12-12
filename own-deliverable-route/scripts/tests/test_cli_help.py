@@ -41,6 +41,12 @@ def test_claim_gate_help_names_every_option_and_the_exit_codes():
     assert re.search(r'^\s*2\b', out, re.M), 'the exit code 2 (not run, never a pass) must be explained'
 
 
+def test_claim_gate_help_names_the_machine_ledger_and_the_monthly_cap():
+    out = run(GATE, '--help')[1]
+    assert 'classification-usage' not in out
+    assert 'JEV_USAGE_LEDGER' in out and '月' in out, 'the default ledger is per-machine state and the cap is per calendar month'
+
+
 def test_claim_gate_help_teaches_the_dispositions_format_with_a_valid_example(tmp_path):
     import claim_judge as cj
     out = run(GATE, '--help')[1]
@@ -68,10 +74,14 @@ def test_claim_gate_unknown_option_points_to_help():
 def test_deploy_check_help_exits_0_and_names_options_and_exit_codes(flag):
     rc, out, err = run(DEPLOY, flag)
     assert rc == 0 and 'deploy_check.mjs' in out and not err
-    for needle in ('--repo', '--environment', '--measurement-hosts', '--json', 'links', 'head-meta', 'csp-hosts', 'tracked', 'fonts-bytes'):
+    for needle in ('--repo', '--environment', '--measurement-hosts', '--measurement-host-kinds', '--json', 'links', 'head-meta', 'csp-hosts', 'tracked', 'fonts-bytes'):
         assert needle in out, needle
     for code in ('0', '1', '2', '3'):
         assert re.search(rf'^\s*{code}\b', out, re.M), f'exit code {code} must be explained'
+    # the option is listed as an option (not only mentioned in another flag's text), with its kinds
+    assert re.search(r'^\s+--measurement-host-kinds\s', out, re.M), 'the option list must carry --measurement-host-kinds'
+    for kind in ('script', 'connect', 'img'):
+        assert kind in out, kind
 
 
 def test_deploy_check_unknown_option_points_to_help():

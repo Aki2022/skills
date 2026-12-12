@@ -10,10 +10,11 @@
 #   そこでリポジトリごとに ADC ファイルを分離し、mise 設定の
 #   GOOGLE_APPLICATION_CREDENTIALS で cd 時に切り替える。
 #
-# 走査対象: ${CODE_DIR}/*/.mise.toml と ${CODE_DIR}/*/mise.toml（ドットなし）の両方。
-#   1 つの repo に両方あり、別々の SA を指すときは何も書かずに exit 1 で止まる。
-#   同じ SA なら 1 件として扱い、GOOGLE_APPLICATION_CREDENTIALS がどちらにも無ければ
-#   SA を書いている方のファイルに追記する。
+# 走査対象: ${CODE_DIR}/*/ の .mise.toml・mise.toml と、環境別の .mise.<env>.toml・mise.<env>.toml。
+#   ADC は mise が宣言している GOOGLE_APPLICATION_CREDENTIALS のパスに書き、疎通確認も同じパスで行う。
+#   宣言が無いときだけ <repo>_adc.json に書き、SA を書いている方のファイルへ追記する。
+#   別々の SA が同じ ADC に当たる・パスを展開できないときは何も書かずに exit 1 で止まる。
+#   規則の本体は scripts/scan_mise_adc.py。
 #
 # 仕組み (ブラウザ再ログイン不要・テンプレート生成方式):
 #   グローバル ADC に埋め込まれた source_credentials (authorized_user + refresh_token) を
@@ -25,7 +26,7 @@
 #   bash ~/.agents/skills/own-gcp-provision/refresh_adc.sh
 #   対象を一覧するだけ（ADC も設定ファイルも書かない。gcloud も source ADC も要らない）:
 #   bash ~/.agents/skills/own-gcp-provision/refresh_adc.sh --list
-#   出力は 1 行 1 repo、タブ区切りで「repo名<TAB>SA<TAB>SA を書いている設定ファイル」
+#   出力は 1 行 1 組、タブ区切りで「repo名<TAB>SA<TAB>SA を書いている設定ファイル<TAB>ADC のパス」
 #
 # 再認証が必要になったとき (refresh_token が失効した場合のみ):
 #   各 repo から `mise run reauth`
@@ -44,13 +45,6 @@ for arg in "$@"; do
     *) echo "使い方: refresh_adc.sh [--list]" >&2; exit 2 ;;
   esac
 done
-
-MISE_FILES=(.mise.toml mise.toml)
-
-sa_of() {
-  grep -E '^[[:space:]]*CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT' "$1" 2>/dev/null | head -1 \
-    | sed -E 's/.*=[[:space:]]*"?([^"]+)"?.*/\1/' | tr -d '[:space:]' || true
-}
 
 resolve_gcloud() {
   if command -v gcloud >/dev/null 2>&1; then
@@ -73,41 +67,21 @@ GCLOUD_DIR="${CLOUDSDK_CONFIG:-$HOME/.config/gcloud}"
 GLOBAL_ADC="${GCLOUD_DIR}/application_default_credentials.json"
 SOURCE_ADC="${SOURCE_ADC_PATH:-$GLOBAL_ADC}"
 CODE_DIR="${CODE_DIR:-$HOME/code}"
-# 走査: repo -> SA を収集（書き込みはまだしない）
-echo "=== impersonation リポジトリを走査 (${CODE_DIR}/*/{$(IFS=,; echo "${MISE_FILES[*]}")}) ===" >&2
-TARGETS=""     # 改行区切りの "repo|sa|sa_file|has_gac" レコード (bash 3.2 互換のため文字列で保持)
-CONFLICTS=""
-for REPO_PATH in "${CODE_DIR}"/*/; do
-  REPO_PATH="${REPO_PATH%/}"
-  REPO_NAME="$(basename "$REPO_PATH")"
-  SA_EMAIL=""; SA_FILE=""; HAS_GAC=0; SEEN=""
-  for NAME in "${MISE_FILES[@]}"; do
-    F="${REPO_PATH}/${NAME}"
-    [ -f "$F" ] || continue
-    if grep -qE '^[[:space:]]*GOOGLE_APPLICATION_CREDENTIALS' "$F"; then HAS_GAC=1; fi
-    SA="$(sa_of "$F")"
-    [ -z "$SA" ] && continue
-    SEEN="${SEEN} ${NAME}=${SA}"
-    if [ -z "$SA_EMAIL" ]; then
-      SA_EMAIL="$SA"; SA_FILE="$F"
-    elif [ "$SA" != "$SA_EMAIL" ]; then
-      CONFLICTS="${CONFLICTS}  ❌ ${REPO_NAME}:${SEEN}"$'\n'
-    fi
-  done
-  [ -z "$SA_EMAIL" ] && continue
-  TARGETS="${TARGETS}${REPO_NAME}|${SA_EMAIL}|${SA_FILE}|${HAS_GAC}"$'\n'
-done
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PYTHON="$(command -v python3 || true)"
+[ -z "$PYTHON" ] && { echo "❌ python3 が見つからない"; exit 1; }
 
-if [ -n "$CONFLICTS" ]; then
-  echo "❌ 1 つの repo の .mise.toml と mise.toml が別々の SA を指している。どちらかに揃えてから再実行する:" >&2
-  printf '%s' "$CONFLICTS" >&2
-  exit 1
-fi
+# 走査: repo ごとに「SA と ADC のパスの組」を集める（書き込みはまだしない）。
+# 規則は scripts/scan_mise_adc.py の docstring。衝突・展開できないパスはここで止まる。
+echo "=== impersonation リポジトリを走査 (${CODE_DIR}/*/{.mise,mise}{,.<env>}.toml) ===" >&2
+# -B: --list は何も書かない約束なので、python のバイトコードのキャッシュも書かせない
+TARGETS="$("$PYTHON" -B "${SCRIPT_DIR}/scripts/scan_mise_adc.py" "$CODE_DIR" "$GCLOUD_DIR")" || exit 1
+[ -n "$TARGETS" ] && TARGETS="${TARGETS}"$'\n'
 
 if [ "$LIST_ONLY" = 1 ]; then
-  printf '%s' "$TARGETS" | while IFS='|' read -r REPO_NAME SA_EMAIL SA_FILE HAS_GAC; do
+  printf '%s' "$TARGETS" | while IFS=$'\t' read -r REPO_NAME SA_EMAIL SA_FILE NEEDS_INSERT ADC_PATH; do
     [ -z "$REPO_NAME" ] && continue
-    printf '%s\t%s\t%s\n' "$REPO_NAME" "$SA_EMAIL" "$SA_FILE"
+    printf '%s\t%s\t%s\t%s\n' "$REPO_NAME" "$SA_EMAIL" "$SA_FILE" "$ADC_PATH"
   done
   [ -z "$TARGETS" ] && echo "  (impersonation リポジトリなし)" >&2
   exit 0
@@ -115,9 +89,6 @@ fi
 
 GCLOUD_BIN="$(resolve_gcloud || true)"
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PYTHON="$(command -v python3 || true)"
-[ -z "$PYTHON" ] && { echo "❌ python3 が見つからない"; exit 1; }
 [ -n "$GCLOUD_BIN" ] || {
   echo "❌ gcloud が見つかりません"
   echo "   PATH を確認するか、Google Cloud SDK の bin ディレクトリを追加してください。"
@@ -136,19 +107,19 @@ echo "  ✅ authorized_user source を取得"
 echo ""
 echo "=== per-repo ADC を生成 ==="
 GENERATED=""   # 改行区切りの "repo|sa|adc" レコード
-while IFS='|' read -r REPO_NAME SA_EMAIL SA_FILE HAS_GAC; do
+while IFS=$'\t' read -r REPO_NAME SA_EMAIL SA_FILE NEEDS_INSERT ADC_PATH; do
   [ -z "$REPO_NAME" ] && continue
-  ADC_PATH="${GCLOUD_DIR}/${REPO_NAME}_adc.json"
   IMP_URL="https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${SA_EMAIL}:generateAccessToken"
 
-  echo "  • ${REPO_NAME}  ->  ${SA_EMAIL}"
+  echo "  • ${REPO_NAME}  ->  ${SA_EMAIL}  ($(basename "$ADC_PATH"))"
 
-  # per-repo ADC を生成
+  # per-repo ADC を、mise が宣言しているパスに生成する
+  mkdir -p "$(dirname "$ADC_PATH")"
   SOURCE_JSON="$SOURCE_JSON" IMP_URL="$IMP_URL" "$PYTHON" "${SCRIPT_DIR}/scripts/write_repo_adc.py" "$ADC_PATH"
   chmod 600 "$ADC_PATH"
 
-  # どの設定ファイルにも GOOGLE_APPLICATION_CREDENTIALS が無ければ、SA を書いている方へ追記
-  if [ "$HAS_GAC" = 0 ]; then
+  # どの基本の設定ファイルにも GOOGLE_APPLICATION_CREDENTIALS が無ければ、SA を書いている方へ追記
+  if [ "$NEEDS_INSERT" = 1 ]; then
     "$PYTHON" "${SCRIPT_DIR}/scripts/mise_insert_adc.py" "$SA_FILE" "$ADC_PATH"
     echo "    ↳ $(basename "$SA_FILE") に GOOGLE_APPLICATION_CREDENTIALS を追記"
   fi
@@ -172,9 +143,9 @@ printf '%s' "$GENERATED" | while IFS='|' read -r REPO_NAME SA_EMAIL ADC_PATH; do
   [ -z "$REPO_NAME" ] && continue
   if GOOGLE_APPLICATION_CREDENTIALS="$ADC_PATH" \
      "$GCLOUD_BIN" auth application-default print-access-token >/dev/null 2>&1; then
-    echo "  ✅ ${REPO_NAME}: OK"
+    echo "  ✅ ${REPO_NAME}: OK ($(basename "$ADC_PATH"))"
   else
-    echo "  ⚠️  ${REPO_NAME}: トークン取得失敗 (IAM 反映待ち or TokenCreator 未付与)"
+    echo "  ⚠️  ${REPO_NAME}: トークン取得失敗 ($(basename "$ADC_PATH")。IAM 反映待ち or TokenCreator 未付与)"
   fi
 done
 

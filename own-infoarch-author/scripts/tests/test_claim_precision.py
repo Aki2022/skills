@@ -71,9 +71,10 @@ def stub(table, calls=None, fail_after=None):
     return respond
 
 
+MERGED = 'claim-unsupported-overclaim'
 PERFECT = {('claim-contradicted', '月額 300 円で使えます'): 0.9,
-           ('claim-unsupported', 'サポートは 24 時間です'): 0.9,
-           ('claim-overclaim', 'どんな場合も永久に月額 500 円です'): 0.9}
+           (MERGED, 'サポートは 24 時間です'): 0.9,
+           (MERGED, 'どんな場合も永久に月額 500 円です'): 0.9}
 
 
 def measure(tmp_path, table=PERFECT, calls=None, key=KEY, **kw):
@@ -85,25 +86,26 @@ def test_a_perfect_judge_scores_one_per_kind_and_overall(tmp_path):
     assert out['status'] == 'measured' and out['exit_code'] == 0
     for kind in cj.CLAIM_KINDS + ('any',):
         row = out['kinds'][kind]
-        assert (row['tp'], row['fp'], row['fn']) == ((3 if kind == 'any' else 1), 0, 0) and row['precision'] == 1.0 and row['recall'] == 1.0
+        want = {'claim-contradicted': 1, MERGED: 2, 'any': 3}[kind]       # the merged kind's positives are says_nothing AND overclaim
+        assert (row['tp'], row['fp'], row['fn']) == (want, 0, 0) and row['precision'] == 1.0 and row['recall'] == 1.0
     assert out['theta'] == jl.load_policy()['theta'] and out['pairs'] == 5
 
 
 def test_false_positives_and_misses_are_counted_and_named(tmp_path):
     table = dict(PERFECT)
     table[('claim-contradicted', '月額 500 円で使えます')] = 0.7            # a supported claim wrongly flagged -> FP
-    table[('claim-overclaim', 'どんな場合も永久に月額 500 円です')] = 0.2       # a real overclaim missed -> FN
+    table[(MERGED, 'どんな場合も永久に月額 500 円です')] = 0.2             # a real overclaim missed -> FN
     out = measure(tmp_path, table)
-    contra, over = out['kinds']['claim-contradicted'], out['kinds']['claim-overclaim']
+    contra, merged = out['kinds']['claim-contradicted'], out['kinds'][MERGED]
     assert (contra['tp'], contra['fp'], contra['fn']) == (1, 1, 0) and contra['precision'] == 0.5 and contra['false_positives'] == ['p1']
-    assert (over['tp'], over['fp'], over['fn']) == (0, 0, 1) and over['recall'] == 0.0 and over['misses'] == ['p5'] and over['precision'] is None
+    assert (merged['tp'], merged['fp'], merged['fn']) == (1, 0, 1) and merged['recall'] == 0.5 and merged['misses'] == ['p5'] and merged['precision'] == 1.0
 
 
 def test_theta_is_inclusive(tmp_path):
     theta = jl.load_policy()['theta']
-    table = {('claim-contradicted', '月額 300 円で使えます'): theta, ('claim-unsupported', 'サポートは 24 時間です'): theta - 0.01}
+    table = {('claim-contradicted', '月額 300 円で使えます'): theta, (MERGED, 'サポートは 24 時間です'): theta - 0.01}
     out = measure(tmp_path, table)
-    assert out['kinds']['claim-contradicted']['tp'] == 1 and out['kinds']['claim-unsupported']['tp'] == 0
+    assert out['kinds']['claim-contradicted']['tp'] == 1 and out['kinds'][MERGED]['tp'] == 0
 
 
 def test_a_kind_with_no_positive_or_no_negative_label_is_unmeasurable_never_a_number(tmp_path):
@@ -119,7 +121,7 @@ def test_a_second_run_asks_nothing_because_answers_are_cached_beside_the_key(tmp
     calls = []
     first = measure(tmp_path, calls=calls)
     asked = sum(len(c) for c in calls)
-    assert asked == 15                                                    # 5 pairs x 3 claim kinds
+    assert asked == 10                                                    # 5 pairs x 2 claim kinds
     calls.clear()
     second = cp.measure(tmp_path / 'claim-answer-key.json', execute=False, usage_path=usage(tmp_path), transport=stub(PERFECT, calls))
     assert calls == [] and second['kinds'] == first['kinds'] and (tmp_path / 'claim-answer-key.judgments.json').exists()
@@ -133,7 +135,8 @@ def test_without_execute_uncached_judgments_are_not_run_and_nothing_is_asked(tmp
 
 def test_a_service_failure_is_not_run_and_what_was_already_paid_for_is_kept(tmp_path):
     calls = []
-    out = measure(tmp_path, calls=calls, fail_after=1)
+    many = {'schema': 1, 'pairs': [pair(f'q{n}', 'supports', claim=f'月額 {500 + n} 円で使えます') for n in range(8)]}   # 16 questions
+    out = measure(tmp_path, calls=calls, fail_after=1, key=many)
     assert out['status'] == 'not-run' and out['exit_code'] == 2 and 'kinds' not in out
     kept = json.loads((tmp_path / 'claim-answer-key.judgments.json').read_text(encoding='utf-8'))['scores']
     assert len(kept) == 10                                                # the first batch (10 judgments) was paid for
@@ -201,3 +204,75 @@ def test_the_published_schema_and_example_agree_with_the_reader(tmp_path):
     assert tuple(schema['properties']['pairs']['items']['properties']['label']['enum']) == cp.LABELS
     example = schema['examples'][0]
     assert len(cp.read_key(write_key(tmp_path, example))) == len(example['pairs'])
+
+
+# ---- who labelled the key: only a person's labels can promote a kind ----
+
+def labelled(by, key=KEY, **over):
+    """The same key with `labeled_by` set on every pair (by=None leaves it unsaid)."""
+    doc = json.loads(json.dumps(key))
+    for p in doc['pairs']:
+        if by is not None:
+            p['labeled_by'] = by
+    doc.update(over)
+    return doc
+
+
+def test_a_key_labelled_by_a_person_is_not_provisional(tmp_path):
+    out = measure(tmp_path, key=labelled('person'))
+    assert out['labels'] == {'person': 5, 'ai': 0, 'unspecified': 0} and out['provisional'] is False
+
+
+def test_ai_labels_make_the_result_provisional_and_say_so(tmp_path):
+    out = measure(tmp_path, key=labelled('ai'))
+    assert out['labels'] == {'person': 0, 'ai': 5, 'unspecified': 0} and out['provisional'] is True
+    assert 'AI' in out['provisional_reason'] and '昇格' in out['provisional_reason']
+
+
+def test_one_ai_label_among_a_persons_makes_the_whole_measurement_provisional(tmp_path):
+    key = labelled('person')
+    key['pairs'][0]['labeled_by'] = 'ai'
+    out = measure(tmp_path, key=key)
+    assert out['labels'] == {'person': 4, 'ai': 1, 'unspecified': 0} and out['provisional'] is True
+
+
+def test_an_unsaid_labeller_is_provisional_never_assumed_to_be_a_person(tmp_path):
+    out = measure(tmp_path, key=labelled(None))
+    assert out['labels'] == {'person': 0, 'ai': 0, 'unspecified': 5} and out['provisional'] is True
+
+
+def test_a_key_level_labeller_is_the_default_and_a_pair_may_override_it(tmp_path):
+    key = labelled(None, labeled_by='person')
+    key['pairs'][2]['labeled_by'] = 'ai'
+    out = measure(tmp_path, key=key)
+    assert out['labels'] == {'person': 4, 'ai': 1, 'unspecified': 0}
+
+
+@pytest.mark.parametrize('bad', ['robot', 'Person', '', None, 1])
+def test_a_key_level_labeller_that_is_not_person_or_ai_is_not_run(tmp_path, bad):
+    key = labelled('person')
+    key['labeled_by'] = bad
+    out = measure(tmp_path, key=key)
+    assert out['status'] == 'not-run' and out['exit_code'] == 2 and 'key の labeled_by' in out['reason']
+
+
+@pytest.mark.parametrize('bad', ['robot', 'Person', '', None, 1])
+def test_a_labeller_that_is_not_person_or_ai_is_not_run(tmp_path, bad):
+    key = labelled('person')
+    key['pairs'][0]['labeled_by'] = bad
+    out = measure(tmp_path, key=key)
+    assert out['status'] == 'not-run' and out['exit_code'] == 2 and 'labeled_by' in out['reason']
+
+
+def test_each_kind_reports_its_positives_and_the_hash_of_the_prompt_it_was_measured_with(tmp_path):
+    out = measure(tmp_path)
+    for kind in cj.CLAIM_KINDS:
+        row = out['kinds'][kind]
+        assert row['positives'] == row['tp'] + row['fn'] and row['prompt_sha256'] == jl.prompt_digest(jl.load_policy(), kind)
+    assert out['question_design'] == cj.QUESTION_DESIGN and out['model'] == jl.load_policy()['model']
+
+
+def test_the_published_schema_knows_labeled_by(tmp_path):
+    schema = json.loads((SCRIPTS.parent / 'references/schema/claim-answer-key.v1.schema.json').read_text(encoding='utf-8'))
+    assert schema['properties']['pairs']['items']['properties']['labeled_by']['enum'] == ['person', 'ai']
+    assert schema['properties']['labeled_by']['enum'] == ['person', 'ai']

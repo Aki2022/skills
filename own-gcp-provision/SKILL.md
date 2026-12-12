@@ -190,12 +190,19 @@ mise run reauth
 bash ~/.agents/skills/own-gcp-provision/refresh_adc.sh
 ```
 
-このヘルパーは `~/code/*/.mise.toml` と `~/code/*/mise.toml`（ドットなし）の両方を走査し、
-`CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT` を持つ全リポジトリの per-repo ADC を生成・更新し、
-`GOOGLE_APPLICATION_CREDENTIALS` 行がどちらのファイルにも無ければ、SA を書いている方の `[env]` に
-追記する（値はホームを `{{env.HOME}}` で書く）。1 つの repo の 2 つのファイルが別々の SA を指すときは、
+このヘルパーは `~/code/*/` の `.mise.toml`・`mise.toml`（ドットなし）と、環境別の
+`.mise.<env>.toml`・`mise.<env>.toml`（例: `MISE_ENV=prod` で読まれる `.mise.prod.toml`）を走査し、
+`CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT` を持つ全リポジトリの per-repo ADC を生成・更新する。
+ADC は **mise が宣言している `GOOGLE_APPLICATION_CREDENTIALS` のパス**に書き、疎通確認も同じパスで行う。
+宣言がどちらの基本ファイルにも無いときだけ `<repo>_adc.json` に書き、SA を書いている方の `[env]` に
+追記する（値はホームを `{{env.HOME}}` で書く）。環境別ファイルは基本の値を上書きする層として読み、
+SA か ADC のパスを宣言していればその環境の組を作る（stage と prod で SA と ADC を分ける repo に対応）。
+同じ ADC のパスに別々の SA が当たるとき（基本の 2 ファイルが別々の SA を指す場合を含む）・パスを展開できないときは、
 何も書かずに exit 1 で止まる。書く前に対象だけ確かめるときは `refresh_adc.sh --list`
-（ADC も設定ファイルも書かない。gcloud も source ADC も要らない）。最後にグローバル ADC を素のユーザー認証へ戻す
+（ADC も設定ファイルも書かない。gcloud も source ADC も要らない。出力は repo・SA・設定ファイル・ADC のパス）。
+> 2026-12-12 まで、宣言を無視して `<repo>_adc.json` に書き、そのファイルで疎通確認して ✅ を出していた。
+> 宣言名が違う repo（seedion の `seedion_stage_adc.json` / `seedion_prod_adc.json`）では、mise が使う ADC が
+> 古いまま残っていた。最後にグローバル ADC を素のユーザー認証へ戻す
 （未設定リポジトリが誤った SA で動くのを防ぐ）。
 利用者向けの通常導線は各 repo の `mise run reauth` で、repo-local に起動しても
 裏側では全 repo の per-repo ADC 整合性をまとめて更新しうる。
@@ -204,8 +211,8 @@ bash ~/.agents/skills/own-gcp-provision/refresh_adc.sh
 > `auth/impersonate_service_account` が永続設定されている環境では、
 > ふつうに `gcloud auth application-default login` を打つと
 > `impersonated_service_account` ADC ができてしまうことがある。
-> その場合は `bash ~/.agents/skills/own-gcp-provision/re-auth.sh` を使い、
-> 一時 `CLOUDSDK_CONFIG` で user ADC を取り直す。
+> その場合は `bash ~/.agents/skills/own-gcp-provision/re-auth.sh` を使う。永続設定を検出すると、
+> ふだんの設定へ CLI 用のログイン、一時 `CLOUDSDK_CONFIG` へ ADC 用のログインを分けて行う。
 > `gcloud` が PATH に無い constrained shell でも、`re-auth.sh` / `refresh_adc.sh` は
 > `/opt/homebrew/share/google-cloud-sdk/bin/gcloud` などの代表的な設置先を自動検出する。
 
@@ -262,15 +269,18 @@ CLI は SA だが SDK だけユーザーになる場合は Step 6.5 の per-repo
    ```bash
    bash ~/.agents/skills/own-gcp-provision/re-auth.sh
    ```
-   これ1コマンドで `gcloud auth login --update-adc`・全リポジトリの per-repo ADC 再生成をまとめて実行する。
+   これ1コマンドで、ふだんの gcloud 設定への `gcloud auth login --update-adc`（CLI とグローバル ADC の両方）と
+   全リポジトリの per-repo ADC 再生成をまとめて実行する。CLI のログインとグローバル ADC がまだ使えるときは
+   ブラウザを開かずに per-repo ADC だけ作り直す（やり直すなら `--force`）。
    Google Ads OAuth も更新が必要な場合は `--ads` オプションを追加:
    ```bash
    bash ~/.agents/skills/own-gcp-provision/re-auth.sh --ads
    ```
    > per-repo ADC は生成時の refresh_token を焼き込むため、再認証では自動更新されない。
    > `re-auth.sh` が内部で `refresh_adc.sh` を呼び出し、全リポジトリ分を一括再生成する。
-   > active gcloud config に SA impersonation が永続設定されていても、
-   > `re-auth.sh` は一時 `CLOUDSDK_CONFIG` を使うためその影響を受けない。
+   > active gcloud config に SA impersonation が永続設定されているときは、ADC になりすましが混ざらないよう
+   > CLI 用（ふだんの設定）と ADC 用（一時 `CLOUDSDK_CONFIG`）でブラウザ承認を 2 回行う。
+   > 2026-12-12 まで一時設定にだけログインしていたため、CLI の `Reauthentication failed` は直らなかった。
    > 通常の入口は `bash ... re-auth.sh` ではなく各 repo の `mise run reauth`。
 
 ## トラブルシューティング
@@ -283,5 +293,5 @@ CLI は SA だが SDK だけユーザーになる場合は Step 6.5 の per-repo
 | `bq: Reauthentication failed`                                                                         | 土台のユーザー認証が期限切れ（RAPT など）                                    | `bash ~/.agents/skills/own-gcp-provision/re-auth.sh` を実行                                   |
 | SDK だけ `Caller does not have required permission to use project` / `serviceusage` エラー            | per-repo ADC 未生成。SDK がグローバル ADC（別 SA）を見ている                 | `refresh_adc.sh --list` に repo が挙がるか確かめ、`refresh_adc.sh` を実行。mise 設定に `GOOGLE_APPLICATION_CREDENTIALS` があるか確認 |
 | CLI は SA だが SDK だけユーザー/別 SA で動く                                                          | `GOOGLE_APPLICATION_CREDENTIALS` 未設定 or 指す ADC が古い                   | mise 設定を確認し `refresh_adc.sh` を再実行                                                          |
-| `application_default_credentials.json must be authorized_user ... got 'impersonated_service_account'` | active gcloud config の `auth/impersonate_service_account` が ADC 作成に混入 | `re-auth.sh` を使って一時 `CLOUDSDK_CONFIG` で user ADC を作る                                       |
+| `application_default_credentials.json must be authorized_user ... got 'impersonated_service_account'` | active gcloud config の `auth/impersonate_service_account` が ADC 作成に混入 | `re-auth.sh --force` を使う（永続設定を検出し、ADC は一時 `CLOUDSDK_CONFIG` で作る）                  |
 | `gcloud: No such file or directory`                                                                   | constrained shell の PATH に Google Cloud SDK が無い                         | `re-auth.sh` / `refresh_adc.sh` の自動検出を使う。手動なら SDK の bin を PATH に追加                 |

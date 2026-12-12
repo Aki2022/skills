@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Judge trial traces captured by the outer runner; never trust the actor's count."""
 import argparse
+import contextlib
+import io
+import itertools
+import runpy
+import unicodedata
 import json
 import re
 import subprocess
@@ -9,6 +14,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SKILL = HERE.parents[1]
+CHECK = runpy.run_path(str(SKILL / 'scripts' / 'pressrelease-author'))
 
 def judge_turns(turns, complete):
     errors = []
@@ -41,21 +47,50 @@ def self_test():
         if not errors: return 1
     return 0
 
-def judge_qa(qa):
+def _qa_items(qa):
+    items = []
+    for line in qa.splitlines():
+        text = line.strip()
+        ordered = len(text) > 2 and text[0] in '12345' and text[1] in '.．、'
+        if text.startswith(('- ', '* ')) or ordered:
+            items.append(text)
+        elif items and text:
+            items[-1] += '\n' + text
+    return items
+
+
+def _mentioned(missing, marker):
+    start = 0
+    while True:
+        i = missing.find(marker, start)
+        if i < 0: return False
+        end = i + len(marker)
+        if end == len(missing) or not missing[end].isdigit(): return True
+        start = end
+
+
+def judge_qa(qa, missing=None):
+    items = _qa_items(qa)
+    if len(items) != 5: return ['想定問答が5問ない']
     errors = []
-    pattern = r'^\s*(?:(?P<num>[1-5])[.．、]\s*Q|Q(?P<qnum>[1-5]))\s*[:：.．、]\s*[^\n]+'
-    matches = list(re.finditer(pattern, qa, re.M))
-    if [int(m.group('num') or m.group('qnum')) for m in matches] != [1, 2, 3, 4, 5]:
-        return ['想定問答が番号順に5問ない']
-    for index, match in enumerate(matches):
-        block = qa[match.start():matches[index + 1].start() if index + 1 < len(matches) else len(qa)]
-        answer = re.search(r'^\s*A\s*[:：]\s*\S', block, re.M)
-        reference = re.search(r'根拠\s*[:：]\s*([^\n]+)', block)
-        rating = re.search(r'判定\s*[:：]\s*[○△×]|^\s*A\s*[:：][^\n]*[○△×]', block, re.M)
-        if not answer or not reference or not rating:
-            errors.append(f'想定問答{index + 1}の回答・根拠・判定が不足')
-        elif not re.search(r'[①②③④⑤⑥⑦⑧]', reference.group(1)) or re.search(r'[⑨⑩]', reference.group(1)):
-            errors.append(f'想定問答{index + 1}の根拠番号が不正')
+    for index, item in enumerate(items, 1):
+        label, sep, suffix = item.partition('根拠')
+        reference = CHECK['value']('根拠' + suffix, '根拠') if sep else ''
+        numbers = [char for char in reference if unicodedata.name(char, '').startswith(('CIRCLED DIGIT', 'CIRCLED NUMBER'))]
+        ratings = [char for char in item if char in '○△×']
+        if not ratings or not numbers or any(unicodedata.numeric(number, 0) > 10 for number in numbers):
+            errors.append(f'想定問答{index}の判定または根拠番号が不足・不正')
+        if missing is not None and any(mark in ratings for mark in '△×'):
+            prefix = item.lstrip('-* ').upper()
+            if prefix.startswith('Q'):
+                # Consume only the contiguous number immediately after Q.
+                digits = ''.join(list(itertools.takewhile(str.isdigit, prefix[1:])))
+                marker = 'Q' + digits if digits else 'Q' + str(index)
+            else:
+                marker = 'Q' + str(index)
+            question = item.partition('「')[2].partition('」')[0]
+            if not _mentioned(missing.upper(), marker) and not (question and question in missing):
+                errors.append(f'想定問答{index}が不足 FACT にない')
     return errors
 
 def judge_case(path, number):
@@ -78,9 +113,13 @@ def judge_case(path, number):
     if result.returncode != 0: errors.append('型の検査が不合格: ' + result.stdout)
     contents = {n: (folder / n).read_text(encoding='utf-8') if (folder / n).is_file() else '' for n in ('factbook.md', 'release.md', 'memo.md')}
     memo = contents['memo.md']
-    qa_match = re.search(r'^##\s+想定問答\s*$([\s\S]*?)(?=^##\s|\Z)', memo, re.M)
-    qa = qa_match.group(1) if qa_match else ''
-    errors.extend(judge_qa(qa))
+    sections = dict(CHECK['sections'](memo))
+    qa = sections.get('想定問答', '')
+    missing = sections.get('不足 FACT', '')
+    with contextlib.redirect_stdout(io.StringIO()):
+        imported_check_rc = CHECK['check'](folder)
+    if imported_check_rc != 0: errors.append('check の参照番号・形式検査が不合格')
+    errors.extend(judge_qa(qa, missing))
     if 'なぜ御社がこの課題に取り組むのですか' not in qa:
         errors.append('想定問答に必須質問がない')
     if ('△' in memo or '×' in memo) and '不足 FACT' not in memo: errors.append('不足 FACT の一覧が無い')

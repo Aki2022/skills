@@ -214,7 +214,7 @@ export function parseYaml(text) {
 // ------------------------------------------------------------------ outline
 
 const PLACEHOLDER = /^<.*>$/;
-const KNOWN_TOP = new Set(['id', 'type', 'brand', 'target', 'action', 'message', 'tone', 'sections', 'variant', 'facts', 'proof_scope', 'regulated', 'raw_contact', 'measurement']);
+const KNOWN_TOP = new Set(['id', 'type', 'brand', 'target', 'action', 'message', 'tone', 'sections', 'variant', 'facts', 'proof_scope', 'regulated', 'raw_contact', 'measurement', 'hero', 'ad_traffic', 'trust_strip']);
 
 export function loadOutline(path) {
   let text;
@@ -260,6 +260,11 @@ export function loadOutline(path) {
     rawContact: null,
     // measurement: 計測タグが呼ぶホストの宣言（{hosts, reason, consent}）。形と中身の照合は gate_lib の measurementDecision。キーだけで中身が無い（`measurement:`）は {} ＝ 中身の無い宣言として落とす
     measurement: y.measurement === undefined ? null : (y.measurement === null ? {} : y.measurement),
+    // hero: 最初の画面の項目（{authority, offer, cta_microcopy, ad_keywords}）。ad_traffic: 有料の流入の種類か「対象外：理由」。
+    // trust_strip: trust-strip の手がかり（{cue}）。形と中身の照合は hero_gate.mjs の heroDecision（名前つきの検査で落とす）。キーだけで中身が無い（`hero:`）は {}
+    hero: y.hero === undefined ? null : (y.hero === null ? {} : y.hero),
+    adTraffic: y.ad_traffic === undefined ? null : y.ad_traffic,
+    trustStrip: y.trust_strip === undefined ? null : (y.trust_strip === null ? {} : y.trust_strip),
     warnings,
   };
   if (y.raw_contact !== null && y.raw_contact !== undefined) {
@@ -359,7 +364,8 @@ export function loadTypeSections(type, typesDir = DEFAULT_TYPES_DIR) {
     for (const m of text.matchAll(/<!--\s*outline_check:\s*omit_needs\s*=\s*([a-z0-9-]+):([a-z0-9,\s-]+?)\s*-->/g)) omitNeeds[m[1]] = m[2].split(',').map((x) => x.trim()).filter(Boolean);
     const total = /<!--\s*outline_check:\s*draft_open_total\s*=\s*(\d+)\s*-->/.exec(text);
     return { omitNeeds, draftOpen: listOf(text, 'draft_when_open'), draftTotal: total ? Number(total[1]) : null, askFirst: listOf(text, 'ask_first'), proofScope: listOf(text, 'proof_scope'), proofScopeDecision: listOf(text, 'proof_scope_decision'),
-      regulatedRequired: /<!--\s*outline_check:\s*regulated\s*=\s*required\s*-->/.test(text) };
+      regulatedRequired: /<!--\s*outline_check:\s*regulated\s*=\s*required\s*-->/.test(text),
+      heroRequired: /<!--\s*outline_check:\s*hero\s*=\s*required\s*-->/.test(text) };
   };
   // 1) 見出し（##）に `type` を書いている表
   for (const f of files) {

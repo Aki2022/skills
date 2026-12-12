@@ -632,12 +632,79 @@ function collect(T) {
     const r = el.getBoundingClientRect();
     return r.top + window.scrollY < vh && r.bottom + window.scrollY <= vh;
   };
+  const primaryCta =
+    document.querySelector("[data-cta]:not([data-cta*=sticky])") ||
+    document.querySelector("main a[href]");
   const sticky = [...document.querySelectorAll("a,button")].some(
     (el) =>
       getComputedStyle(el).position === "fixed" ||
       (el.parentElement &&
         getComputedStyle(el.parentElement).position === "fixed"),
   );
+
+  // 最初の画面の主の絵。印は data-hero-visual。印が無ければ、最初の画面の節（data-section="hero"。無ければ h1 を含む節）の中で
+  // いちばん大きく描かれた絵。印があれば印が決める（探す規則より強い）。見つからない・隠れている・画面の外は、黙って通さない。
+  const vw = window.innerWidth;
+  const hasUrl = (el) => /url\(/.test(getComputedStyle(el).backgroundImage);
+  const describeVisual = (el, via) => {
+    const r = el.getBoundingClientRect();
+    const top = r.top + window.scrollY;
+    const left = r.left + window.scrollX;
+    const inter =
+      Math.max(0, Math.min(top + r.height, vh) - Math.max(top, 0)) *
+      Math.max(0, Math.min(left + r.width, vw) - Math.max(left, 0));
+    const fraction = r.width * r.height > 0 ? inter / (r.width * r.height) : 0;
+    const img = el.matches("img") ? el : el.querySelector("img");
+    const bg = !img ? /url\(["']?(.*?)["']?\)/.exec(getComputedStyle(el).backgroundImage) : null;
+    return {
+      found: true,
+      via,
+      kind: el.localName,
+      url: img ? img.currentSrc || img.src : bg ? new URL(bg[1], document.baseURI).href : null,
+      visibleFraction: Number(fraction.toFixed(2)),
+      area: Math.round(r.width * r.height),
+      reason: fraction >= T.foldVisualMinVisible ? null : top + r.height > vh ? "below-fold" : "off-screen",
+    };
+  };
+  const heroVisual = (() => {
+    const marked = [...document.querySelectorAll("[data-hero-visual]")];
+    if (marked.length) {
+      const shown = marked.find(vis);
+      return shown ? describeVisual(shown, "mark") : { found: false, via: "mark", reason: "hidden" };
+    }
+    const root =
+      document.querySelector('[data-section="hero"]') ||
+      document.querySelector("h1")?.closest("section, header, [data-hero]");
+    if (!root) return { found: false, via: null, reason: "not-found", note: "no hero section" };
+    const area = (el) => {
+      const r = el.getBoundingClientRect();
+      return r.width * r.height;
+    };
+    const isVisual = (el) =>
+      el.localName === "svg"
+        ? !el.parentElement?.closest("svg")
+        : !el.closest("svg") && (/^(img|picture|video|canvas)$/.test(el.localName) || hasUrl(el));
+    const candidates = [...root.querySelectorAll("*")]
+      .filter((el) => isVisual(el) && vis(el) && area(el) >= T.foldVisualMinArea)
+      .sort((a, b) => area(b) - area(a));
+    return candidates.length
+      ? describeVisual(candidates[0], "largest-in-hero")
+      : { found: false, via: "largest-in-hero", reason: "not-found" };
+  })();
+  // 主の行動の隣の 1 行。印は data-cta-microcopy。印が無ければ判定しない（印を求めるのは outline_check の側）。
+  const microEls = [...document.querySelectorAll("[data-cta-microcopy]")];
+  const microEl = microEls.find(vis) || null;
+  const gapBetween = (a, b) => {
+    const dx = Math.max(0, Math.max(a.left, b.left) - Math.min(a.right, b.right));
+    const dy = Math.max(0, Math.max(a.top, b.top) - Math.min(a.bottom, b.bottom));
+    return Math.round(Math.hypot(dx, dy));
+  };
+  const microcopy = {
+    marked: microEls.length > 0,
+    hidden: microEls.length > 0 && !microEl,
+    inFold: microEl ? inFold(microEl) : null,
+    gap: microEl && primaryCta ? gapBetween(microEl.getBoundingClientRect(), primaryCta.getBoundingClientRect()) : null,
+  };
 
   // 画像領域（画素評価は Node 側のスクリーンショットで行う）
   const imageRegions = [];
@@ -694,11 +761,10 @@ function collect(T) {
     fold: {
       viewportH: vh,
       h1Visible: inFold(document.querySelector("h1")),
-      primaryCtaVisible: inFold(
-        document.querySelector("[data-cta]:not([data-cta*=sticky])") ||
-          document.querySelector("main a[href]"),
-      ),
+      primaryCtaVisible: inFold(primaryCta),
       hasStickyCta: sticky,
+      heroVisual,
+      microcopy,
     },
     imageRegions,
   };
@@ -750,6 +816,36 @@ async function measureRegion(page, region) {
       standoutRatio: Number((standout / ls.length).toFixed(4)),
     };
   }, b64);
+}
+
+// 主の絵の転送量と形式。形式は先頭のバイトで決める（拡張子や Content-Type を信じない）。測れなかったら、そう書く（緑にしない）。
+const sniffFormat = (b) =>
+  b.length >= 12 && b.subarray(0, 4).toString("latin1") === "RIFF" && b.subarray(8, 12).toString("latin1") === "WEBP" ? "webp"
+  : b.length >= 8 && b[0] === 0x89 && b.subarray(1, 4).toString("latin1") === "PNG" ? "png"
+  : b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 ? "jpeg"
+  : b.length >= 4 && b.subarray(0, 4).toString("latin1") === "GIF8" ? "gif"
+  : b.length >= 12 && b.subarray(4, 8).toString("latin1") === "ftyp" && /avif|avis/.test(b.subarray(8, 12).toString("latin1")) ? "avif"
+  : b.length >= 2 && b.subarray(0, 2).toString("latin1") === "BM" ? "bmp"
+  : /^\s*(<\?xml|<svg)/i.test(b.subarray(0, 256).toString("utf8")) ? "svg"
+  : null;
+async function heroWeight(visual, responses) {
+  if (!visual?.found || !visual.url) return null;
+  if (/^data:/i.test(visual.url)) {
+    const m = /^data:([^;,]*)(;base64)?,(.*)$/is.exec(visual.url);
+    if (!m) return { unmeasured: "unreadable data: URL" };
+    const body = m[2] ? Buffer.from(m[3], "base64") : Buffer.from(decodeURIComponent(m[3]));
+    return { bytes: body.length, format: sniffFormat(body) ?? (m[1].split("/")[1] ?? null) };
+  }
+  const res = responses.get(visual.url);
+  if (!res) return { unmeasured: "no response seen for the visual" };
+  try {
+    const body = await res.body();
+    const sizes = await res.request().sizes().catch(() => null);
+    const wire = /^https?:/i.test(visual.url) && sizes && sizes.responseBodySize > 0 ? sizes.responseBodySize : body.length;
+    return { bytes: wire, format: sniffFormat(body) ?? (res.headers()["content-type"] ?? "").replace(/^image\//, "").split(/[;+]/)[0] ?? null };
+  } catch (e) {
+    return { unmeasured: String(e.message).split("\n")[0].slice(0, 80) };
+  }
 }
 
 async function assetsReady(page) {
@@ -829,6 +925,8 @@ for (const scheme of schemes) {
     // 実レスポンスを見て、ページが本当に要求した資源だけを対象にする。
     const badRequests = [];
     const thirdPartyIssues = [];
+    const responses = new Map();      // 主の絵の転送量を測るために、URL ごとの応答を覚える
+    page.on("response", (res) => responses.set(res.url(), res));
     const pageOrigin = new URL(url).origin;
     page.on("response", (res) => {
       const u = res.url();
@@ -862,6 +960,7 @@ for (const scheme of schemes) {
     stage='collect';
     await page.evaluate(kitSource);
     const data = await page.evaluate(collect, T);
+    data.fold.heroVisual.weight = await heroWeight(data.fold.heroVisual, responses);
     data.design = await page.evaluate(collectDesign, manifest);
     data.item_checks = await page.evaluate(collectItemChecks, targetLabel === undefined ? manifest
       : {...manifest, item_checks: {...manifest.item_checks, target: targetLabel}});
@@ -1121,6 +1220,26 @@ for (const r of judgedRuns(report.runs)) {
   if (r.fold.h1Visible === false) fail("fold-h1", { at });
   if (r.fold.primaryCtaVisible === false && !r.fold.hasStickyCta)
     fail("fold-cta", { at });
+  // 最初の画面の主の絵。見つからない（not-found）・隠れている（hidden）・画面の外（below-fold / off-screen）は、どれも失格（黙って通さない）。
+  const hv = r.fold.heroVisual;
+  if (!hv.found || hv.reason)
+    fail("fold-visual", { at, reason: hv.reason, via: hv.via, visibleFraction: hv.visibleFraction, min: T.foldVisualMinVisible,
+      ...(hv.note ? { note: hv.note } : {}) });
+  // 主の絵の転送量と形式（警告。閾値は未校正）。ベクターと動画は量らない（url が無い）。測れなかったことは、緑にせず書く。
+  const hw = hv.weight;
+  if (hw?.unmeasured) warn("hero-image-weight", { at, kind: "unmeasured", reason: hw.unmeasured, src: hv.url?.slice(-60) });
+  else if (hw && hw.bytes > T.heroImageMaxBytes)
+    warn("hero-image-weight", { at, kind: "too-heavy", bytes: hw.bytes, max: T.heroImageMaxBytes, format: hw.format, src: hv.url?.slice(-60) });
+  else if (hw && ["png", "jpeg", "gif", "bmp"].includes(hw.format) && hw.bytes >= T.heroImageLegacyMinBytes)
+    warn("hero-image-weight", { at, kind: "legacy-format", bytes: hw.bytes, min: T.heroImageLegacyMinBytes, format: hw.format, src: hv.url?.slice(-60),
+      note: "WebP か AVIF なら同じ絵がより軽い" });
+  // 主の行動の隣の 1 行（印があるときだけ）。最初の画面の外・隠れは失格、ボタンから遠いだけは警告。
+  const mc = r.fold.microcopy;
+  if (mc.marked) {
+    if (mc.hidden) fail("fold-microcopy", { at, reason: "hidden" });
+    else if (!mc.inFold) fail("fold-microcopy", { at, reason: "below-fold" });
+    else if (mc.gap !== null && mc.gap > T.microcopyMaxGapPx) warn("microcopy-distance", { at, gap: mc.gap, max: T.microcopyMaxGapPx });
+  }
   for (const im of r.imageLightness) {
     // 切り取り率は要素の寸法から出るので、画素が測れなくても判定する
     if (im.croppedRatio > T.imageCropMax)

@@ -22,6 +22,7 @@ import { draftState, omitNeedsProblems, proofScopeProblems, askFirst, verdictOf,
 import { classify, stubFor } from '../../own-design-author/scripts/measurement_hosts.mjs';
 import { REQUIRED_RUNS, gateOf, readReceipts, sha256File } from './required_runs.mjs';
 import { checkFonts } from './fonts_source.mjs';
+import { heroDecision, keywordMatch } from './hero_gate.mjs';
 import { loadChromium, PW_HELP } from './pw_loader.mjs';
 import { repeatedFacts, faqDuplication, faqIsDuplicative, deadActions, ungroundedPromises, rawEmails, FAIL_AT_SECTIONS } from './page_checks.mjs';
 
@@ -188,6 +189,12 @@ async function measure(browser, url, width, height, declared = new Set()) {
         tag: e.tagName.toLowerCase(), href: e.getAttribute('href'), context: climb(e),
         targetExists: t.exists, targetContainsAction: t.containsAction, targetHasForm: t.hasForm, targetHasOutbound: t.hasOutbound }; }),
       proofs: [...document.querySelectorAll('[data-proof]')].map((e) => ({ section: sectionOf(e), text: text(e), source: e.getAttribute('data-proof') })),
+      // 最初の画面の、ボタンの隣の 1 行の印（data-cta-microcopy）。印の中の文と、その文を支える data-proof（印の要素か、hero の中の祖先）
+      heroMicro: [...document.querySelectorAll('[data-section="hero"] [data-cta-microcopy]')].map((e) => {
+        const hero = e.closest('[data-section="hero"]');
+        const holder = e.closest('[data-proof]');
+        return { text: (e.innerText ?? e.textContent ?? '').trim(), visible: visible(e), proof: holder && hero.contains(holder) ? holder.getAttribute('data-proof') : null };
+      }),
       proposals: [...document.querySelectorAll('[data-proposal]')].map((e) => ({ section: sectionOf(e), text: text(e) })),
       samples: [...document.querySelectorAll('[data-sample]')].map((e) => ({ section: sectionOf(e), text: text(e) })),
     };
@@ -382,6 +389,69 @@ async function runCheck(pos, opt) {
     if (fonts.deviations.length) warnings.push(`web フォントを自前で置けない（ファイルが repo に無い）: ${fonts.deviations.join(', ')}。逸脱として記録した。オーナー・design への質問に載せる`);
   }
 
+  // 14b. 最初の画面（hero）の項目：権威 1 つ・特典・ボタンの隣の 1 行・広告のキーワード（型が hero=required のとき）。
+  //      outline の側（hero-fields・hero-trust-strip）と、ページの側（hero-microcopy・hero-authority・hero-offer・message-match）。
+  //      権威は hero に 1 つだけ置き、ほかの手がかりは trust-strip に置く（オーナーの決定 2026-12-12）。見出しの長さ・ボタンの数は検査にしない（2026-12-03 の決定）
+  let heroLedger = null;
+  if (type.heroRequired) {
+    const hd = heroDecision(outline, type, { repoDir, trustStripExpected: expected.ids.includes('trust-strip') });
+    warnings.push(...hd.warnings);
+    record('hero-fields', hd.groups.fields.length === 0, hd.groups.fields.length ? hd.groups.fields.join('／') : 'authority・offer・cta_microcopy・ad_traffic・ad_keywords がそろい、根拠の id がすべて outline にある');
+    record('hero-trust-strip', hd.groups.trust_strip.length === 0, hd.groups.trust_strip.length ? hd.groups.trust_strip.join('／')
+      : hd.trust_strip.state === 'not-declared' ? 'outline が trust-strip の手がかりを持たないので、hero の権威との重複は見ていない（警告）' : 'trust-strip の手がかりは hero の権威と別（または対象外）');
+    const heroProofs = new Set(wide.proofs.filter((p) => p.section === 'hero').flatMap((p) => proofRefs(p.source)));
+    const onPage = (name, d) => {
+      if (d?.state !== 'ref') return { ok: true, detail: d?.state === 'none' ? `対象外（${d.reason}）` : `outline 側で ${name} が決まっていない（hero-fields が見る）` };
+      const ok = heroProofs.has(d.canonical);
+      return { ok, detail: ok ? `hero の data-proof に ${d.canonical} がある` : `outline の hero.${name}（${d.ref}）が頼る ${d.canonical} を指す data-proof が、hero 節の中に無い（hero に、その手がかりを言う文を置いて印を付ける。置かないなら outline を「対象外：理由」に直す）` };
+    };
+    const auth = onPage('authority', hd.authority);
+    record('hero-authority', auth.ok, auth.detail);
+    const offer = onPage('offer', hd.offer);
+    record('hero-offer', offer.ok, offer.detail);
+
+    // ボタンの隣の 1 行：outline が根拠つきの 1 行を約束したなら、印（data-cta-microcopy）が hero に要る。数を含む文は data-proof で支える（宣言した id の根拠だけ）
+    const mc = hd.cta_microcopy;
+    const micro = [...wide.heroMicro, ...narrow.heroMicro];
+    if (mc?.state === 'ids') {
+      const mp = [];
+      const shown = (m) => m.heroMicro.some((x) => x.visible && x.text !== '');
+      if (!shown(wide)) mp.push('1280px の hero に、見える data-cta-microcopy の 1 行が無い（ボタンの隣の 1 行に印を付ける）');
+      if (!shown(narrow)) mp.push('375px の hero に、見える data-cta-microcopy の 1 行が無い');
+      const allowed = new Set(mc.refs);
+      for (const x of micro.filter((m) => m.visible && /[0-9]/.test(String(m.text).normalize('NFKC')))) {
+        const refs = proofRefs(x.proof);
+        if (refs.length === 0) mp.push(`数を含む 1 行「${head(x.text, 24)}」に data-proof が無い（数は outline の事実の id が支える根拠に結ぶ: ${[...allowed].join(', ')}）`);
+        else {
+          const stray = refs.filter((r) => !allowed.has(r));
+          if (stray.length) mp.push(`1 行「${head(x.text, 24)}」の data-proof ${stray.join(', ')} が、outline の hero.cta_microcopy（${mc.ids.join(', ')}）が頼る根拠（${[...allowed].join(', ')}）に無い`);
+        }
+      }
+      const uniq = [...new Set(mp)];
+      record('hero-microcopy', uniq.length === 0, uniq.length ? uniq.join('／') : `hero に 1 行の印があり、頼る事実 ${mc.ids.join(', ')} と合っている`);
+    } else {
+      record('hero-microcopy', true, mc?.state === 'none' ? `対象外（${mc.reason}）` : 'outline 側で cta_microcopy が決まっていない（hero-fields が見る）');
+      if (mc?.state === 'none' && micro.length) warnings.push('hero.cta_microcopy は「対象外」なのに、ページの hero に data-cta-microcopy の印がある（outline か印のどちらかが古い）');
+    }
+
+    // 広告のキーワードと最初の画面の言葉：1 つ以上が、1280px でも 375px でも、hero の見える文に出ている
+    const heroText = (m) => m.sectionTexts.filter((t) => t.id === 'hero').map((t) => t.text).join('\n');
+    let messageMatch = null;
+    if (hd.ad_keywords.length) {
+      const w = keywordMatch(hd.ad_keywords, heroText(wide)), n = keywordMatch(hd.ad_keywords, heroText(narrow));
+      const both = w.matched.filter((k) => n.matched.includes(k));
+      messageMatch = { keywords: hd.ad_keywords, matched: both, matched_wide: w.matched, matched_narrow: n.matched };
+      const noHero = !wide.sectionTexts.some((t) => t.id === 'hero');
+      const detail = both.length ? `広告のキーワード「${both.join('」「')}」が hero の見える文に出ている（1280px・375px とも）`
+        : noHero ? 'ページに hero 節が無い（sections の検査も見る）'
+        : `広告のキーワードが、hero の見える文のどこにも出ていない（1280px で一致: ${w.matched.join('・') || 'なし'}／375px で一致: ${n.matched.join('・') || 'なし'}。キーワード: ${hd.ad_keywords.join('・')}）。最初の画面の見出し・説明を、広告で約束した言葉に合わせる（別の節にあるだけでは数えない）`;
+      record('message-match', both.length > 0, detail);
+    }
+    heroLedger = { authority: hd.authority, offer: hd.offer, cta_microcopy: hd.cta_microcopy, ad_traffic: hd.ad_traffic, ad_keywords: hd.ad_keywords,
+      trust_strip: hd.trust_strip, message_match: messageMatch,
+      microcopy_on_page: { wide: wide.heroMicro.length, narrow: narrow.heroMicro.length } };
+  }
+
   // 15. 規制のある分野の決定（playbooks/persuade.md の 1）。型が regulated=required なら outline に要る。閉じた一覧は assets/regulated-fields.json
   const regulated = regulatedDecision(outline.regulated, type.regulatedRequired);
   if (type.regulatedRequired || outline.regulated !== null) {
@@ -438,6 +508,7 @@ async function runCheck(pos, opt) {
     proof_sources: proofSources,
     facts: facts ? { required: facts.required, grounded: facts.grounded.length, not_applicable: facts.na.length, open: facts.open.length, open_ids: facts.open } : null,
     build_status: draft.draft ? 'draft' : 'final', draft_reasons: draft.reasons,
+    hero: heroLedger,
     machine_gate: gate, fonts,
     regulated: { required: regulated.required, state: regulated.state, fields: regulated.fields, why: regulated.why, audit_required: regulated.audit_required },
     raw_contact: rawContact,

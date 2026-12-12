@@ -298,6 +298,23 @@ Remove a worktree only if it was for a branch you just merged/deleted **and** it
 is clean. **Never remove a worktree with uncommitted changes** — report it
 instead.
 
+**Required before every removal (including `--force`): run the research guard.**
+`git worktree remove` without `--force` refuses tracked changes and untracked
+files, but it deletes git-ignored files silently (verified with git 2.54: exit 0,
+ignored file gone). `research/` keeps ignored files (PDFs, generated HTML, state
+records) that exist nowhere else, so check them first:
+
+```bash
+python3 ~/.agents/skills/own-git-clean/scripts/research_guard.py <target-worktree>
+```
+
+- exit `0` ("0 files"): nothing would be lost; continue with the removal.
+- exit `1`: **stop.** Tell the user which files would be lost and ask whether to
+  keep the worktree, move the files out, or discard them. Do not remove it.
+- exit `2` or `3` (not a worktree root, or no `research/` directory): nothing was
+  checked. Do not treat this as clean; confirm by hand that the worktree holds no
+  ignored files worth keeping (`git -C <wt> status --ignored`), then continue.
+
 If the approved target is the worktree hosting the current session, do not run
 the removal while the command process is still inside that path. Select a safe
 worktree that will remain (normally the repository root on `main`) and run the
@@ -411,13 +428,14 @@ destructive until they approve.
    The remote counterpart is retired in step 10, since step 3 merges without a
    deletion flag.
 7. Delete superseded branches with `git branch -D <name>` only when approved.
-8. Remove approved clean worktrees. For a target that contains the current
+8. Run `research_guard.py <target-worktree>` (see Worktrees); stop on exit 1.
+   Then remove approved clean worktrees. For a target that contains the current
    session, first choose a surviving safe worktree and run
    `cd <safe-worktree> && git worktree remove <target-worktree>` in one shell
    invocation; otherwise use `git worktree remove <path>` from a safe worktree.
    Verify immediately with `git worktree list`.
 9. Remove approved dirty/superseded worktrees with `git worktree remove --force`
-   only after file-level inspection and approval.
+   only after file-level inspection, the research guard (step 8), and approval.
 10. Retire remote branches with `git push origin --delete <name>`. This covers
     both the branch this run created and merged in step 3, which needs no
     separate approval, and any other remote branch, which does.
@@ -461,6 +479,6 @@ completed one, and the report would not say that anything was overridden.
 
 ## Quick reference: command safety
 
-| Safe (reversible)                                                                                | Needs care (in plan)                                                                                | Forbidden without explicit ask                                           |
-| ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| `git status`, `git branch`, `git log`, `git diff`, `survey.sh`, `check_active_issue_branches.py` | `git commit`, `git push`, `gh pr merge`, `git branch -d`, `git worktree remove`, `git remote prune` | `git branch -D`, `git push --force`, `git reset --hard`, `git clean -fd` |
+| Safe (reversible)                                                                                                     | Needs care (in plan)                                                                                | Forbidden without explicit ask                                           |
+| --------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `git status`, `git branch`, `git log`, `git diff`, `survey.sh`, `check_active_issue_branches.py`, `research_guard.py` | `git commit`, `git push`, `gh pr merge`, `git branch -d`, `git worktree remove`, `git remote prune` | `git branch -D`, `git push --force`, `git reset --hard`, `git clean -fd` |

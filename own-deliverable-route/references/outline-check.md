@@ -121,6 +121,16 @@ node scripts/required_runs.mjs record receipts.json external-audit --page index.
 
 **再監査**：外部監査は、整えた本文に 1 回だけ流す。直したあとの再監査は、監査役に前回の報告と本文の差分を渡し、ゲートに `--prev-report <前回の報告> --prev-page <前回のページ>`（組で渡す）を足す。止めるのは、前回から続く開いた所見と、**変わった本文の新しい止める所見**と、**P0・P1**（いつ見つかっても）だけ。前回の報告に無く、**変わっていない本文**（引用が前のページにも今のページにもある。8 文字未満の引用は証拠にしない）に新しく見つかった止める所見は、P2・P3 なら止めずに「遅れて見つかった」と名指しして標準エラーに出し、`--json` の `late` と `--owner-md` に載せる（オーナーに見せる。黙って落とさない）。
 
+**前回の報告が古い形式のとき**（`Rule`・`Quote`・`Blocks-ship`・`Fix-in` などの欄が無い）：内容の鍵が取れないので、引き継ぎは適用しない。`--prev-report` を外さず渡してよい。入力エラー（exit 2）にはしない。標準エラー・`--json` の `previous_report`（`status: legacy-no-carry-over`）・`--owner-md` の「注記」に「前回の報告は古い形式で、引き継ぎを適用していない」と出し、今回の止める所見は**すべて開いている**扱い（初回の監査と同じ。「遅れて見つかった」の扱いも無い）。今回の報告の欄の不備は exit 2 のまま。前回の報告が監査の報告でない（見出しが無い）・ファイルが無いときも exit 2。
+
+**古い記録（`rule`・`quote` の無い `audit-dispositions.json`）の移行**：ゲートは緩めない（rule・quote の無い記録は形の不備で exit 2）。次で新しいファイルを作り、人が確かめてから `audit-dispositions.json` にする：
+
+```
+node scripts/required_runs.mjs audit-dispositions-migrate --report <今の報告.md> --dispositions <古い記録.json> --out <新しいファイル.json>
+```
+
+今の報告の所見のうち、記録の `id` が同じもの（記録に題があって今の題と違うなら、id の使い回しかもしれないので題で探す）か、題（内容の鍵と同じ正規化）が同じものが**1 つに決まるときだけ**、その `Rule`・`Quote` を足す（全角は半角に正規化した形。内容の鍵は同じ）。`state`・`reason` はそのまま。足した記録に `matched_by`（`id`・`title`・もとから持っていたものは `kept`）を付ける。結べなかった記録（0 件・複数・id の使い回しの疑い）は標準エラーに一覧し（exit 1）、新しいファイルの `migration.unmatched` に理由つきで残して、ゲートの `dispositions` には入れない（その所見は開いたまま＝安全側）。`--out` が既にあれば書かない（exit 2。上書きしない）。
+
 **`--json` と `--owner-md`**：`--json` は分類（`open`・`recorded`・`late`・`non_blocking_by_fix_in`）、`--owner-md` はオーナーに見せる塊（`references/ship-report.md`）を書く。
 
 ### 配信ビルドの出力を確かめる（`deploy_check.mjs`）
@@ -129,12 +139,12 @@ node scripts/required_runs.mjs record receipts.json external-audit --page index.
 
 ```
 node scripts/required_runs.mjs record receipts.json deploy-layout -- \
-  node scripts/deploy_check.mjs <配信ビルドの出力> index.html --repo <repo> --measurement-hosts <outline の measurement.hosts をカンマ区切り。宣言が無ければ none>
+  node scripts/deploy_check.mjs <配信ビルドの出力> index.html --repo <repo> --measurement-hosts <outline の measurement.hosts をカンマ区切り。宣言が無ければ none> [--project-root <配信設定のある folder>] [--site-origin <https://サイトの origin>]
 ```
 
 静的な 1 ページ（配信ビルドの工程が無い）は、repo に置く build folder をそのまま出力として流す。**流す前に出力の中のファイルを `git add` する**（`tracked` は git の index を見る）。
 
-`page`（ページが出力にある）・`references`（ページと、手元の CSS を再帰的に読んだ `link`・`script`・`img`/`srcset`・メディア・`url()`・`@import` が指す手元のファイルが、出力に全部ある。根からの `/x` は出力の根に解く。外のホスト・`data:`・`#`・`mailto:`・`<a>` の行き先はファイルとして数えない）・`fonts-bytes`（自前の `@font-face` のファイルが、固定環境が pin した SHA-256 と同じ中身。測った書体と同じバイト）。`--repo`（か `--environment <render-environment.json>`）が無ければ fonts-bytes は確かめられず、終了コード 3（未確認。合格にしない）。同じ歩きで、出荷の前に機械で見られる 4 つ（レビューが 1 件ずつ見つけていたもの）も見る：`links`（手元の `<a href>` の行き先が出力にある。ファイル・`dir/`（その中の index.html）・クリーン URL（`name` → `name.html`）のどれかで解ける。外のホスト・`mailto:`・`#` は数えない）・`head-meta`（canonical が 1 つで絶対 URL、`og:title`・`og:url`・`og:image` がある。canonical・`og:url`・`og:image`（あれば `twitter:image`）が同じ origin＝サイトの中を指し、共有画像のファイルが出力にある）・`csp-hosts`（ページの `<meta http-equiv="Content-Security-Policy">` か出力の `_headers`（このページの道に当たる区画）が宣言されていれば、宣言した計測ホストを塞いでいない。`script-src` が通すか、`connect-src`・`img-src` が明示して載せていればよい。どの種類に使うホストかまでは見ない。CSP があるのに `--measurement-hosts` が無ければ未確認）・`tracked`（ページと、参照するファイル・共有画像が git の index にある。ディスクにあるだけを通さない。git の作業ツリーの外なら未確認。出力フォルダそのものが `.gitignore` の対象＝ビルドの成果物なら、対象外と報告に書く）。0 合格／1 落ちた／2 入力エラー（ホストの書き方が悪い、など）／3 未確認。受け取り証を残すと、`outline_check` の控えはその結果に拘束される（赤なら `machine_gate.failed`。残さなければ要求しない）。
+`page`（ページが出力にある）・`references`（ページと、手元の CSS を再帰的に読んだ `link`・`script`・`img`/`srcset`・メディア・`url()`・`@import` が指す手元のファイルが、出力に全部ある。根からの `/x` は出力の根に解く。外のホスト・`data:`・`#`・`mailto:`・`<a>` の行き先はファイルとして数えない）・`fonts-bytes`（自前の `@font-face` のファイルが、固定環境が pin した SHA-256 と同じ中身。測った書体と同じバイト）。`--repo`（か `--environment <render-environment.json>`）が無ければ fonts-bytes は確かめられず、終了コード 3（未確認。合格にしない）。同じ歩きで、出荷の前に機械で見られる 4 つ（レビューが 1 件ずつ見つけていたもの）も見る：`links`（手元の `<a href>` の行き先が出力にある。ファイル・`dir/`（その中の index.html）・クリーン URL（`name` → `name.html`）のどれかで解ける。外のホスト・`mailto:`・`#` は数えない。**このサイト自身の origin の絶対 URL（`https://<site>/privacy.html`）は手元のリンクとして確かめる**：origin は canonical から取り、`--site-origin` で足せる（canonical が無い・絶対 URL でないページ用。両方あれば両方が自分の origin）。canonical も `--site-origin` も無いのに絶対 URL のリンクがあるときは、自分のページか外かを分けられないので未確認（exit 3）。origin が分かっていて手元のリンクが 0 件なのに外のリンクがあるときは、合格のまま**警告**を標準エラーと控えの `warnings` に出す（外のサイトへのリンクだけのページもありうるので、止めない。自分のページへのリンクの書き方が origin とずれていないか見る）。`references` の絶対 URL はまだ外として数える）・`head-meta`（canonical が 1 つで絶対 URL、`og:title`・`og:url`・`og:image` がある。canonical・`og:url`・`og:image`（あれば `twitter:image`）が同じ origin＝サイトの中を指し、共有画像のファイルが出力にある）・`csp-hosts`（CSP の宣言元は 3 つ：ページの `<meta http-equiv="Content-Security-Policy">`・出力の `_headers`（このページの道に当たる区画）・**project root の `firebase.json` の `hosting` の `headers`**（`hosting` は 1 つの object でも配列でもよい。配列は、`public` がこの出力を指す target だけを見て、どれも指さなければ全 target を掛ける。`source` の glob は `**`・`*`・`?`・`{a,b}`・`@(a|b)` を読み、`/index.html` などこのページが配信される道に当たるものだけを掛ける。読めない書き方は未確認）。宣言した計測ホストを塞いでいなければ合格：`script-src` が通すか、`connect-src`・`img-src` が明示して載せていればよい。どの種類に使うホストかまでは見ない。**「CSP は宣言されていない」と言うのは、既知の宣言元をすべて見たあとだけ**（見た宣言元を detail に書く）。project root に `vercel.json`・`netlify.toml`・`staticwebapp.config.json`・`customHttp.yml`・`.htaccess` のどれかがあり、`Content-Security-Policy` の語を含むなら、この検査はその形式を読まないので未確認（exit 3。計測ホストが無ければ `none`）。語を含まなければ宣言していないと分かる。CSP があるのに `--measurement-hosts` が無ければ未確認）。project root は `--project-root` で指す。指さなければ出力フォルダから上へ、配信設定を持つ最初の folder（repo の root まで。repo の外なら出力の 1 つ上まで）を探す。複数のサイトを持つ repo で別のサイトの設定を拾うときだけ指す。repo の外の管理画面で付けるヘッダは見えない・`tracked`（ページと、参照するファイル・共有画像が git の index にある。ディスクにあるだけを通さない。git の作業ツリーの外なら未確認。出力フォルダそのものが `.gitignore` の対象＝ビルドの成果物なら、対象外と報告に書く）。0 合格／1 落ちた／2 入力エラー（ホスト・`--site-origin` の書き方が悪い、`--project-root` が folder でない、など）／3 未確認。受け取り証を残すと、`outline_check` の控えはその結果に拘束される（赤なら `machine_gate.failed`。残さなければ要求しない）。
 
 ### 変種を作るとき（A/B）
 

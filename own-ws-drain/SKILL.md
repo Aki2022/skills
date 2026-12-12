@@ -374,6 +374,16 @@ settings, lifting a recorded gate, or widening an envelope requires.
    tests cannot be run there, do not merge on a skipped pass: the workstream is
    human-gated and goes to the shelf.
 
+   **Do not symlink the data directory into a review worktree.** Symlinking a
+   gitignored data directory from the primary checkout into a fresh worktree
+   fails whenever the repository opens data files with `O_NOFOLLOW` or enforces
+   repo-root path containment: data-gated tests still skip and commands fail on
+   out-of-root paths. Run in the data-bearing checkout itself as above; only
+   when that checkout must not be disturbed, copy the data directory into the
+   review worktree (for example an APFS copy-on-write clone on macOS), verify
+   the test runner reports the guarded tests actually ran (`0 skipped`), and
+   remove the worktree when done.
+
    Fix confirmed findings within the iteration; a
    finding that needs a human decision is a question gate. With gates green
    and the review passed, the PR merges autonomously, so every finished

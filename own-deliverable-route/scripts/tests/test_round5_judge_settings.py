@@ -23,7 +23,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_outline_check import SCRIPTS, SKILL, node, mod_eval, page_html, pw_dir, work, run_check, outline_yaml, failed, PIXEL  # noqa: F401
 from test_round3_gate import GATE, MEASURED, DECIDED, with_scope  # noqa: F401
-from test_round4_judging_trust import Run, overclaim, score, ROLES, SECTIONS, OVERCLAIM_QUOTE, SOURCE_QUOTE, SOURCE_TEXT, entry, reference_set, calibrate  # noqa: F401
+from test_round4_judging_trust import Run, vf_echo, overclaim, score, ROLES, SECTIONS, OVERCLAIM_QUOTE, SOURCE_QUOTE, SOURCE_TEXT, entry, reference_set, calibrate  # noqa: F401
 
 KIT = SCRIPTS / 'judging_kit.mjs'
 LIBJS = SCRIPTS / 'judging_lib.mjs'
@@ -87,7 +87,7 @@ class Case(Run):
 def answer(case, vf_dir, rulings, nonce=None, name='vf-1.json', role='vf'):
     d = Path(vf_dir) / 'answers'
     d.mkdir(parents=True, exist_ok=True)
-    (d / name).write_text(json.dumps({'role': role, 'echo': {'nonce': nonce or case.key['vf']['nonce']}, 'rulings': rulings}, ensure_ascii=False), encoding='utf-8')
+    (d / name).write_text(json.dumps({'role': role, 'echo': vf_echo(vf_dir, nonce or case.key['vf']['nonce']), 'rulings': rulings}, ensure_ascii=False), encoding='utf-8')
 
 
 def judged(tmp_path, mk_findings=(overclaim(),), name='run'):
@@ -528,7 +528,7 @@ def test_candidates_writes_the_verifier_folder_with_only_what_it_gets_and_hides_
     key = json.loads((vf / 'candidates-key.json').read_text(encoding='utf-8'))
     assert list(key) == ['c-001'] and key['c-001'].startswith('overclaim|')
     jobs = json.loads((vf / 'jobs.json').read_text(encoding='utf-8'))
-    assert jobs == [{'id': 'vf-1', 'role': 'vf', 'model': JUDGES['judges']['vf']['model'], 'folder': str(folder.resolve()), 'prompt': str((folder / 'prompt.md').resolve()), 'answer': str((vf / 'answers' / 'vf-1.json').resolve())}]
+    assert jobs == [{'id': 'vf-1', 'role': 'vf', 'model': JUDGES['judges']['vf']['model'], 'folder': str(folder.resolve()), 'prompt': str((folder / 'prompt.md').resolve()), 'answer': str((vf / 'answers' / 'vf-1.json').resolve()), 'prompt_sha256': hashlib.sha256((folder / 'prompt.md').read_bytes()).hexdigest(), 'launch': jobs[0]['launch']}]    # the hash is of the file as written; the launch line is checked in test_judging_prompt_proof
     for banned in ('identity.json', 'echo-key.json', 'page-text.txt', 'proof-map.json', 'handout.json', 'candidates-key.json'):
         assert banned not in files_of(folder)
 

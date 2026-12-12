@@ -283,6 +283,59 @@ def test_a_button_a_link_label_and_a_role_button_are_interactive_labels_and_a_pa
     assert items['14日間は無料です。']['interactive'] is False, 'a sentence in a paragraph is a sentence, even when the paragraph holds a link'
 
 
+# A control's text is never asked the dropped-condition / absolute-wording questions, whatever words it holds and wherever it sits:
+# the answer is decided per character of text, not per block (a link next to other text shares its block with that text).
+CTA_PAGE = ('<section data-section="a"><div class="row"><span>今なら無料。</span><a class="btn" href="#x">無料で申し込む</a></div></section>'
+            '<section data-section="b"><div><a class="btn" href="#x">無料で申し込む</a> <small>※お申し込みの前にご確認ください</small></div></section>'
+            '<section data-section="c"><p>まずは<a href="#x">無料で申し込む</a></p></section>'
+            '<section data-section="d"><div data-action="act-1"><span>無料で申し込む</span></div></section>'
+            '<section data-section="e"><div data-cta><span>無料で試す</span></div></section>'
+            '<section data-section="f"><p>詳しくは<a href="#x">料金のページ</a>をご覧ください。</p></section>'
+            '<section data-section="g"><form><input type="submit" value="無料で申し込む"><input type="button" value="無料で試す"></form></section>')
+
+
+def questions_asked(tmp_path, repo, html):
+    """-> {text: [page kinds the planner would ask]} for a page, with no model (claim_judge.plan on the collected set)."""
+    import claim_judge
+    items = emit(tmp_path, 'page', write_page(tmp_path, html), '--repo', repo)['items']
+    cfg = claim_judge.policy()
+    class _L:    # only the kinds matter here
+        @staticmethod
+        def candidate(kind, ident, text, ctx, policy=None):
+            return (kind, text)
+    out, _ = claim_judge.plan(items, 'page', _L, {}, cfg)
+    asked = {}
+    for (kind, text), _flag in out:
+        asked.setdefault(text, []).append(kind)
+    return items, asked
+
+
+def condition_questions(asked):
+    return {t: k for t, k in asked.items() if 'page-dropped-condition' in k or 'page-absolute-wording' in k}
+
+
+def test_the_text_of_a_control_is_never_asked_a_condition_question_whatever_its_words(tmp_path, repo):
+    items, asked = questions_asked(tmp_path, repo, f'<html><body>{CTA_PAGE}</body></html>')
+    wrong = {t for t in condition_questions(asked) if '申し込む' in t or '無料で試す' in t}
+    assert not wrong, f'condition questions asked of control text: {wrong}'
+
+
+def test_a_short_offer_line_beside_a_button_is_still_asked_because_its_conditions_may_be_elsewhere(tmp_path, repo):
+    _, asked = questions_asked(tmp_path, repo, f'<html><body>{CTA_PAGE}</body></html>')
+    assert 'page-dropped-condition' in asked['今なら無料。'] and 'page-absolute-wording' in asked['今なら無料。']
+
+
+def test_an_outline_marked_cta_is_a_control_even_inside_a_plain_element(tmp_path, repo):
+    items = emit(tmp_path, 'page', write_page(tmp_path, f'<html><body>{CTA_PAGE}</body></html>'), '--repo', repo)['items']
+    by_section = {i['section']: i for i in items}
+    assert by_section['d']['interactive'] is True and by_section['e']['interactive'] is True
+
+
+def test_a_sentence_that_holds_a_link_keeps_its_words_outside_the_link_for_the_question(tmp_path, repo):
+    items, asked = questions_asked(tmp_path, repo, '<html><body><section data-section="a"><p>14日間は無料です。<a href="#t">条件はこちら</a></p></section></body></html>')
+    assert 'page-dropped-condition' in asked['14日間は無料です。']
+
+
 def test_a_link_that_is_the_whole_block_is_a_label(tmp_path, repo):
     items = emit(tmp_path, 'page', write_page(tmp_path, '<ul><li><a href="/p">料金のご案内を見る</a></li></ul>'), '--repo', repo)['items']
     assert [i['interactive'] for i in items] == [True]
@@ -341,7 +394,7 @@ def test_the_report_names_what_was_left_out_of_jev(tmp_path, repo):
     prefill(cs, repo)
     rc, out, err = gate('page', page, '--repo', repo)
     data = json.loads(out)
-    assert rc == 0 and data['jev_skipped']['interactive_label'] == 2 and data['jev_skipped']['no_offer_or_claim'] == 1
+    assert rc == 0 and data['jev_skipped']['interactive_label'] == 3 and data['jev_skipped']['no_offer_or_claim'] == 1    # the link in the paragraph is a label too: its policy word 料金 was the defect
     assert 'Jev に送らなかった' in err and 'jev_skipped' in json.loads((tmp_path / 'jev-report.json').read_text(encoding='utf-8'))
 
 

@@ -57,7 +57,23 @@ title: 審査（説得する成果物）
 
 ## 審査員の設定
 
-誰を・どのモデルで・何回・何を渡して・どの文で頼むかは、`assets/judges.json`（役ごとの `model`・`runs`・`persona`・`gets`・`prompt`）と `assets/judge-prompts/` が持つ。**調整役は頼む文を自分で書かない。** `judging_kit.mjs brief` が、役ごと・回ごとのフォルダ（渡すものと `prompt.md`）と `jobs.json`（立てる仕事の一覧：`id`・`role`・`model`・`folder`・`prompt`・`answer`）を作る。調整役は `jobs.json` の各行を、そのモデルで、`prompt.md` をそのまま頼む文として立てる。モデルは `sonnet` と `haiku` だけ（`allowed_models`。外れていれば `brief` が止まる）。設定や基準（`finding-criteria.md`）を変えると、基準ページの照合は `uncalibrated: rubric changed since calibration` になる。何が所見になるかは `references/finding-criteria.md`（審査員も確かめ役も同じ文書を読む）。
+誰を・どのモデルで・何回・何を渡して・どの文で頼むかは、`assets/judges.json`（役ごとの `model`・`runs`・`persona`・`gets`・`prompt`）と `assets/judge-prompts/` が持つ。**調整役は頼む文を自分で書かない。** `judging_kit.mjs brief` が、役ごと・回ごとのフォルダ（渡すものと `prompt.md`）と `jobs.json`（立てる仕事の一覧：`id`・`role`・`model`・`folder`・`prompt`・`answer`・`prompt_sha256`・`launch`）を作る。調整役は `jobs.json` の各行を、そのモデルで、**その行の `launch`（下の 1 行）だけで**立てる。`prompt.md` の中身を貼らない（7〜9 KB を手で貼ると写し間違える。貼った文は、読ませた文と同じと言えない）。モデルは `sonnet` と `haiku` だけ（`allowed_models`。外れていれば `brief` が止まる）。設定や基準（`finding-criteria.md`）を変えると、基準ページの照合は `uncalibrated: rubric changed since calibration` になる。何が所見になるかは `references/finding-criteria.md`（審査員も確かめ役も同じ文書を読む）。
+
+### 審査員の立て方：1 行で `prompt.md` を指す。読んだ証拠は返事の `echo.prompt_sha256`
+
+立てる文は、`jobs.json` の `launch`（`assets/judging-policy.json` の `launch.template` に、その審査員のフォルダを入れた 1 行）。**この 1 行が正で、`prompt.md` を貼る形は使わない。**
+
+```
+<folder>/prompt.md を読み、その指示にそのまま従う。最初に `shasum -a 256 <folder>/prompt.md`（無ければ `sha256sum`）を実行し、出た 64 桁を返事の echo.prompt_sha256 に写す。
+```
+
+- **証拠**：`brief` は、書いた `prompt.md` ごとに sha256 を `jobs.json` と `roster.json` の行（`prompt_sha256`）に残す。審査員は、自分のフォルダの `prompt.md` に上のコマンドを当て、出た値を `echo.prompt_sha256` に写す。`decide` と `verify` は、名簿の値と照らし、**無い・違う返事は無効**（`void_scorings`。所見も数えない）にする。確かめ役（`candidates` が書く `<vf-dir>/jobs.json`）の返事も同じ。
+- **何を示すか**：その審査員が、`brief` が書いたファイルのバイト列を読んだこと（貼り間違い・書き換え・読まずに答えたことは、値が合わず分かる）。画像を開いたかは、これまでどおり `echo.nonce`・`echo.images` が示す。
+- **限り**：シェルを使えない審査員は値を出せず、その返事は無効になる（頼み直す。値を調整役が教えない）。`prompt_sha256` を持たない古い `roster.json`・`jobs.json` には、比べる値が無いので確かめない。
+
+## 費用の目安（1 回の実測。法則ではない）
+
+1 ページの LP を、この kit の審査員 8 人（sonnet の役 2 つ・haiku の役 2 つ、各役 2 回）で 1 巡回したとき、合計で **約 956k token（約 1M）**だった。1 人あたり 94k〜121k、マーケの審査員 1 人は 144k〜169k。使い分の大半は、画像と引き先（`sources/`）を読む分。したがって、1 巡の見積りは「**約 1M token ÷ 8 人 × 審査員の数**」を出発点にし、画像の枚数・引き先の量・ページの長さが増えれば増える（確かめ役と Jev は別に数える）。1 回の測りであり、ページ・画像・引き先が違えば当たらない。測り直したら、この数を置き換える。巡を重ねる前に、この目安で費用を見積もる。
 
 ## 同じ材料・同じ描画（調整役が 1 度だけ）
 
@@ -66,7 +82,7 @@ node scripts/judging_kit.mjs render auto index.html judge-pack --ledger ledger.j
 node scripts/judging_kit.mjs handout index.html judge-pack handout --repo <repo>      # mk・tg・r1 に HTML を渡す役がいるとき
 node scripts/judging_kit.mjs verify-handout judge-pack handout/page/index.html
 node scripts/judging_kit.mjs brief judge-pack briefing --handout handout --target target.txt [--note <組んでいる間の決まり>] [--prev decision.json]
-# briefing/jobs.json の各行を、そのモデルで立てる（頼む文は prompt.md）。審査員の返事は briefing/answers/ に書かれる（返事の置き場は 1 か所：briefing/answers/<役>-<n>.json。briefing/roster.json が、そろうはずの返事の一覧）
+# briefing/jobs.json の各行を、そのモデルで、その行の launch（prompt.md を指す 1 行。貼らない）で立てる。審査員の返事は briefing/answers/ に書かれる（返事の置き場は 1 か所：briefing/answers/<役>-<n>.json。briefing/roster.json が、そろうはずの返事の一覧）
 node scripts/judging_kit.mjs verify judge-pack briefing/answers
 node scripts/judging_kit.mjs candidates briefing/answers --pack judge-pack --out verifier --handout handout --repo <repo>
 # verifier/jobs.json の確かめ役を立てる（候補が 0 件なら要らない）。返事は verifier/answers/vf-1.json

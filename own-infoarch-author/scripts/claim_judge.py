@@ -14,7 +14,8 @@ page or the repository's sources itself; it only decides, in this order:
    sent to Jev (the extensions are policy: `code_source_extensions`): only the mechanical checks cover it, and the result says so
    (`jev_skipped`). The dropped-condition and absolute-wording questions are asked only of a sentence that makes an offer or a
    claim and is not an interactive label (policy: `offer_or_claim`, `interactive_*`). The ledger key is the content hash of the
-   claim and its context, so an unchanged sentence is never asked twice.
+   claim and its context, so an unchanged sentence is never asked twice. The ledger is committed, so it keeps hashes, never the
+   page's, the sources' or the section's text (see judgment_ledger.redact_ledger).
 3. Advisory until proven. A mechanical flag blocks until it is fixed or a disposition records why it stays
    (`jev-dispositions.json`, the shape of the audit's `audit-dispositions.json`, bound to the flagged text by hash so editing
    the sentence reopens it). A Jev flag (a score at or above theta) blocks only when its kind is in the policy's `blocking_kinds`,
@@ -136,7 +137,7 @@ def policy_problems(block):
     rule = block.get('offer_or_claim')
     if not isinstance(rule, dict) or not isinstance(rule.get('digit'), bool) or not _strings(rule.get('terms')):
         out.append('offer_or_claim は {"digit": bool, "terms": [文字列…]}')
-    for key in ('interactive_tags', 'interactive_roles'):
+    for key in ('interactive_tags', 'interactive_roles', 'interactive_attrs'):
         if not _strings(block.get(key)):
             out.append(f'{key} は文字列の配列')
     adv = block.get('advisory')
@@ -349,7 +350,7 @@ def plan(items, scope, jl, pol, cfg):
             if item.get('interactive'):
                 skipped['interactive_label'] += 1
                 asked = ['page-unmarked-sample']
-            elif not makes_offer_or_claim(text, cfg):
+            elif not makes_offer_or_claim(item.get('text_outside_controls', text), cfg):    # a control's words never make an offer
                 skipped['no_offer_or_claim'] += 1
                 asked = ['page-unmarked-sample']
             for kind in asked:

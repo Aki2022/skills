@@ -68,7 +68,7 @@ export const HELP = `claim_gate.mjs — 段階の審査（機械 → Jev → LLM
   --usage-ledger <file>   使用量の台帳。既定は skills の外の、この machine 専用の置き場（XDG_STATE_HOME（無ければ ~/.local/state）の下の own-design-author/jev-usage.json。環境変数 JEV_USAGE_LEDGER で変える）。上限は暦月（UTC）ごとの判定件数で、execution-policy.json の jev_usage が決める。越えるなら呼ぶ前に止まる（budget-exceeded は not-run・exit 2）
   --work <dir>            作業フォルダ（claim-set.json を残す）。既定は一時フォルダで、終わると消す
   --emit-set <file>       主張の一覧（claim set）を書くだけで止まる（Jev は呼ばない。終了コード 0）。収集の確認用
-  --report <file>         結果の報告（jev-report.json）の置き場。既定は repo の build の置き場の下（ux/build/jev-reports/。ページの隣には書かない: 配信するフォルダの中だと、報告が配信・commit される）。入力のフォルダの中は断る。走れなかったときも書く（古い報告を残さない）
+  --report <file>         結果の報告（jev-report.json）の置き場。既定は repo の build の置き場（layer の規則が決める）の下の jev-reports/（ページの隣には書かない: 配信するフォルダの中だと、報告が配信・commit される）。入力のフォルダの中は断る。走れなかったときも書く（古い報告を残さない）
   --help, -h              この説明
 
 page の対象: 見える文。data-proof="<ref> <ref>…" のかたまりは 1 件で、引き先の中に数が 1 つでもあれば通る（丸めは、ページの桁で四捨五入）。

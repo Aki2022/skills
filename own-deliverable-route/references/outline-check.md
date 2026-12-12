@@ -72,7 +72,7 @@ repo では `ux/infoarch/directions/<成果物の id>.yaml` に置く（手順�
 
 ## 必須の検査と受け取り証（`required-runs`・`machine_gate`）
 
-`ux/design/` のある repo では、次の 4 つが必須：`pre-build`（`own-web-build` の `preflight.py`。終了コード 1 は警告つきで続行）・`static-audit`（`audit_html.py`）・`render-measure`（`measure_items.py`。`measure_render.mjs` で測り、push 前の ITEMS と同じ判定で項目の検査も見る。LP は profile `lp`）・`jev-text`（Jev の段 2。`claim_gate.mjs page`。描画したページの文を Jev に問い、言い過ぎ・印の無い見本・不利な条件の脱落・禁じた断定の言い方で止まる。終了コード 0 だけが通り、1 は open の所見、**2 は走らなかった（鍵が無い・サービスが落ちている・上限超え）で、合格にしない**）。走らせるときは `required_runs.mjs record` で包み、終了コードをそのまま受け取りつつ、受け取り証を残す。`--page` を付けると、ページの sha256 も残る（ページを直したあとの古い受け取り証は「未測定」）。
+`ux/design/` のある repo では、次の 4 つが必須：`pre-build`（`own-web-build` の `preflight.py`。終了コード 1 は警告つきで続行）・`static-audit`（`audit_html.py`）・`render-measure`（`measure_items.py`。`measure_render.mjs` で測り、push 前の ITEMS と同じ判定で項目の検査も見る。LP は profile `lp`）・`jev-text`（Jev の段 2。`claim_gate.mjs page`。描画したページの文を Jev に問う。**参考の検査**：Jev の所見は止めず（終了コード 0）、止めるのは機械の所見（数・引用・引き先）と昇格した種類だけで、それは終了コード 1。**2 は走らなかった（鍵が無い・サービスが落ちている・上限超え・途中まで）で、受け取り証は `advisory_not_run`：出荷は止めないが、`outline_check.mjs` の警告と ship の行に「Jev 未実行」と出す**）。走らせるときは `required_runs.mjs record` で包み、終了コードをそのまま受け取りつつ、受け取り証を残す。`--page` を付けると、ページの sha256 も残る（ページを直したあとの古い受け取り証は「未測定」）。
 
 ```
 node scripts/required_runs.mjs record receipts.json pre-build -- python3 <own-web-build>/scripts/preflight.py --repo <repo>
@@ -88,7 +88,9 @@ node scripts/outline_check.mjs auto outline.yaml index.html --repo <repo> --rece
 
 `jev-text` が `partial: N of M judged`（終了コード 2）で止まったら、長いページの途中。同じ行をもう一度流す（`--execute` で、台帳に無い分だけが問われる）。全部そろうまで受け取り証は未測定のまま。
 
-`jev-outline`（段 0。`claim_gate.mjs outline`）は、受け取り証があるときだけ見る条件つきの検査。流したのに赤・未測定なら、組む前の主張が止まっている。
+`jev-outline`（段 0。`claim_gate.mjs outline`）は、受け取り証があるときだけ見る条件つきの検査で、同じく参考：走らなかったら「Jev 未実行」、赤（終了コード 1）なら、組む前の主張に機械の所見か、昇格した種類の所見が残っている。
+
+昇格の決まり（`blocking_kinds`・人が付けたラベルの測定・precision 0.8 以上・正例 20 件以上）は `judging.md` の「段階の審査」。昇格していない種類の Jev の所見は、`jev-report.json` に残り、審査員に「見る場所」として渡るだけ。
 
 `render-measure` の読み方（上の行は、`<…>` を埋めるだけで動く）：
 

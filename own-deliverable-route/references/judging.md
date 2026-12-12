@@ -102,7 +102,16 @@ node scripts/judging_kit.mjs decide briefing/answers --pack judge-pack --repo <r
 
 ## 段階の審査（Jev が先、LLM は絞る）
 
-順は、機械の検査 → Jev（`claim_gate.mjs`。文と根拠の突き合わせ）→ LLM の審査。`overclaim`・`fabricated-sample`・読み手に不利な条件の脱落は、Jev の段が全文を見て止める。LLM が挙げるのは、`dead-action`・`unclear-section`・`visual-breakage`・水準の床（`below-standard`）と、Jev の段の所見への異議だけ。異議に使う Jev の所見は `brief --note` で渡す。`mk`・`tg` の頼む文もそう書いてある。LLM の審査員が文を根拠に照らして探し回るのは、Jev を通らない文（例：Jev が見られなかった印の無い文）だけ。
+順は、機械の検査 → Jev（`claim_gate.mjs`。文と根拠の突き合わせ）→ LLM の審査。
+
+**Jev の段は、精度が証明されるまで「参考」：止めない。** 初めての実ページで測った Jev の所見は、当たりが 3 割前後だった（`contradicted` 0.36・`unsupported` 0.25・`overclaim` 0.25）。外れの所見で出荷を止めると、人が外れを直す作業に追われる。そこで、いまは次のとおり。
+
+- **止めるのは機械の所見だけ**（数が根拠に無い・引用が根拠に無い・引き先が解決できない）。機械の所見は、根拠の文字との一致で決まり、外れを出さない。Jev の所見は `claim_gate.mjs` が終了コード 0（`status: advisory`）で返し、止めない。
+- **Jev が走らなかったとき**（鍵が無い・サービスが落ちている・上限超え・途中までしか問えなかった）は、`jev-text`・`jev-outline` の受け取り証が `advisory_not_run` になる。**出荷は止めないが、報告に「Jev 未実行」と書く**（`outline_check.mjs` の警告と ship の行に出る）。黙って「Jev は問題なし」とは読ませない。
+- **Jev の所見は、審査員への「見る場所」として渡す。** `claim_gate.mjs` は所見を `jev-report.json` に書く（ページの隣。`--report` で場所を変える）。`render` が、このページの版（sha256 が合うもの）だけを pack に写し、`brief` が、開いている Jev の所見を、スコアの高い順に上限（`execution-policy.json` の `claim_gate.advisory.handoff_max_pointers`）まで、頼む文の末尾に「Jev の参考（未検証）」として添える。文は短く切り（`handoff_text_chars`）、スコアは書かない。省いた件数は頼む文にも標準エラーにも書く。報告が無い・読めない・古い・走っていないときは、0 件とせず「Jev 未実行」と伝える。審査員は、これを**所見として扱わない**（自分で読んで決める）。`brief --note` は、これと別に、今まで通り使える。
+- **審査員の役割は変わらない。** 審査員は、Jev の参考を目印に、自分で読んで当たるかを決める。`mk`・`tg` の頼む文とこの `finding-criteria.md` もそう書いてある。Jev が通した文でも、読んで根拠と食い違えば挙げる。
+- **種類ごとの昇格。** `execution-policy.json` の `claim_gate.blocking_kinds`（既定は空）に種類を載せると、その種類の Jev の所見は止める。載せられるのは、人が付けたラベルの答え合わせ表（`labeled_by: person`）で、その種類の precision が 0.8 以上・正例が 20 件以上と測った記録（`claim_precision.py` の出力を `jev-precision/<種類>.json` に保存したもの）があるときだけ。記録が無い・足りない・AI が付けたラベル（`provisional`）・モデルや θ や問いの版が今と違うときは、設定の誤り（終了コード 2）で、黙って止めることも黙って通すこともしない。
+- **問いの組み直し（`question_design` 2）。** 主張 1 つにつき、根拠の全部を引き先の名前を付けて 1 つに並べ（`span_cap_chars` の中）、「言い過ぎ・根拠に無い」を 1 回問う（`claim-unsupported-overclaim`。分けられない 2 つを 1 つにした）。矛盾（`claim-contradicted`）は別に問う。コードの根拠（拡張子の一覧は policy）は Jev に送らず、報告に理由を書く。「条件の脱落」「言い切り」は、提案か断定をする文（policy の語・数字）にだけ問い、ボタン・リンクの文言は問わない。共に引いたコードの根拠が解決できるときは、URL の「解決できない」所見を外す。**判定の hash が変わるので、最初の実行はすべて問い直す**（台帳の古い行は、新しい種類が増えた扱いで引き継がれる）。
 
 2 巡目からは、変わった節だけが新しい所見を出せる。
 

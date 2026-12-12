@@ -3,7 +3,7 @@
 //   draftState         開いている決める事実が型の線を超えたら draft（費用・運営者・行き先のどれか、または合計 N 件以上）
 //   omitNeedsProblems  節を省いてよい条件（lp の data 節：data と third-party-data が、どちらも「対象外：理由」のときだけ）
 //   proofScopeProblems 証拠ごとの範囲：測定（who・n・when・how）か決定（who・when・where）がそろっているか
-//   shipState          出荷の状態（ship: ready／blocked (…)）。build_status の final は出荷できる意味ではない
+//   shipState          出荷の状態（ship: ready／blocked (…)。止めないが確かめていないこと（Jev 未実行）は notes と行の末尾）。build_status の final は出荷できる意味ではない
 //   askFirst           オーナーへの質問の並び（third-party-data を先頭に）
 //   regulatedDecision  規制のある分野の決定（outline の regulated）。閉じた一覧は assets/regulated-fields.json だけが持つ
 //   measurementDecision 計測タグのホストの宣言（outline の measurement）。ホストの書き方の規則は own-design-author の measurement_hosts.mjs の 1 つ
@@ -117,14 +117,16 @@ export function proofScopeProblems(fields, proofs, scopes) {
 
 // 出荷の状態。blockers は outline_check の blockers、verdict は総合の見出し。build_status（final／draft）とは別：
 // final は「決まっていない事実が線を超えない」だけで、出荷できる意味ではない。
-export function shipState(blockers, verdict) {
+export function shipState(blockers, verdict, notes = []) {
   const b = blockers ?? {};
   const items = [];
   const add = (n, label) => { if (n > 0) items.push(`${label} ${n}`); };
   add(b.core, 'unapproved core'); add(b.proposal, 'proposals'); add(b.sample, 'samples');
   add(b.dead_action, 'dead actions'); add(b.ungrounded_promise, 'ungrounded promises'); add(b.open_facts, 'open facts');
   if (verdict && verdict !== 'pass') items.push(`verdict ${verdict}`);
-  return { state: items.length ? 'blocked' : 'ready', line: items.length ? `ship: blocked (${items.join(', ')})` : 'ship: ready', items };
+  // notes：止めはしないが確かめていないこと（Jev 未実行など）。ship の行にも名前で出す（黙って ready にしない）。
+  const tail = notes.length ? ` — ${notes.join('、')}` : '';
+  return { state: items.length ? 'blocked' : 'ready', line: (items.length ? `ship: blocked (${items.join(', ')})` : 'ship: ready') + tail, items, notes };
 }
 
 export function askFirst(ids, first) {

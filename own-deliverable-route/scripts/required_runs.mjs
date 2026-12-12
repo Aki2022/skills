@@ -14,6 +14,7 @@
 //       前回の報告が古い形式（Rule・Quote などの欄が無い）なら、内容の鍵が取れないので引き継ぎは適用しない（今回の止める所見はすべて開いている扱い）と注意を出し、終了コード 2 にはしない。今回の報告の形の不備は 2 のまま。
 //   node required_runs.mjs audit-dispositions-migrate --report <今の報告.md> --dispositions <古い audit-dispositions.json> --out <新しい .json>
 //       rule・quote の無い古い記録に、今の報告の所見（id と題で照らす）から rule・quote を足した新しいファイルを書く（上書きしない。state・reason はそのまま）。照らせなかった記録は一覧に出し（終了コード 1）、ゲートの記録には入れない。ゲートの検査は緩めない。
+//   repo の必須 check（repo-checks）は、ここの record ではなく repo_checks.mjs run が受け取り証を書く（commit する木に結ぶため。repoChecksGate が読む）。出荷の ship の行の止める項目で、required-runs（審査員の前の機械の門）には入れない。
 // outline_check.mjs は --receipts でこの受け取り証を読み、必須の検査の受け取り証が無い・走れなかった（終了コード 2）・
 // 古いものは「未測定」として控え（ledger）の machine_gate に名前つきで書く。未測定のまま「合格」にしない。
 // ただし advisory の検査（Jev の段: jev-text・jev-outline）は、精度が証明されるまで出荷を止めない（オーナーの決定 2026-12-12）。受け取り証が無い・走れなかった（終了コード 2）・
@@ -85,6 +86,14 @@ export function advisoryNotes(gate) {
   return (gate?.advisory_not_run ?? []).map((n) => `${(REQUIRED_RUNS[n] ?? CONDITIONAL_RUNS[n])?.notRunLabel ?? '未実行'}（${n}）`);
 }
 
+// 受け取り証の書き込み（record と repo_checks.mjs run が共有する 1 つ）。同じ名前は最後の 1 回が残る。壊れた受け取り証は作り直す。
+export function writeReceipt(file, name, entry) {
+  let doc = { schema: 1, runs: {} };
+  if (existsSync(file)) { try { const j = JSON.parse(readFileSync(file, 'utf8')); if (j && typeof j.runs === 'object') doc = { schema: 1, runs: j.runs }; } catch { /* 壊れた受け取り証は作り直す */ } }
+  doc.runs[name] = entry;
+  writeFileSync(file, JSON.stringify(doc, null, 2) + '\n');
+}
+
 function record(argv) {
   const dash = argv.indexOf('--');
   if (dash < 0 || dash + 1 >= argv.length) { console.error('使い方: node required_runs.mjs record <receipts.json> <name> [--page <html>] -- <command> [args...]'); return 2; }
@@ -96,12 +105,47 @@ function record(argv) {
   if (pi >= 0 && (!page || !existsSync(page))) { console.error(`--page のファイルが無い: ${page}`); return 2; }
   const run = spawnSync(cmd[0], cmd.slice(1), { stdio: 'inherit' });
   const code = run.error || run.status === null ? 2 : run.status;
-  let doc = { schema: 1, runs: {} };
-  if (existsSync(file)) { try { const j = JSON.parse(readFileSync(file, 'utf8')); if (j && typeof j.runs === 'object') doc = { schema: 1, runs: j.runs }; } catch { /* 壊れた受け取り証は作り直す */ } }
-  doc.runs[name] = { exit_code: code, command: cmd.map((c) => c.split('/').pop()).slice(0, 3).join(' '), at: new Date().toISOString(), ...(page ? { page_sha256: sha256File(page) } : {}) };
-  writeFileSync(file, JSON.stringify(doc, null, 2) + '\n');
+  writeReceipt(file, name, { exit_code: code, command: cmd.map((c) => c.split('/').pop()).slice(0, 3).join(' '), at: new Date().toISOString(), ...(page ? { page_sha256: sha256File(page) } : {}) });
   if (run.error) console.error(`走らせられなかった: ${String(run.error.message).split('\n')[0]}`);
   return code;
+}
+
+// repo 自身の必須 check の出荷ゲート（repo_checks.mjs run が書く受け取り証と、今 commit する木を突き合わせる）。
+//   ctx: treeState の結果 { tree, unstaged, untracked, why }。tree が無ければ（git の作業ツリーでない・--repo が無い）unchecked＝確かめようがない。
+//   state: passed（この木の受け取り証があり、宣言した check がすべて 0、または理由つきの none）／missing（受け取り証が無い・repo_checks.mjs が書いたものでない）／
+//          stale（別の木を測った・測ったあとに追跡ファイルを編集した）／unmeasured（走れなかった。何も宣言していない・git が使えない、など。矛盾した受け取り証も）／failed（赤）／unchecked。
+//   blocks は passed 以外すべて true。「宣言が無い」を合格にしない。
+export const REPO_CHECKS = 'repo-checks';
+export const REPO_CHECKS_TOOL = 'repo_checks.mjs';
+export const CONTEXTS_NOT_CHECKED_NOTE = '必須 status check との突き合わせ未実施（repo-checks。--contexts を渡すと、宣言と branch protection の必須 check のずれを見る）';
+export function repoChecksGate(runs, ctx = {}) {
+  const out = (state, detail, extra = {}) => ({ state, blocks: state !== 'passed', detail, ...extra });
+  if (!ctx?.tree) return out('unchecked', `repo の必須 check を、commit する木に結べない: ${ctx?.why ?? '--repo が無い'}。repo の root を --repo で渡し、git の作業ツリーで流す`);
+  const r = runs?.[REPO_CHECKS];
+  const ran = `node ${REPO_CHECKS_TOOL} run --repo <repo> --receipts <receipts.json>`;
+  if (!r || typeof r !== 'object' || typeof r.exit_code !== 'number' || typeof r.command !== 'string' || !r.command.split(' ').includes(REPO_CHECKS_TOOL))
+    return out('missing', `repo の必須 check の受け取り証が無い（走っていない。${REPO_CHECKS_TOOL} が書いたものでなければ数えない）。commit する木で流す: ${ran}`);
+  const short = (t) => String(t ?? '').slice(0, 12);
+  if (r.tree !== ctx.tree) return out('stale', `受け取り証は別の木（${short(r.tree) || '木の記録なし'}）を測った。今の木は ${short(ctx.tree)}。ページ・outline・生成物を直したあとに流し直す: ${ran}`);
+  if (ctx.unstaged?.length) return out('stale', `測ったあとに、追跡ファイルが add されないまま編集されている（${ctx.unstaged.slice(0, 5).join(', ')}${ctx.unstaged.length > 5 ? ` ほか ${ctx.unstaged.length - 5} 件` : ''}）。commit -a はそれを入れるが、測ったのは add 済みの木。add して流し直す: ${ran}`);
+  const checks = Array.isArray(r.checks) ? r.checks : [];
+  const base = { tree: r.tree, mode: r.mode ?? null, none_reason: r.none_reason ?? null, checks, contexts: r.contexts ?? null, log_dir: r.log_dir ?? null };
+  const red = checks.filter((c) => c?.exit_code !== 0).map((c) => `${c?.id}（終了コード ${c?.exit_code}${c?.log ? `。log: ${c.log}` : ''}）`);
+  if (r.exit_code === 0) {
+    if (r.mode === 'none') {
+      if (typeof r.none_reason !== 'string' || !r.none_reason.trim()) return out('unmeasured', '受け取り証が none なのに理由が無い（none は理由つきの宣言だけ）', base);
+      return out('passed', `repo は必須 check を持たないと宣言している: ${r.none_reason.trim()}（木 ${short(r.tree)}）`, base);
+    }
+    if (r.mode !== 'checks' || !checks.length) return out('unmeasured', '受け取り証が exit 0 なのに、走らせた check の一覧が無い（矛盾。測ったことにしない）', base);
+    if (red.length) return out('unmeasured', `受け取り証が exit 0 なのに、赤の check が載っている: ${red.join('、')}（矛盾。測ったことにしない）`, base);
+    return out('passed', `repo の必須 check ${checks.length} 件が、この木（${short(r.tree)}）のクリーンな checkout で緑: ${checks.map((c) => c.id).join(', ')}`, base);
+  }
+  if (r.exit_code === 1) {
+    const unc = r.contexts?.state === 'uncovered' ? `。必須 status check に対応する宣言が無い: ${(r.contexts.missing ?? []).join('、')}` : '';
+    return out('failed', `repo の必須 check が赤: ${red.length ? red.join('、') : '（check は緑。必須 status check との突き合わせが赤）'}${unc}`, base);
+  }
+  if (r.exit_code === 2) return out('unmeasured', `repo の必須 check は走れなかった: ${r.error ?? '（理由は受け取り証に無い）'}。直して流し直す（宣言が無いなら、宣言する）`, base);
+  return out('unmeasured', `終了コード ${r.exit_code}（定義にない。走れなかった扱い）`, base);
 }
 
 // 報告の所見（## Findings の下の「### [P0〜P3] 題」。各所見に「- Id:」「- Blocks-ship:」「- Fix-in:」「- Rule:」「- Quote:」の行）。

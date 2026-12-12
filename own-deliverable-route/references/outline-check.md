@@ -11,6 +11,8 @@ node scripts/outline_check.mjs <playwright の dir か auto> <outline.yaml> <pag
 node scripts/outline_check.mjs --diff <ledgerA.json> <ledgerB.json>
 node scripts/required_runs.mjs record <receipts.json> <名前> [--page <html>] -- <command> [args...]
 node scripts/required_runs.mjs audit-report <報告.md> --page <html>
+node scripts/repo_checks.mjs run --repo <repo> --receipts <receipts.json> [--contexts <json>]
+node scripts/repo_checks.mjs discover --repo <repo> [--gh]
 ```
 
 - **Playwright の探し方は 1 つ**：第 1 引数に `auto`。`own-design-author` の `playwright_runtime.mjs`（ほかの skill と同じ）が、`OWN_PLAYWRIGHT_DIR` → project（`INFOARCH_PLAYWRIGHT_DIR`、無ければ実行 dir とその祖先の `node_modules`）→ 端末の共通置き場（`${OWN_PLAYWRIGHT_HOME:-~/.cache/own-playwright}/<版>`。版は `--repo` の design の `render-environment.json` が固定）の順に探す。**自動では入れない**：見つからなければ、入れるコマンドを添えたエラーで止まる（exit 2）。人が 1 度だけ入れる。dir を直接渡す書き方は、その dir だけを見る。
@@ -153,7 +155,7 @@ node scripts/required_runs.mjs record receipts.json deploy-layout -- \
 
 静的な 1 ページ（配信ビルドの工程が無い）は、repo に置く build folder をそのまま出力として流す。**流す前に出力の中のファイルを `git add` する**（`tracked` は git の index を見る）。
 
-`page`（ページが出力にある）・`references`（ページと、手元の CSS を再帰的に読んだ `link`・`script`・`img`/`srcset`・メディア・`url()`・`@import` が指す手元のファイルが、出力に全部ある。根からの `/x` は出力の根に解く。外のホスト・`data:`・`#`・`mailto:`・`<a>` の行き先はファイルとして数えない）・`fonts-bytes`（自前の `@font-face` のファイルが、固定環境が pin した SHA-256 と同じ中身。測った書体と同じバイト）。`--repo`（か `--environment <render-environment.json>`）が無ければ fonts-bytes は確かめられず、終了コード 3（未確認。合格にしない）。同じ歩きで、出荷の前に機械で見られる 4 つ（レビューが 1 件ずつ見つけていたもの）も見る：`links`（手元の `<a href>` の行き先が出力にある。ファイル・`dir/`（その中の index.html）・クリーン URL（`name` → `name.html`）のどれかで解ける。外のホスト・`mailto:`・`#` は数えない。**このサイト自身の origin の絶対 URL（`https://<site>/privacy.html`）は手元のリンクとして確かめる**：origin は canonical から取り、`--site-origin` で足せる（canonical が無い・絶対 URL でないページ用。両方あれば両方が自分の origin）。canonical も `--site-origin` も無いのに絶対 URL のリンクがあるときは、自分のページか外かを分けられないので未確認（exit 3）。origin が分かっていて手元のリンクが 0 件なのに外のリンクがあるときは、合格のまま**警告**を標準エラーと控えの `warnings` に出す（外のサイトへのリンクだけのページもありうるので、止めない。自分のページへのリンクの書き方が origin とずれていないか見る）。`references` の絶対 URL はまだ外として数える）・`head-meta`（canonical が 1 つで絶対 URL、`og:title`・`og:url`・`og:image` がある。canonical・`og:url`・`og:image`（あれば `twitter:image`）が同じ origin＝サイトの中を指し、共有画像のファイルが出力にある）・`csp-hosts`（CSP の宣言元は 3 つ：ページの `<meta http-equiv="Content-Security-Policy">`・出力の `_headers`（このページの道に当たる区画）・**project root の `firebase.json` の `hosting` の `headers`**（`hosting` は 1 つの object でも配列でもよい。配列は、`public` がこの出力を指す target だけを見て、どれも指さなければ全 target を掛ける。`source` の glob は `**`・`*`・`?`・`{a,b}`・`@(a|b)` を読み、`/index.html` などこのページが配信される道に当たるものだけを掛ける。読めない書き方は未確認）。宣言した計測ホストを塞いでいなければ合格。**種類（script・connect・img）を宣言していないホスト**は、`script-src`（`script-src-elem`・`default-src` の鎖）が通す（名指し・ワイルドカード・制限なしのどれでも）か、`connect-src`・`img-src` がそのホスト（か `*.親`）を**名指し**していれば通る。`script-src` が塞いでいて、`connect-src`・`img-src` の `*`・`https:` のようなワイルドカード**だけ**が通しているホストは、合格にせず未確認（exit 3。理由にホストとワイルドカードを書く）：ワイルドカードは他のどのホストも通すので、そのホストを通す意思の証拠にならず、どの種類に使うホストかも分からない。**種類を宣言すると確かめられる**（「計測の宣言と名前」の `host_kinds`、`--measurement-host-kinds <host=kind,…>`）：宣言した種類の鎖だけを見て（script→`script-src-elem`・`script-src`・`default-src`／connect→`connect-src`・`default-src`／img→`img-src`・`default-src`）、その鎖のワイルドカードも通す。鎖が塞いでいれば落ちる（他の種類の directive では救わない）。複数の種類は全部が通ること。**「CSP は宣言されていない」と言うのは、既知の宣言元をすべて見たあとだけ**（見た宣言元を detail に書く）。project root に `vercel.json`・`netlify.toml`・`staticwebapp.config.json`・`customHttp.yml`・`.htaccess` のどれかがあり、`Content-Security-Policy` の語を含むなら、この検査はその形式を読まないので未確認（exit 3。計測ホストが無ければ `none`）。語を含まなければ宣言していないと分かる。CSP があるのに `--measurement-hosts` が無ければ未確認）。project root は `--project-root` で指す。指さなければ出力フォルダから上へ、配信設定を持つ最初の folder（repo の root まで。repo の外なら出力の 1 つ上まで）を探す。複数のサイトを持つ repo で別のサイトの設定を拾うときだけ指す。repo の外の管理画面で付けるヘッダは見えない・`tracked`（ページと、参照するファイル・共有画像が git の index にある。ディスクにあるだけを通さない。git の作業ツリーの外なら未確認。出力フォルダそのものが `.gitignore` の対象＝ビルドの成果物なら、対象外と報告に書く）。0 合格／1 落ちた／2 入力エラー（ホスト・`--site-origin` の書き方が悪い、`--project-root` が folder でない、など）／3 未確認。受け取り証を残すと、`outline_check` の控えはその結果に拘束される（赤なら `machine_gate.failed`。残さなければ要求しない）。
+`page`（ページが出力にある）・`references`（ページと、手元の CSS を再帰的に読んだ `link`・`script`・`img`/`srcset`・メディア・`url()`・`@import` が指す手元のファイルが、出力に全部ある。根からの `/x` は出力の根に解く。外のホスト・`data:`・`#`・`mailto:`・`<a>` の行き先はファイルとして数えない）・`fonts-bytes`（自前の `@font-face` のファイルが、固定環境が pin した SHA-256 と同じ中身。測った書体と同じバイト）。`--repo`（か `--environment <render-environment.json>`）が無ければ fonts-bytes は確かめられず、終了コード 3（未確認。合格にしない）。同じ歩きで、出荷の前に機械で見られる 4 つ（レビューが 1 件ずつ見つけていたもの）も見る：`links`（手元の `<a href>` の行き先が出力にある。ファイル・`dir/`（その中の index.html）・クリーン URL（`name` → `name.html`）のどれかで解ける。外のホスト・`mailto:`・`#` は数えない。**このサイト自身の origin の絶対 URL（`https://<site>/privacy.html`）は手元のリンクとして確かめる**：origin は canonical から取り、`--site-origin` で足せる（canonical が無い・絶対 URL でないページ用。両方あれば両方が自分の origin）。canonical も `--site-origin` も無いのに絶対 URL のリンクがあるときは、自分のページか外かを分けられないので未確認（exit 3）。origin が分かっていて手元のリンクが 0 件なのに外のリンクがあるときは、合格のまま**警告**を標準エラーと控えの `warnings` に出す（外のサイトへのリンクだけのページもありうるので、止めない。自分のページへのリンクの書き方が origin とずれていないか見る）。`references` の絶対 URL はまだ外として数える）・`head-meta`（canonical が 1 つで絶対 URL、`og:title`・`og:url`・`og:image` がある。canonical・`og:url`・`og:image`（あれば `twitter:image`）が同じ origin＝サイトの中を指し、共有画像のファイルが出力にある）・`csp-hosts`（CSP の宣言元は 3 つ：ページの `<meta http-equiv="Content-Security-Policy">`・出力の `_headers`（このページの道に当たる区画）・**project root の `firebase.json` の `hosting` の `headers`**（`hosting` は 1 つの object でも配列でもよい。配列は、`public` がこの出力を指す target だけを見て、どれも指さなければ全 target を掛ける。`source` の glob は `**`・`*`・`?`・`{a,b}`・`@(a|b)` を読み、`/index.html` などこのページが配信される道に当たるものだけを掛ける。読めない書き方は未確認）。宣言した計測ホストを塞いでいなければ合格。**種類（script・connect・img）を宣言していないホスト**は、`script-src`（`script-src-elem`・`default-src` の鎖）が通す（名指し・ワイルドカード・制限なしのどれでも）か、`connect-src`・`img-src` がそのホスト（か `*.親`）を**名指し**していれば通る。`script-src` が塞いでいて、`connect-src`・`img-src` の `*`・`https:` のようなワイルドカード**だけ**が通しているホストは、合格にせず未確認（exit 3。理由にホストとワイルドカードを書く）：ワイルドカードは他のどのホストも通すので、そのホストを通す意思の証拠にならず、どの種類に使うホストかも分からない。**種類を宣言すると確かめられる**（「計測の宣言と名前」の `host_kinds`、`--measurement-host-kinds <host=kind,…>`）：宣言した種類の鎖だけを見て（script→`script-src-elem`・`script-src`・`default-src`／connect→`connect-src`・`default-src`／img→`img-src`・`default-src`）、その鎖のワイルドカードも通す。鎖が塞いでいれば落ちる（他の種類の directive では救わない）。複数の種類は全部が通ること。**「CSP は宣言されていない」と言うのは、既知の宣言元をすべて見たあとだけ**（見た宣言元を detail に書く）。project root に `vercel.json`・`netlify.toml`・`staticwebapp.config.json`・`customHttp.yml`・`.htaccess` のどれかがあり、`Content-Security-Policy` の語を含むなら、この検査はその形式を読まないので未確認（exit 3。計測ホストが無ければ `none`）。語を含まなければ宣言していないと分かる。CSP があるのに `--measurement-hosts` が無ければ未確認）。project root は `--project-root` で指す。指さなければ出力フォルダから上へ、配信設定を持つ最初の folder（repo の root まで。repo の外なら出力の 1 つ上まで）を探す。複数のサイトを持つ repo で別のサイトの設定を拾うときだけ指す。repo の外の管理画面で付けるヘッダは見えない・`tracked`（ページと、参照するファイル・共有画像が git の index にある。ディスクにあるだけを通さない。git の作業ツリーの外なら未確認。出力フォルダそのものが `.gitignore` の対象＝ビルドの成果物なら、対象外と報告に書く）。**警告 `output-in-tree`**（合格のまま・控えの `warnings` と標準エラー）：出力フォルダが repo の作業ツリーの**中**（root そのものではない）にあり、git に載っていないファイル（追跡されていない・無視されている）を含むとき。`.gitignore` は「走査されない」ではない（生成器の content の glob などは読まない）ので、手元でビルドし直した結果が CI のクリーンな checkout と違って見える。警告にした理由：ツリーの中の出力は正当な場合がある（追跡された静的サイトが典型で、全部追跡済みなら CI の checkout にも同じ物があるので警告しない）。失敗にしないのは、真の守りが下の `repo_checks.mjs`（クリーンな checkout）だから。何も言わないのは、手元のツリーで流して誤解する人が出るから。出力はツリーの外にビルドするか、repo の必須 check をクリーンな checkout で流す。0 合格／1 落ちた／2 入力エラー（ホスト・`--site-origin` の書き方が悪い、`--project-root` が folder でない、など）／3 未確認。受け取り証を残すと、`outline_check` の控えはその結果に拘束される（赤なら `machine_gate.failed`。残さなければ要求しない）。
 
 ### 変種を作るとき（A/B）
 
@@ -186,3 +188,59 @@ measurement:
 イベントの名前は id だけから作る。節が見られた：`<outline の id>.<節の id>.view`。主の行動が押された：`<outline の id>.<行動の id>.click`（どの節のボタンかは、property の `section` に入れる）。
 
 **タグマネージャーにつなぐ**（ベンダーに依らない書き方。設定画面の操作はそのツールの文書に従う）：ページはイベントを dataLayer 風の配列に積む。例：`(window.dataLayer ||= []).push({event: '<outline の id>.<行動の id>.click', section: '<節の id>'})`。タグマネージャー側で、そのイベント名をトリガーに取り、送り先のタグを発火させる。名前は id だけから作るので、見出しや本文を直しても計測は壊れない。送り先のホストは `measurement.hosts` に書く。
+
+## repo 自身の必須 check（`repo-checks`・`scripts/repo_checks.mjs`）
+
+**起きたこと**（実際の LP の run。製品名・文面は載せない）：機械の門（pre-build・static-audit・render-measure・deploy-layout・outline_check）がすべて緑で「出荷できる」と言ったあと、repo 自身の必須 CI check が merge のあとで落ちた。repo は生成物（CSS など）を commit していて、CI は「commit した生成物が、新しくビルドした結果と同じ」を見る。新しいページの文や inline style の語を、生成器の content の glob が拾い、commit した生成物が古くなっていた。路は repo 自身の check を一度も走らせていなかった。手元の木で走らせても誤解を招いた：deploy_check のために手元でビルドした出力フォルダが生成器の glob の中にあり、手元の再ビルドは CI のクリーンな checkout と違う結果になる。
+
+**決めたこと**：ship の行が ready になるには、**commit する木そのもの**で repo の必須 check が通った証拠が要る。木は、**クリーンな checkout（追跡されていないファイルも、ビルド出力も無い）**に取り出して流す。証拠が無ければ ready と言わない。コマンドは repo が宣言する（道具名・パス・パッケージマネージャーをここに書かない）。
+
+### 宣言（repo の `ux/repo-checks.json`。パスは `own-design-author` の `layer-paths.json` の `repo_checks`）
+
+repo が自分の CI の必須 check を写して書き、commit する。**必須**：無ければ止まって「宣言する」と言う（黙って通さない）。必須 check を持たない repo は、`none` に理由を書いて明示する。
+
+```
+{
+  "schema": 1,
+  "checks": [
+    {"id": "<kebab-case>", "ci": "<写している CI の check 名>", "setup": [["<argv>"]], "run": ["<argv>"], "timeout_seconds": 1800}
+  ],
+  "uncovered": [{"context": "<ローカルでは走らせられない必須 status check>", "reason": "<理由>"}]
+}
+```
+
+- `run`・`setup` は **argv の配列**（shell の文字列にしない。shell が要るなら `["sh", "-c", "…"]`）。`setup` は `run` の前に同じ checkout で順に流す準備（依存の取得など）。**ネットワークは、宣言が `setup` に書いたものだけが行う**（路は何も入れない）。
+- `{"schema": 1, "none": "<理由>"}` は、必須 check を持たない repo だけ。理由が空なら宣言として通さない。`checks` と同時には書けない。
+- **宣言が無いとき**：路は止まる。次に、`discover` が出す CI の手がかりから、CI が実際に走らせるコマンドを写して宣言を**書く**（推測しない。写せない・workflow が無いときだけ、オーナーに聞く）。`none` は、オーナーの言葉か repo の記録に理由があるときだけ（路が勝手に書かない）。
+- 見つからなければ、`discover` が手がかりを出す（`node scripts/repo_checks.mjs discover --repo <repo> [--gh]`）：`.github/workflows` の job と run の行、`--gh` で branch protection・ruleset の必須 status check（`gh api`）。**手がかりで、宣言ではない**。読めなければ `unreadable` と理由を出し、空の一覧を作らない。
+
+### 流す（`repo_checks.mjs run`）
+
+```
+node scripts/repo_checks.mjs run --repo <repo の root> --receipts receipts.json [--contexts contexts.json] [--logs <dir>] [--keep]
+```
+
+- **木の選び方（`git commit` が記録する木＝HEAD に add 済みの変更を足したもの。index の木）**。commit は要らない（承認の前に流せる）。流すのは `git worktree add --detach` の一時 checkout に、その木を重ねたもの：追跡されていないファイル・無視されているファイル（手元のビルド出力）は入らず、CI の checkout と同じ形になる。commit 済みの木だけにしなかったのは、路が「出荷の承認の前」に走らせる必要があるため。作業ツリーのまま流さないのは、今回の事故の元だから。
+- 一時 checkout は終わりに消す（`--keep` で残す）。repo の index・作業ツリーは変えない。宣言も、その木の中のものを読む（作業ツリーにだけある宣言は宣言ではない。`git add`）。
+- コマンドは `CI=true` で、一時 checkout を cwd に流す。1 件が赤でも、残りは流す（全部の結果を 1 回で見せる）。`timeout_seconds`（既定 1800）を超えたら止めて赤。起動できないコマンドも赤（飛ばさない）。
+- **受け取り証**（`--receipts` の `repo-checks`）：`tree`（木のハッシュ）・`head`・`declaration_sha256`・`mode`（`checks`／`none`）・各 check の `exit_code`・`stage`（`setup`／`run`）・`log`（log のパス。既定は receipts のフォルダの `repo-checks-logs/<木の先頭 12 桁>/<id>.log`）。`record` ではなくこのコマンドが書く（木に結ぶため）。走れなかったとき（exit 2）も書き、前の緑を置き換える。
+- 終了コード：0 全部緑（か理由つきの none）／1 赤の check がある・必須 status check に対応する宣言が無い／2 走れなかった（宣言が無い・壊れている・git の作業ツリーでない・commit が無い）。
+
+### 必須 status check との突き合わせ（`--contexts`）
+
+宣言が、CI の必須 check から外れていても気づけるようにする。`discover --gh` が読む名前（文字列の配列／`{"contexts": […]}`／`{"checks": [{"context": …}]}`）を渡すと、全部が、どれかの check の `ci` か `uncovered` に入っていなければ赤（exit 1。`none` の repo に必須 check があっても赤）。渡さなければ受け取り証は `contexts: not-checked` で、ship の行に「突き合わせ未実施」と出る（止めないが、黙らない）。branch protection が無い・読めない repo は、読めなかったと報告に書く（`discover` の `unreadable`）。
+
+### ship の行（`outline_check.mjs`・`required_runs.mjs` の `repoChecksGate`）
+
+`outline_check.mjs … --repo <repo> --receipts receipts.json` が、今 commit する木のハッシュと受け取り証を突き合わせる。**`required-runs`（審査員の前の機械の門）には入れない**：審査は、ページを repo に置く前に走る。ship の止める項目で、ledger の `repo_checks`・`blockers.repo_checks`、ship の行の `repo checks <状態>` に出る。
+
+| 状態 | 意味 | ship |
+| --- | --- | --- |
+| `passed` | この木の受け取り証があり、宣言した check がすべて 0（か理由つきの none） | 止めない |
+| `missing` | 受け取り証が無い（`repo_checks.mjs` が書いたものでなければ数えない） | blocked |
+| `stale` | 別の木の受け取り証（ページ・outline・生成物を直したあと）／測ったあとに、追跡ファイルが add されないまま編集された（`commit -a` は入れるが、測ったのは add 済みの木） | blocked |
+| `failed` | 赤の check・必須 status check に対応する宣言が無い | blocked |
+| `unmeasured` | 走れなかった（宣言が無い・壊れている、など）／受け取り証が自分と矛盾している | blocked |
+| `unchecked` | `--repo` が無い・git の作業ツリーでない | blocked |
+
+出荷の承認依頼の前に流し、**commit する前の最後の add のあとで流し直す**（木が変わると古くなる）。限界：路が確かめるのは**この木**で、base ブランチと merge した結果ではない（merge のあとの CI は別の木を見る）。宣言した check が CI の check と同じ範囲かは、`--contexts` の突き合わせが名前の一致までしか見ない。

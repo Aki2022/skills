@@ -7,7 +7,7 @@ description: "成果物づくりの入口。LP・サイト・説明のページ�
 
 人はここに目的を伝える。ここが種類を判定し、手順書を 1 本選び、手順の中で個別の skill を呼ぶ。
 
-持つものは 5 つ：**種類の判定**、**種類ごとの手順書**（`playbooks/`）、**媒体ごとの型**（`references/types/`）、**プラクティスと審査**（`references/practice.md`・`judging.md`）、**検査と控えと審査の道具**（`scripts/outline_check.mjs`・`required_runs.mjs`・`judging_kit.mjs`。使い方は `references/outline-check.md`・`judging-kit.md`）。検査・生成・承認の道具は個別の skill が持つ。
+持つものは 5 つ：**種類の判定**、**種類ごとの手順書**（`playbooks/`）、**媒体ごとの型**（`references/types/`）、**プラクティスと審査**（`references/practice.md`・`judging.md`）、**検査と控えと審査の道具**（`scripts/outline_check.mjs`・`required_runs.mjs`・`repo_checks.mjs`・`judging_kit.mjs`。使い方は `references/outline-check.md`・`judging-kit.md`）。検査・生成・承認の道具は個別の skill が持つ。
 
 ## 手順
 
@@ -48,7 +48,7 @@ description: "成果物づくりの入口。LP・サイト・説明のページ�
 - 選んだ種類と手順書（未測定・draft なら最初の行にそう書く）
 - 通した段と、飛ばした段（理由つき）
 - 呼んだ skill と、呼ばなかった skill（理由つき）
-- オーナーへの質問（材料が無かった問い。決める事実のうち聞く件数を先頭に）と、出荷の前に止まるもの（見本・提案・未承認の核）。聞くのは止めるものだけ（1 行目に止めるか・重大度。`references/ship-report.md`）
+- オーナーへの質問（材料が無かった問い。決める事実のうち聞く件数を先頭に）と、出荷の前に止まるもの（見本・提案・未承認の核・repo 自身の必須 check の受け取り証）。聞くのは止めるものだけ（1 行目に止めるか・重大度。`references/ship-report.md`）
 - 確かめていない範囲
 
 ## 既知の限界

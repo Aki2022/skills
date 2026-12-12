@@ -26,6 +26,7 @@ def page_html(*args, **kwargs):
 
 GATE = 'gatemini'
 REQUIRED = ['pre-build', 'static-audit', 'render-measure', 'jev-text']
+HARD = [n for n in REQUIRED if n != 'jev-text']      # jev-text is advisory (see test_jev_receipt.py): a missing one is `advisory_not_run`, not `unmeasured`
 
 
 def facts_block(**kw):
@@ -186,7 +187,7 @@ def test_gate_pure_logic():
     assert g['status'] == 'passed' and g['unmeasured'] == [] and g['failed'] == []
     assert gate({'pre-build': run(1), 'static-audit': run(0), 'render-measure': run(0), 'jev-text': run(0)})['status'] == 'passed'      # L0 exit 1 = warnings, it ran
     none = gate({})
-    assert none['status'] == 'unmeasured' and none['unmeasured'] == REQUIRED
+    assert none['status'] == 'unmeasured' and none['unmeasured'] == HARD and none['advisory_not_run'] == ['jev-text']
     could_not = gate({'pre-build': run(2), 'static-audit': run(0), 'render-measure': run(0), 'jev-text': run(0)})
     assert could_not['status'] == 'unmeasured' and could_not['unmeasured'] == ['pre-build']
     red = gate({'pre-build': run(0), 'static-audit': run(0), 'render-measure': run(1), 'jev-text': run(0)})
@@ -224,7 +225,7 @@ def run_gated(pw, work, tmp_path, html, rec=None, outline=None, extra=()):
 def test_a_design_repo_without_receipts_is_unmeasured_never_pass(pw_dir, work, tmp_path):
     rc, d, out = run_gated(pw_dir, work, tmp_path, page_html())
     assert rc == 3, out                                          # nothing failed; the required runs just are not there
-    assert d['machine_gate']['status'] == 'unmeasured' and d['machine_gate']['unmeasured'] == REQUIRED
+    assert d['machine_gate']['status'] == 'unmeasured' and d['machine_gate']['unmeasured'] == HARD and d['machine_gate']['advisory_not_run'] == ['jev-text']
     assert d['verdict'] == 'unmeasured' and d['judging'] == 'blocked' and d['ok'] is False
     assert 'unmeasured' in out and 'pre-build' in out and 'render-measure' in out and 'static-audit' in out
 

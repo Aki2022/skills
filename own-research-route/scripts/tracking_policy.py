@@ -8,6 +8,8 @@
 - lookup_repo_state(): gh で公開か非公開か・共同作業者の有無を引く。判定と分けてあり、失敗は unknown（共同作業者は None）にする。
 - 公開扱い（public_like）= 非公開と確かめられなかったすべて、または共同作業者がいる／分からない repo。
 - 追跡済みのファイルのうち、除外すべきものが 1 つでもあれば violations に入れ、終了コード 1。
+  research/<話題>/... の形で読めない追跡済みパスは unclassified に入れて終了コード 1（fail closed）。git が失敗したときは終了コード 2。
+  research/ 直下の *.html（dashboard.py の index.html）は生成 HTML として除外、それ以外の直下のファイル（shelf.json 等）は unspecified。
   `.gitignore` に書いただけでは追跡済みのファイルは外れない。`git rm --cached` が要る。
 標準ライブラリだけ。
 """
@@ -29,14 +31,29 @@ RECORD_FILES = {"summary.md": SUMMARY, "map.md": MAP, "log.md": LOG, "fetch-log.
 STATE_RECORD_NAME = ".run-state.json"  # 実行の状態記録（会話の URL・開始時刻・状態）。話題フォルダ直下。常に除外
 
 
+UNPARSABLE = "unparsable"
+
+
 def classify_path(path: str) -> str | None:
-    """research/<話題>/... のパスを決まりの上の分類に。research/ の外は None。"""
-    parts = PurePosixPath(path).parts
-    if len(parts) < 3 or parts[0] != "research":
+    """research/ 配下の追跡済みパスを決まりの上の分類にする。
+
+    - research/ の外のパス: None（decide() は判定できなかったパスとして出す）。
+    - research/ 配下で形が読めないパス（引用符つきのエスケープ形・空の部分・`..`・research 自体）: UNPARSABLE。
+    - research/ 直下のファイル: *.html（dashboard.py が作る index.html など）は生成 HTML、それ以外（shelf.json など）は unspecified。
+    - research/<話題>/ 以下: 上の表のとおり。
+    """
+    if not path.startswith("research/"):
         return None
-    rel = parts[2:]
-    name = rel[-1]
+    parts = path.split("/")
+    if any(p in ("", ".", "..") for p in parts) or path.startswith('"') or "\\" in path:
+        return UNPARSABLE
+    if len(parts) < 2:
+        return UNPARSABLE
+    name = parts[-1]
     lower = name.lower()
+    if len(parts) == 2:  # research/<file>
+        return GENERATED_HTML if lower.endswith((".html", ".htm")) else UNSPECIFIED
+    rel = parts[2:]
     if rel[0] == "sources" and len(rel) >= 2:
         if lower.endswith(".pdf"):
             return SOURCES_PDF
@@ -68,6 +85,8 @@ def decide(visibility: str, has_collaborators: bool | None, tracked_paths: list[
     ignored = [SOURCES_PDF, GENERATED_HTML, STATE_RECORD]
     (ignored if public_like else tracked).append(SOURCES_TEXT)
     violations = [p for p in tracked_paths if classify_path(p) in set(ignored)]
+    # 判定できなかった追跡済みパスは黙って飛ばさず出す（呼び手は非 0 にする）
+    unclassified = [p for p in tracked_paths if classify_path(p) in (None, UNPARSABLE)]
     gitignore = [
         "research/*/sources/*.pdf",
         "research/**/*.html",
@@ -85,6 +104,7 @@ def decide(visibility: str, has_collaborators: bool | None, tracked_paths: list[
         "conversation_url_in_summary": private_clean,
         "gitignore_lines": gitignore,
         "violations": violations,
+        "unclassified": unclassified,
         "note": (
             "公開扱い: sources/ のテキスト・会話の URL は git に入れない" if public_like
             else "非公開扱い: sources/ のテキストと会話の URL（summary.md）を追跡してよい"
@@ -121,10 +141,17 @@ def lookup_repo_state(repo_dir: str, runner=subprocess.run) -> tuple[str, bool |
 
 
 def git_tracked_research_paths(repo_dir: str) -> list[str]:
-    out = subprocess.run(["git", "ls-files", "research/"], cwd=repo_dir, capture_output=True, text=True)
+    """追跡済みの research/ 配下のパス。非 ASCII の名前を引用符なしで返すため core.quotePath=false と -z を使う。
+
+    git が失敗したら（repo でない等）「追跡なし」とは扱わず RuntimeError にする。
+    """
+    out = subprocess.run(
+        ["git", "-c", "core.quotePath=false", "ls-files", "-z", "--", "research/"],
+        cwd=repo_dir, capture_output=True,
+    )
     if out.returncode != 0:
-        raise RuntimeError(f"git ls-files research/ が失敗した: {out.stderr.strip()}")
-    return [l for l in out.stdout.splitlines() if l.strip()]
+        raise RuntimeError(f"git ls-files research/ が失敗した（判定不能）: {out.stderr.decode('utf-8', 'replace').strip()}")
+    return [p for p in out.stdout.decode("utf-8", "replace").split("\0") if p]
 
 
 def _collab_arg(value: str) -> bool | None:
@@ -162,10 +189,15 @@ def main(argv: list[str] | None = None) -> int:
         print(".gitignore に足す行:")
         for line in decision["gitignore_lines"]:
             print(f"  {line}")
+    if decision["unclassified"]:
+        print("ERROR: 判定できなかった追跡済みパスがある（research/<話題>/... の形でない。黙って通さない）:", file=sys.stderr)
+        for p in decision["unclassified"]:
+            print(f"  {p}", file=sys.stderr)
     if decision["violations"]:
         print("ERROR: 除外すべきファイルが追跡済み（.gitignore だけでは外れない。git rm --cached で外す）:", file=sys.stderr)
         for p in decision["violations"]:
             print(f"  {p}", file=sys.stderr)
+    if decision["violations"] or decision["unclassified"]:
         return 1
     return 0
 

@@ -2,6 +2,7 @@
 public, private, unknown, and already-tracked files that must be ignored. The gh lookup is a separate function, faked here."""
 
 import json
+import os
 import subprocess
 import sys
 
@@ -94,8 +95,43 @@ def test_tracked_record_files_are_never_violations():
         assert tp.decide(vis, collab, paths)["violations"] == []
 
 
-def test_paths_outside_research_are_not_judged():
-    assert tp.decide("public", False, ["docs/readme.html", "src/a.pdf"])["violations"] == []
+def test_path_outside_research_is_unclassified_not_silently_skipped():
+    d = tp.decide("public", False, ["docs/readme.html", "research/t/summary.md"])
+    assert d["unclassified"] == ["docs/readme.html"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        '"research/20261212_\\346\\227\\245/sources/a.pdf"',  # git's quoted octal form
+        "research",
+        "research/",
+        "research/../secret.pdf",
+        "research//x.pdf",
+        "",
+    ],
+)
+def test_unparsable_tracked_path_is_reported_unclassified(path):
+    d = tp.decide("private", False, [path])
+    assert d["unclassified"] == [path]
+    assert d["violations"] == []
+
+
+def test_japanese_file_name_is_classified_and_detected():
+    pdf = "research/20261212_調査/sources/資料.pdf"
+    assert tp.classify_path(pdf) == "sources_pdf"
+    d = tp.decide("private", False, [pdf])
+    assert d["violations"] == [pdf]
+    assert d["unclassified"] == []
+
+
+def test_files_directly_under_research_root():
+    """dashboard.py writes research/index.html (generated html: must be ignored); other root files are unspecified."""
+    assert tp.classify_path("research/index.html") == "generated_html"
+    assert tp.classify_path("research/shelf.json") == "unspecified"
+    d = tp.decide("private", False, ["research/index.html", "research/shelf.json"])
+    assert d["violations"] == ["research/index.html"]
+    assert d["unclassified"] == []
 
 
 def test_gitignore_lines_follow_the_decision():
@@ -121,7 +157,7 @@ def test_classify_examples():
     assert c("research/t/.run-state.json") == "state_record"
     assert c("research/t/.frontier.lock") == "state_record"
     assert c("research/t/frontier.json") == "unspecified"
-    assert c("other/x.pdf") is None
+    assert c("other/x.pdf") is None  # outside research/: classify says None; decide() reports it as unclassified
 
 
 # --- lookup (gh) is separate and tested with a fake runner, no network -----------------------------------
@@ -197,3 +233,48 @@ def test_cli_exits_nonzero_when_a_must_ignore_file_is_tracked():
     )
     assert r.returncode == 1
     assert json.loads(r.stdout)["violations"] == ["research/t/sources/x.pdf"]
+
+
+def test_cli_exits_nonzero_for_unclassified_paths():
+    r = subprocess.run(
+        [sys.executable, str(CLI), "--visibility", "private", "--collaborators", "no", "--tracked-from-stdin", "--json"],
+        input='"research/\\346/x.pdf"\n', capture_output=True, text=True,
+    )
+    assert r.returncode == 1
+    assert json.loads(r.stdout)["unclassified"] == ['"research/\\346/x.pdf"']
+
+
+# --- real git: non-ASCII names, and git failure must not look like "nothing tracked" ---------------------------
+
+def _git(repo, *args):
+    env = {"PATH": os.environ["PATH"], "HOME": str(repo), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CEILING_DIRECTORIES": str(repo.parent)}
+    return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, env=env, check=True)
+
+
+def test_git_tracked_paths_returns_unquoted_non_ascii_names(tmp_path):
+    _git(tmp_path, "init", "-q")
+    d = tmp_path / "research" / "20261212_調査" / "sources"
+    d.mkdir(parents=True)
+    (d / "資料.pdf").write_bytes(b"%PDF")
+    (tmp_path / "research" / "20261212_調査" / "summary.md").write_text("x", encoding="utf-8")
+    _git(tmp_path, "add", "research")
+    paths = tp.git_tracked_research_paths(str(tmp_path))
+    assert "research/20261212_調査/sources/資料.pdf" in paths
+    assert all(not p.startswith('"') for p in paths)
+    assert tp.decide("private", False, paths)["violations"] == ["research/20261212_調査/sources/資料.pdf"]
+
+
+def test_git_failure_raises_instead_of_reporting_nothing_tracked(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+    with pytest.raises(RuntimeError):
+        tp.git_tracked_research_paths(str(tmp_path))
+
+
+def test_cli_exits_nonzero_when_git_fails(tmp_path):
+    env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(tmp_path.parent)}
+    r = subprocess.run(
+        [sys.executable, str(CLI), str(tmp_path), "--visibility", "private", "--collaborators", "no"],
+        capture_output=True, text=True, env=env,
+    )
+    assert r.returncode != 0
+    assert "ERROR" in r.stderr

@@ -11,6 +11,8 @@
 | 実行の状態記録（`.run-state.json`・`*.lock`） | 除外 | 除外 |
 | Gemini の会話の URL | `summary.md` に書く | `summary.md` に書かず、状態記録だけ |
 
+注意: `research/<話題>/...` の形で読めない追跡済みパスは「判定できなかったパス」として出して非 0 にする（黙って通さない）。git が失敗したときも判定不能で非 0。`research/` 直下の `*.html`（`dashboard.py` の index.html）は除外、`shelf.json` などその他は決まり無し。
+
 注意: 判定できない・共同作業者が分からないは公開扱いに倒す。`frontier.json`・`extracts.json` などの上記以外の imozuru の生成物は、spec に決まりがなく、この skill は追跡も除外も決めない。
 
 ## .gitignore を足す手順

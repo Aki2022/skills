@@ -382,11 +382,61 @@ function keepScreenshot(png) {
   return digest;
 }
 
+// What differed between the two renders of a pair, kept small and free of page text: a path is the key path of a
+// differing leaf (a key is cut to 40 characters and loses control characters), a leaf value is shown only as a
+// 12-character digest, and only a screenshot hash (already a hash) is shown as it is. Up to 20 paths per pair and 20
+// pairs are listed; the rest are counted. A random red leaves this behind because the per-target report is deleted
+// before the next run.
+const DIFF_PATHS=20,DIFF_PAIRS=20,SEGMENT_LIMIT=40;
+const SHOT_PATH='render_evidence.screenshot_sha256',HEX64=/^[a-f0-9]{64}$/;
+const plain = value => value!==null&&typeof value==='object'&&!Array.isArray(value);
+const same = (a,b) => digest({v:a})===digest({v:b});
+const shownValue = value => value===undefined?'(absent)':digest({v:value}).slice(0,12);
+const segment = key => String(key).replace(/[^\x21-\x7e]+/g,'').slice(0,SEGMENT_LIMIT)||'(empty)';
+
+// Every differing leaf path of two values, in key order. A key present in one render only, a different array length
+// and a different type are paths too; equal subtrees are skipped whole.
+function differingPaths(a,b,path,found) {
+  if(same(a,b))return;
+  if(plain(a)&&plain(b)){
+    for(const key of [...new Set([...Object.keys(a),...Object.keys(b)])].sort())
+      differingPaths(a[key],b[key],path?path+'.'+segment(key):segment(key),found);
+  }else if(Array.isArray(a)&&Array.isArray(b)){
+    if(a.length!==b.length)found.push({path:path+'.length',first:shownValue(a.length),second:shownValue(b.length)});
+    for(let i=0;i<Math.min(a.length,b.length);i++)differingPaths(a[i],b[i],path+'['+i+']',found);
+  }else{
+    const shot=path===SHOT_PATH&&HEX64.test(a)&&HEX64.test(b);
+    found.push({path,first:shot?a:shownValue(a),second:shot?b:shownValue(b)});
+  }
+}
+
+// Rows are paired by position, as the equality check always did. `rows` is set when the two renders did not produce the
+// same number of rows (or none), which no per-pair diff can show.
+export function repeatDiff(first,second) {
+  const normalized = row => {const {repeat,...rest}=row;return rest;};
+  const pairs=[];
+  for(let i=0;i<Math.min(first.length,second.length);i++){
+    const a=normalized(first[i]),b=normalized(second[i]);
+    if(same(a,b))continue;
+    const found=[];differingPaths(a,b,'',found);
+    const shots=[a.render_evidence?.screenshot_sha256,b.render_evidence?.screenshot_sha256];
+    pairs.push({scheme:segment(first[i].scheme),width:Number.isInteger(first[i].width)?first[i].width:segment(first[i].width),
+      paths:found.slice(0,DIFF_PATHS),more:Math.max(0,found.length-DIFF_PATHS),
+      ...(shots.every(s=>HEX64.test(s))?{screenshots:shots}:{})});
+  }
+  return {pairs:pairs.slice(0,DIFF_PAIRS),more_pairs:Math.max(0,pairs.length-DIFF_PAIRS),
+    rows:first.length>0&&first.length===second.length?null:{first:first.length,second:second.length}};
+}
+
 export function compareRepeats(report) {
   const first=report.runs.filter(r=>r.repeat===0),second=report.runs.filter(r=>r.repeat===1);
-  const normalized = row => {const {repeat,...rest}=row;return rest;};
-  const equal=first.length>0&&first.length===second.length&&first.every((row,i)=>digest(normalized(row))===digest(normalized(second[i])));
+  const diff=repeatDiff(first,second);
+  const equal=first.length>0&&first.length===second.length&&!diff.pairs.length;
   report.environment.repeat_equal=equal;
-  if(!equal){report.uncovered.push('render-repeat-mismatch');report.failures.push({id:'non-deterministic-render'});}
+  if(!equal){
+    report.uncovered.push('render-repeat-mismatch');
+    report.failures.push({id:'non-deterministic-render',pairs:diff.pairs,...(diff.more_pairs?{more_pairs:diff.more_pairs}:{}),
+      ...(diff.rows?{rows:diff.rows}:{})});
+  }
   return equal;
 }

@@ -339,6 +339,8 @@ DPR・viewport・reduced-motion・locale・timezoneはcontextで指定し、ペ�
 service workerはブロックし、各組合せを新しいcontextで実行する。
 同じURL・viewport・schemeを2回測り、全測定結果とPNG画素のhashが同じ場合だけrepeat_equalをtrueにする。
 不一致は失格かつrender-repeat-mismatchの未カバー。乱数や動的データを検査側で偽装せず、プロジェクトの再現可能な入力を用意する。
+不一致の失格（`non-deterministic-render`）は、何が違ったかを結果JSONの失格の行に残す。`pairs`に、違った（scheme, width）の組ごとに、違ったキーのpath（`paths`。1組あたり20件まで、残りは`more`に件数）と、2回の画素hash（`screenshots`。DESIGN_SCREENSHOT_DIRがあれば、その名前のPNGが残る）を並べる。pathの値は`{path, first, second}`で、ページの文字は載せない。値は12文字のdigestだけで、画素hashだけはそのまま載せる。2回で行の数が違う時は`rows`（`first`と`second`の件数）に出る。組が20を超えたら`more_pairs`に件数。
+push前のゲートも同じ原因を、エラー行に残す：`L2 <ENV> found: non-deterministic-render 1 (light/390: render_evidence.screenshot_sha256, design.targetCount; screenshots 1a2b3c4d5e6f vs 7a8b9c0d1e2f)`。組は3つ、pathは組ごとに3つまで、hashは先頭12文字。結果JSONのフォルダは次の実行の前に消えるが、この行はゲートの出力に残るので、ランダムに赤くなった後でも、どの組のどの値が違ったかを読める。画素のPNGが残っていれば、先頭12文字で探せる（`<hash>.png`）。再実行して通っても、この行を先に読む。
 環境指紋・実字体・glyph件数・時計・画素hashを結果JSONへ残し、終了時に環境設定とフォント・runtimeを再照合する。
 
 ### runtimeが固定と違う時

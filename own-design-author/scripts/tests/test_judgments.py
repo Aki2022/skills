@@ -6,7 +6,7 @@ import sys
 import pytest
 from test_core import project,check,write,SKILL,approve_rows,approve
 import layer_paths as lp  # noqa: E402  (test_core puts scripts/ on the path)
-from judgment_ledger import candidate,load_policy,evaluate,migrate_ledger,policy_digest
+from judgment_ledger import candidate,load_policy,evaluate,migrate_ledger,policy_digest,redact_ledger
 
 
 def example():
@@ -284,7 +284,7 @@ def test_real_l0_high_score_does_not_block_approved_targets_but_stale_missing_bl
     approve_rows(project,[{'key':'ds:web:item:dads-000001','value_hash':manifest['items']['dads-000001']['value_hash']},
         {'key':'ds:web:token:color.primary','value_hash':manifest['tokens']['color.primary']['value_hash']}])
     candidates=result['judgment_candidates']
-    write(lp.path(root, 'judgments'),current_ledger(candidates,[0.99]*len(candidates)))
+    write(lp.path(root, 'judgments'),redact_ledger(current_ledger(candidates,[0.99]*len(candidates))))    # the recorder writes no text; a ship refuses a ledger that holds some
     result=check(project,ship=True)
     assert result['exit_code']==1 and not result['errors'],result
     assert result['warnings'] and result['report']['screened'][0]['flagged_advisory']
@@ -292,7 +292,7 @@ def test_real_l0_high_score_does_not_block_approved_targets_but_stale_missing_bl
     assert 'recall' not in json.dumps(result)
     ledger=current_ledger([],[]);write(lp.path(root, 'judgments'),ledger)
     assert check(project,ship=True)['exit_code']==2
-    write(lp.path(root, 'judgments'),current_ledger(candidates,[0.1]*len(candidates)))
+    write(lp.path(root, 'judgments'),redact_ledger(current_ledger(candidates,[0.1]*len(candidates))))
     lp.path(root, 'design_dir', 'DESIGN.md').write_text('# Brand\n## dads-000001\nOther current wording.\n')
     result=check(project,ship=True)
     assert result['exit_code']==2 and result['report']['uncovered']

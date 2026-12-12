@@ -131,6 +131,58 @@ def redact_ledger(ledger):
     return out
 
 
+def stored_text_rows(ledger):
+    """-> how many rows of `ledger` still hold the text they judged: its rows, and the rows its migration / refresh evidence carries
+    (`previous_rows`). 0 for a ledger that is redacted all through, and for schema 1 (which never held text)."""
+    if not isinstance(ledger,dict) or type(ledger.get('schema_version')) is not int or ledger['schema_version']<2:return 0
+    def count(rows):
+        return sum(1 for row in rows if isinstance(row,dict) and isinstance(row.get('candidate'),dict) and not is_redacted(row['candidate']))
+    total=count(ledger['rows']) if isinstance(ledger.get('rows'),list) else 0
+    for key in ('migration','refresh'):
+        proof=ledger.get(key)
+        if isinstance(proof,dict) and isinstance(proof.get('previous_rows'),list) and proof.get('previous_schema_version',ledger['schema_version'])>=2:
+            total+=count(proof['previous_rows'])
+    return total
+
+
+def _scored_rows(ledger):
+    """{(where, id, input identity): (judgment_hash, score)} for the rows of a ledger and of the rows its transition evidence carries."""
+    out={}
+    if not isinstance(ledger,dict) or type(ledger.get('schema_version')) is not int or ledger['schema_version']<2:return out
+    groups=[('rows',ledger['rows'])]
+    for key in ('migration','refresh'):
+        proof=ledger.get(key)
+        if isinstance(proof,dict) and isinstance(proof.get('previous_rows'),list) and proof.get('previous_schema_version',ledger['schema_version'])>=2:
+            groups.append((key,proof['previous_rows']))
+    for where,rows in groups:
+        for row in rows:
+            candidate_=row['candidate']
+            key=(where,candidate_['id'],input_identity(candidate_))
+            if key in out:raise ValueError('duplicate judgment input identity')
+            out[key]=(candidate_['judgment_hash'],row['score'])
+    return out
+
+
+def prove_scores_unchanged(before,after):
+    """Prove that rewriting `before` as `after` changed no verdict: every row (keyed by its id and the identity of the input it judged, in the
+    ledger and in its transition evidence) is still there, with the same judgment_hash and the same score. -> the number of rows compared.
+    Raises ValueError (the write must not happen) when a row went, came, or changed its hash or score."""
+    old,new=_scored_rows(before),_scored_rows(after)
+    if set(old)!=set(new):raise ValueError('redaction changed the set of judged rows')
+    if any(old[key][0]!=new[key][0] or digest(old[key][1])!=digest(new[key][1]) for key in old):
+        raise ValueError('redaction changed a judgment hash or a score')
+    return len(old)
+
+
+REDACT_COMMAND='judgment_ledger.py redact --repo <repo> --write'
+
+
+def stored_text_message(count):
+    """The one sentence every reader of the ledger uses when `count` rows still hold text: what is wrong and the command that ends it."""
+    return (f'ledger has {count} rows with stored text (the ledger is committed, and page text must not be). '
+            f'Run once, in this repository: {REDACT_COMMAND}. Verdicts and scores stay the same')
+
+
 def _hex64(value):
     return isinstance(value,str) and len(value)==64 and all(c in '0123456789abcdef' for c in value)
 
@@ -422,15 +474,39 @@ def refresh_ledger(previous,replacement,policy):
     return updated
 
 
+def redact_existing(path,policy,write,read_data,write_data,policy_unchanged):
+    """Rewrite an existing ledger without the text its rows hold: the same rows, scores, holdout and transition evidence, no text.
+
+    Refuses (ValueError with the reason) when there is no ledger, when it cannot be read, or when it does not validate under the current
+    policy (a policy change needs migrate first: redacting must not hide it). Idempotent: a ledger that holds no text is not rewritten.
+    -> the report: before / after counts of the rows that hold text, and whether the file was written."""
+    if not path.exists():raise ValueError('no judgment ledger to redact')
+    try:current=read_data(path)
+    except (OSError,ValueError):raise ValueError('judgment ledger cannot be read') from None
+    validate_ledger(current,policy)
+    before=stored_text_rows(current)
+    updated=redact_ledger(current) if before else current
+    after=stored_text_rows(updated)
+    if before:
+        validate_ledger(updated,policy)
+        if after:raise ValueError('redaction left rows with stored text')
+    compared=prove_scores_unchanged(current,updated)    # before anything is written: the file is rewritten in place, so nobody could check it afterwards
+    if not policy_unchanged():raise ValueError('judgment policy changed during recording')
+    if before and write:write_data(path,updated)
+    status='unchanged' if not before else 'redacted' if write else 'preview'
+    return {'status':status,'rows':len(updated['rows']),'stored_text_rows_before':before,'stored_text_rows_after':after,
+        'rows_compared':compared,'proof':f'{before} rows redacted, scores unchanged ({compared}/{compared})'}
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command',choices=['record','migrate','refresh','rekey'])
+    parser.add_argument('command',choices=['record','migrate','refresh','rekey','redact'])
     parser.add_argument('--repo',default='.')
     parser.add_argument('--replacement',type=Path)
     parser.add_argument('--write',action='store_true')
     args=parser.parse_args()
-    if (args.command=='rekey')==(args.replacement is not None):
-        parser.error('rekey takes no --replacement; record, migrate and refresh require one')
+    if (args.command in ('rekey','redact'))==(args.replacement is not None):
+        parser.error('rekey and redact take no --replacement; record, migrate and refresh require one')
     from design_author import design_dir,git_root,inside,read_data,write_data
     import layer_paths
     try:
@@ -444,28 +520,35 @@ def main():
             try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
             except BlockingIOError as exc:raise ValueError('judgment writer is active') from exc
             policy,policy_sha256=read_policy()
-            if args.command=='rekey':updated=rekey_ledger(read_data(path),policy)
-            elif args.command=='migrate':updated=migrate_ledger(read_data(path),read_data(args.replacement),policy)
-            elif args.command=='refresh':updated=refresh_ledger(read_data(path),read_data(args.replacement),policy)
+            if args.command=='redact':
+                report=redact_existing(path,policy,args.write,read_data,write_data,lambda:hashlib.sha256(POLICY.read_bytes()).hexdigest()==policy_sha256)
             else:
-                updated=read_data(args.replacement)
-                if path.exists():raise ValueError('existing ledger requires refresh or migrate')
-                validate_ledger(updated,policy)
-            if hashlib.sha256(POLICY.read_bytes()).hexdigest()!=policy_sha256:
-                raise ValueError('judgment policy changed during recording')
-            updated=redact_ledger(updated);validate_ledger(updated,policy)    # the file is committed: it keeps hashes, never text
-            if args.write:write_data(path,updated)
-        report={'status':'recorded' if args.write else 'preview','rows':len(updated['rows']),
-            'evaluation':evaluation_metrics(updated['holdout'],policy['theta'])}
-        if 'migration' in updated:report['migration']=updated['migration']
-        if 'refresh' in updated:report['refresh']=updated['refresh']
+                if args.command=='rekey':updated=rekey_ledger(read_data(path),policy)
+                elif args.command=='migrate':updated=migrate_ledger(read_data(path),read_data(args.replacement),policy)
+                elif args.command=='refresh':updated=refresh_ledger(read_data(path),read_data(args.replacement),policy)
+                else:
+                    updated=read_data(args.replacement)
+                    if path.exists():raise ValueError('existing ledger requires refresh or migrate')
+                    validate_ledger(updated,policy)
+                if hashlib.sha256(POLICY.read_bytes()).hexdigest()!=policy_sha256:
+                    raise ValueError('judgment policy changed during recording')
+                unredacted=updated;updated=redact_ledger(updated);validate_ledger(updated,policy)    # the file is committed: it keeps hashes, never text
+                prove_scores_unchanged(unredacted,updated)
+                if args.write:write_data(path,updated)
+        if args.command!='redact':
+            report={'status':'recorded' if args.write else 'preview','rows':len(updated['rows']),
+                'evaluation':evaluation_metrics(updated['holdout'],policy['theta'])}
+            if 'migration' in updated:report['migration']=updated['migration']
+            if 'refresh' in updated:report['refresh']=updated['refresh']
         print(json.dumps(report,ensure_ascii=False))
         return 0
     except layer_paths.LayerLayoutError as exc:
         print(json.dumps({'status':'rejected','error':str(exc)},ensure_ascii=False))
         return 2
-    except (OSError,ValueError,KeyError,TypeError):
-        print(json.dumps({'status':'rejected','error':'judgment record/refresh/migration/rekey requires valid current policy and matching input evidence'}))
+    except (OSError,ValueError,KeyError,TypeError) as exc:
+        # `redact` says why it refused (every reason it raises is a fixed sentence, never a piece of the ledger); the other commands keep their one line.
+        error=str(exc) if args.command=='redact' and isinstance(exc,ValueError) else 'judgment record/refresh/migration/rekey requires valid current policy and matching input evidence'
+        print(json.dumps({'status':'rejected','error':error},ensure_ascii=False))
         return 2
 
 

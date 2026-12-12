@@ -18,7 +18,7 @@ from dtcg import missing_dependency, resolve_tokens, value_hash
 from classify import ClassificationError, classify_response, load_policy
 from approvals import SCHEME,verify_rows
 from jcs import media_hashes
-from judgment_ledger import candidate as judgment_candidate,evaluate as evaluate_judgments,read_policy as read_judgment_policy,POLICY as JUDGMENT_POLICY
+from judgment_ledger import candidate as judgment_candidate,evaluate as evaluate_judgments,read_policy as read_judgment_policy,POLICY as JUDGMENT_POLICY,stored_text_rows,stored_text_message
 from reporting import empty_report,stage,skip
 from design_modules import resolve_ia
 import brand_core
@@ -850,6 +850,9 @@ def check_design(root, *, catalog_dir=CATALOG, ship=False):
         judged=({'errors':[],'warnings':[],'uncovered':[],'screened':[]} if thin
                 else evaluate_judgments(result['judgment_candidates'],ledger,policy=judgment_policy))
         errors.extend(judged['errors'])
+        # The ledger is committed: a row that still holds page text makes it uncommittable, so a ship stops on it and any other check says so.
+        text_rows=stored_text_rows(ledger) if ledger is not None else 0
+        if text_rows:(errors if ship else warnings).append(('ship gate: ' if ship else '')+stored_text_message(text_rows))
         warnings.extend(f"semantic advisory: {row['id']} score {row['score']} >= {row['theta']}; source review remains; no semantic guarantee" for row in judged['warnings'])
         report['uncovered'].extend(judged['uncovered']);report['screened'].extend(judged['screened'])
         for row in judged['uncovered']:

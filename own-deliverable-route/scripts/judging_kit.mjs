@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // judging_kit.mjs — 審査を同じ材料で回し、所見から判定する道具（references/judging.md・judging-kit.md）。
 //
-//   render <playwright の dir か auto> <page.html> <out-dir> [--ledger ledger.json] [--diagnose] [--repo <repo>] [--slice <px>]
+//   render <playwright の dir か auto> <page.html> <out-dir> [--ledger ledger.json] [--diagnose] [--repo <repo>] [--jev-report <file>] [--slice <px>]
 //       調整役が 1 度だけ、file: の URL（サーバーは立てない）で 1280px と 375px を縦に切って out-dir/images/ に置く。
 //       切り方は policy の slice（高さ・隣との重なり・下の帯）。画像ごとの確認の文字を下の帯に描き、echo-key.json の images に置く。
 //       審査員に渡すのは images/ と、役ごとの nonce/<役>.png。調整役のファイル（identity.json・echo-key.json・page-text.txt）は
@@ -29,7 +29,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { InputError } from './outline_lib.mjs';
 import { loadChromium, PW_HELP } from './pw_loader.mjs';
 import {
-  POLICY, ROLE_IDS, sha256, readJson, buildEchoKey, scoringEchoes, decideRun, calibrateRefs, addReference, referenceSetPath, makeHandout, verifyHandout, lookupSource, sectionHashes, loadFindingDispositions,
+  POLICY, ROLE_IDS, sha256, readJson, buildEchoKey, scoringEchoes, decideRun, calibrateRefs, addReference, referenceSetPath, makeHandout, verifyHandout, lookupSource, sectionHashes, loadFindingDispositions, jevReportPath,
 } from './judging_lib.mjs';
 import { briefRun, candidatesRun } from './judging_brief.mjs';
 
@@ -152,10 +152,18 @@ async function stampImage(browser, png, width, label, band, marks, gutter) {
   return out;
 }
 
-// claim_gate の報告（ページの隣の jev-report.json）を、このページの版のものに限って pack に写す。別の版のものは写さない（brief は「Jev 未実行」と伝える）。
-function copyJevReport(pagePath, outDir, sha) {
-  const src = join(dirname(resolve(pagePath)), 'jev-report.json');
-  if (!existsSync(src)) { say('Jev の報告（ページの隣の jev-report.json）が無い。審査員に Jev の参考は渡らない'); return; }
+// claim_gate の報告（jev-report.json）を、このページの版のものに限って pack に写す。別の版のものは写さない（brief は「Jev 未実行」と伝える）。
+// 探す順：--jev-report で渡された 1 つ → repo の build の置き場の下（claim_gate の既定。judging_lib.mjs の jevReportPath）→ ページの隣（昔の置き場。読むだけ。
+// claim_gate はもう書かない）。どれも、中の page_sha256 が今のページと合うものだけを写す。
+function copyJevReport(pagePath, outDir, sha, repo, explicit) {
+  const candidates = [];
+  if (explicit) candidates.push(resolve(explicit));
+  else {
+    if (repo) { try { candidates.push(jevReportPath(repo, 'page', pagePath)); } catch { /* 置き場を決められない repo は、次の候補へ */ } }
+    candidates.push(join(dirname(resolve(pagePath)), 'jev-report.json'));
+  }
+  const src = candidates.find((c) => existsSync(c));
+  if (!src) { say('Jev の報告（claim_gate の jev-report.json）が無い。--repo を付けて render するか、--jev-report で渡す。審査員に Jev の参考は渡らない'); return; }
   let rep = null;
   try { rep = JSON.parse(readFileSync(src, 'utf8')); } catch { /* 読めない報告は写さない */ }
   if (!rep || rep.page_sha256 !== sha) { say('Jev の報告は、このページの版のものでない（古い）ので、pack に写さない。claim_gate を走らせ直す'); return; }
@@ -235,7 +243,7 @@ async function runRender(pos, opt) {
   writeFileSync(join(outDir, 'identity.json'), JSON.stringify(identity, null, 2) + '\n');
   writeFileSync(join(outDir, 'echo-key.json'), JSON.stringify(echoKey, null, 2) + '\n');
   writeFileSync(join(outDir, 'page-text.txt'), pc.probe.text);
-  copyJevReport(pagePath, outDir, sha);
+  copyJevReport(pagePath, outDir, sha, opt.repo ?? null, opt['jev-report'] ?? null);
   writeFileSync(join(outDir, 'section-hashes.json'), JSON.stringify(sectionHashes(bytes.toString('utf8')), null, 2) + '\n');      // 次の巡が「変わった節」を決める材料（審査員に渡さない）
   say(`描画 1 回：pc ${pc.slices} 枚・sp ${sp.slices} 枚（${sliceH}px ずつ、隣と ${SL.overlap_px}px 重ねる。下の帯に画像ごとの確認の文字、左の帯に見出しの番号の印）。審査員に渡すのは images/ と、役ごとの nonce/<役>.png（identity.json・echo-key.json・page-text.txt は調整役のもの。渡さない）`);
   say(`nonce の確認コードと写す見出しの文字は文字列でプロンプトに書かない（brief が書かない形で頼む文を作る）。確かめ役 vf の確認コードは nonce/vf.png。HTML を渡す役は、次に handout を作る`);
@@ -342,7 +350,7 @@ function runReference(pos, opt) {
 
 // ------------------------------------------------------------------ main
 
-const VALUE_OPTS = new Set(['ledger', 'repo', 'slice', 'pack', 'calibration', 'prev', 'out', 'id', 'page', 'judgement', 'owner-words', 'judged-on', 'handout', 'target', 'types', 'note', 'judges', 'verify', 'find', 'jobs', 'roster', 'workdir', 'dispositions']);
+const VALUE_OPTS = new Set(['ledger', 'repo', 'slice', 'pack', 'calibration', 'prev', 'out', 'id', 'page', 'judgement', 'owner-words', 'judged-on', 'handout', 'target', 'types', 'note', 'judges', 'verify', 'find', 'jobs', 'roster', 'workdir', 'dispositions', 'jev-report']);
 const REPEAT_OPTS = new Set(['jobs']);                 // 何度書いてもよい（値を集める）
 const FLAG_OPTS = new Set(['diagnose']);
 

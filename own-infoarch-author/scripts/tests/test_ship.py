@@ -66,13 +66,13 @@ def commit(root, message):
 
 
 def cover_ledger(root, score=0.0):
-    """Record every current IA candidate in the shared ledger, as a Jev run would."""
+    """Record every current IA candidate in the shared ledger, as a Jev run would: the recorder writes hashes and scores, never the text."""
     code, out, _ = cli(root, 'judge', '--root', str(root), '--date', TODAY, '--include-candidates')
     assert code in (0, 1), out
     ledger = {'schema_version': 3, 'policy': jl.load_policy(),
               'rows': [{'candidate': r, 'score': score} for r in out['judgment_candidates']],
               'holdout': {'source': 'unmeasured'}}
-    layer_paths.path(root, 'judgments').write_text(json.dumps(ledger, ensure_ascii=False), encoding='utf-8')
+    layer_paths.path(root, 'judgments').write_text(json.dumps(jl.redact_ledger(ledger), ensure_ascii=False), encoding='utf-8')
 
 
 def fresh_ssot():

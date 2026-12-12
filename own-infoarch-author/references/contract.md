@@ -356,7 +356,7 @@ holdout はそのまま引き継ぐ。回答の policy が今の共有 policy �
 2. `check`（決定論）。仕上がりの承認：出荷される台本ごとに、承認台帳の `ia:release:<台本 id>` の行が今のハッシュと一致しなければ `IA_RELEASE_UNAPPROVED` で失格（check の後・描画の前）。出荷チャネル（`ship: true`）が 0 件、または出荷チャネルのどれか 1 つでも台本が 0 件なら失格（空のゲートを合格にしない。他のチャネルが出荷していても、空のチャネルは合格にしない）。出荷される台本に提案の印が 1 つでも残っていれば `IA_SCRIPT_PROPOSAL_AT_SHIP` で失格（`check` 単独では警告の IA_SCRIPT_PROPOSAL）。同じ id の outline（`directions/`）に「提案：…」の項目が残っていても、`IA_DIRECTION_PROPOSAL_AT_SHIP` で失格（`check` 単独では警告の IA_DIRECTION_PROPOSAL。承認の対象も作れない）。
 3. `tree`（続き）：出荷される台本の成果物は、HTML かどうかに関わらず、すべてコミットの中に通常ファイルとして無ければならない。無い・ディレクトリ等は `IA_SHIP_OUTPUT_MISSING`、成果物か親ディレクトリがシンボリックリンクなら `IA_SHIP_SYMLINK`（どちらも失格）。git のオブジェクトから判定するので、手元にある無視されたファイルは数えない。
 4. `dom`：出荷される台本のうち HTML の成果物を持つものを、実ブラウザで描画して確かめる。HTML が無い台本は `skipped` に記録する。
-5. `judge`：共有の判定台帳を読む。**どの判定も出荷を止めない**。台帳に無い判定は `IA_JUDGE_UNCOVERED`（警告）、θ 以上は `IA_JUDGE_REVIEW`（警告。人に回す）。台帳が読めない・symlink は `IA_JUDGE_LEDGER`（失格。判定ではなく入力の破損）。
+5. `judge`：共有の判定台帳を読む。**どの判定も出荷を止めない**（ただし、台帳に文面を持つ行が残っていれば `IA_JUDGE_LEDGER_TEXT`（失格）で止まる。コミットできない台帳の上には出荷しない。メッセージが `judgment_ledger.py redact` を示す。ship 以外では info で知らせるだけ）。台帳に無い判定は `IA_JUDGE_UNCOVERED`（警告）、θ 以上は `IA_JUDGE_REVIEW`（警告。人に回す）。台帳が読めない・symlink は `IA_JUDGE_LEDGER`（失格。判定ではなく入力の破損）。
 
 | 入口 | 何をするか |
 | --- | --- |

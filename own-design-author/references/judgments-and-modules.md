@@ -26,7 +26,10 @@ ux/judgments.jsonのschema3は、記録した時点のpolicy、rows、holdoutを
 rowsは`{"candidate": <候補>, "score": <実回答>}`の配列。ledgerはリポジトリにコミットするので、**書き込む行は文面を持たない**（ページ・原文・文書の本文、節の本文、文脈の中身は保存しない）。
 保存する候補は`id`・`judgment_hash`・`span_hash`（本文のhash）・`context_hash`（文脈のhash）・`model_digest`・`prompt_version`・`prompt_digest`・`theta`と、`input: {kind, catalog_id, input_hash}`だけ。`input_hash`は入力全体（kind・id・本文・文脈）のhashで、migrate/refreshが「同じ入力を判定した」ことを確かめるのに使う。
 読む側は、文面なしの行を「今の入力から作った候補のjudgment_hash」で引く（本文は今のページ・原文から作り直す）ので、再利用・carry-over・precisionの測定・報告に本文は要らない。人が読む抜粋が要る時は、ページか原文から、そのhashに合う箇所を取り直す（台帳からは出せない）。ページの隣に書く報告（`jev-report.json`）はコミットしない前提なので、文の先頭を載せてよい。
-文面つきの行（以前の版が書いたもの）もそのまま読める。recorder（record・refresh・migrate）が次に書く時に、全行と、migration/refreshの証拠が持つ`previous_rows`から文面を落とす。判定（score）は落とさない。
+文面つきの行（以前の版が書いたもの）もそのまま読める。ただし**そのままではコミットできない**（ページの連絡先などが、そのまま残っている）。文面を落とす経路は2つ。
+- recorder（record・refresh・migrate）が書く時に、全行と、migration/refreshの証拠が持つ`previous_rows`から文面を落とす。**書く時だけ**で、判定がすべて記録済み（未記録が0件）のページは書く経路に入らないので、これだけでは落ちない。
+- `judgment_ledger.py redact`。既存の台帳を、行・score・holdout・証拠はそのままに、文面だけ落として書き直す。書く経路に入らない台帳も、これで落とせる。`claim_gate.mjs`／`claim_judge.py`は`--execute`で走るたびに、文面が残っていればこのコマンドを先に流す（未記録が0件でも）。
+判定（score）は、どちらでも落とさない。
 文面なしの行も、記録した時点のpolicyで再計算できる全部（hash・model・prompt・theta・id）を照合し、合わなければ改ざんとして拒否する。文面を持つフィールドが戻った行は受け付けない。
 文面ありの行は、候補の入力・文脈・全hashを再計算し、policyとの一致を確認する。scoreはNoulのYes確率で、説明不足を確定する値ではない。
 ラベルが無い場合は`"holdout": {"source": "unmeasured"}`を明示し、recall・誤検出率を作らない。
@@ -96,6 +99,18 @@ refreshは同一policyで同じschema（2か3）の台帳だけで、旧行と�
 python3 <skill>/scripts/judgment_ledger.py rekey --repo .
 python3 <skill>/scripts/judgment_ledger.py rekey --repo . --write
 ```
+
+### 文面を落とす（redact）
+
+```sh
+python3 <skill>/scripts/judgment_ledger.py redact --repo .            # 見るだけ（書かない）
+python3 <skill>/scripts/judgment_ledger.py redact --repo . --write    # 書き直す
+```
+
+- 文面なしの行も、文面つきの行も、記録した時点のpolicyで検証してから動く。今のpolicyと合わない台帳（共有の値が変わった・不正）は、理由を書いて拒否する（recordのように1行の定型文にしない。先にmigrateする）。台帳が無いときも拒否する。
+- **書く前に、スコアが動いていないことを証明する。** 全行（台帳の行と、migration/refreshの証拠の`previous_rows`）を（id・入力の同一性）で引き、前後でjudgment_hashとscoreが同じこと、行が消えも増えもしていないことを確かめる。1つでも違えば書かずに止まる。出力に`N rows redacted, scores unchanged (M/M)`を出す（Nは文面を落とした行、Mは照合した行）。ファイルはその場で書き換わり、あとから前後を見比べられないので、この1行が記録になる。
+- べき等。文面を持つ行が0件なら何もせず（ファイルも書かない）、`status: unchanged`を返す。出力には`stored_text_rows_before`・`stored_text_rows_after`（文面を持つ行の数）が入る。
+- **既存のrepoは、一度これを流す必要がある。** 文面が残った台帳は、design check の`--ship`、infoarch の ship の判定の段（`judge`）が止める（メッセージに`ledger has N rows with stored text`と、このコマンドが出る）。ship 以外の検査は警告（infoarch の`judge`は info）で知らせるだけ。文面を持つ行の数は、`stored_text_rows()`（judgment_ledger.py）が数える。
 
 ```sh
 python3 <skill>/scripts/judgment_ledger.py migrate --repo . --replacement new-answers.json

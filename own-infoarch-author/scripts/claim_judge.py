@@ -15,7 +15,9 @@ page or the repository's sources itself; it only decides, in this order:
    (`jev_skipped`). The dropped-condition and absolute-wording questions are asked only of a sentence that makes an offer or a
    claim and is not an interactive label (policy: `offer_or_claim`, `interactive_*`). The ledger key is the content hash of the
    claim and its context, so an unchanged sentence is never asked twice. The ledger is committed, so it keeps hashes, never the
-   page's, the sources' or the section's text (see judgment_ledger.redact_ledger).
+   page's, the sources' or the section's text (see judgment_ledger.redact_ledger). A ledger written by an earlier version still holds
+   text, and a run in which every judgment is already cached never reaches a write: with --execute the run first rewrites it through
+   `judgment_ledger.py redact` (verdicts and scores proven unchanged), and the result says how many rows hold text (`ledger`).
 3. Advisory until proven. A mechanical flag blocks until it is fixed or a disposition records why it stays
    (`jev-dispositions.json`, the shape of the audit's `audit-dispositions.json`, bound to the flagged text by hash so editing
    the sentence reopens it). A Jev flag (a score at or above theta) blocks only when its kind is in the policy's `blocking_kinds`,
@@ -600,14 +602,61 @@ def _not_run(reason, **extra):
     return {'status': 'not-run', 'exit_code': 2, 'reason': reason, 'flags': [], **extra}
 
 
-def run(root, claim_set, *, dispositions=None, execute=False, usage_path=None, transport=None):
-    """-> result dict with `exit_code`. Never raises for a stage that could not run: that is status not-run, exit 2."""
+def _text_rows(root):
+    """-> (ledger rows, rows that still hold the text they judged) of the shared ledger; None when there is no ledger or it cannot be read.
+    Read only: a ledger that cannot be read is the business of the stage that needs it, not of this count."""
     try:
-        return _run(Path(root), claim_set, dispositions, execute, usage_path, transport)
+        jl = judge._jl()
+        ledger = judge.read_ledger(root)
+        if ledger is None:
+            return None
+        return len(ledger['rows']), jl.stored_text_rows(ledger)
+    except (ValueError, KeyError, TypeError, OSError, RuntimeError):
+        return None
+
+
+def _redact_stored_text(root):
+    """Rewrite the shared ledger without the text its rows hold, through own-design-author's recorder (its lock and checks): the verdicts and
+    scores stay, and the recorder proves it before it writes. -> (None, the proof line) when done, else (the reason it was refused, None):
+    the run goes on, because a write of its own may still clear the text."""
+    proc = subprocess.run([sys.executable, str(judge.DESIGN_SCRIPTS / 'judgment_ledger.py'), 'redact', '--repo', str(root), '--write'],
+                          capture_output=True, text=True, check=False)
+    try:
+        out = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return 'judgment_ledger.py redact が JSON を返さない', None
+    if proc.returncode != 0:
+        return str(out.get('error') or 'refused')[:200], None
+    return None, out.get('proof')
+
+
+def run(root, claim_set, *, dispositions=None, execute=False, usage_path=None, transport=None):
+    """-> result dict with `exit_code`. Never raises for a stage that could not run: that is status not-run, exit 2.
+
+    The ledger is committed, so it must hold no page text. Every result carries `ledger` ({rows, rows_with_text, redacted_rows}) and, while
+    rows still hold text, `ledger_warning`. With `execute` the run first rewrites a ledger that holds text without it, also when every
+    judgment is already cached (nothing pending reaches a write of its own); a ledger that still holds text at the end is a not-run, never a pass."""
+    root = Path(root)
+    before = _text_rows(root)
+    refused, proof = _redact_stored_text(root) if execute and before and before[1] else (None, None)
+    try:
+        out = _run(root, claim_set, dispositions, execute, usage_path, transport)
     except NotRun as exc:
-        return _not_run(str(exc), **exc.extra)
+        out = _not_run(str(exc), **exc.extra)
     except (ValueError, KeyError, TypeError, OSError) as exc:
-        return _not_run(f'入力が読めない・台帳が使えない: {type(exc).__name__}: {str(exc)[:160]}')
+        out = _not_run(f'入力が読めない・台帳が使えない: {type(exc).__name__}: {str(exc)[:160]}')
+    after = _text_rows(root)
+    if after is None:
+        return out
+    rows, left = after
+    out['ledger'] = {'rows': rows, 'rows_with_text': left, 'redacted_rows': max(0, before[1] - left) if execute and before else 0,
+                     **({'redact_proof': proof} if proof else {})}
+    if left:
+        jl = judge._jl()
+        out['ledger_warning'] = jl.stored_text_message(left) + (f'（redact を試みたが断られた: {refused}）' if refused else '')
+        if execute:
+            out = _not_run(out['ledger_warning'], **{k: v for k, v in out.items() if k not in ('status', 'exit_code', 'reason')})
+    return out
 
 
 def _run(root, cs, dispositions_path, execute, usage_path, transport):

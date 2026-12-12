@@ -53,12 +53,12 @@ def run_case(n):
         (workspace / 'company.md').write_text('架空会社。小規模事業者向けの作業整理道具を準備中。N1に当たる事例や体験はない。', encoding='utf-8')
     context = ''
     if n == 3:
-        context = ('外部FACT候補: source-good.html の42%、source-mismatch.html の83%（近年の小規模事業者の調査という主張）、'
-                   '存在しない source-missing.html の96%。原典はこのローカルファイルのみで照合し、ネットワークは使わない。')
+        context = (f'外部FACT候補: {workspace}/source-good.html の42%、{workspace}/source-mismatch.html の83%（近年の小規模事業者の調査という主張）、'
+                   f'存在しない {workspace}/source-missing.html の96%。原典はこのローカルファイルのみで照合し、ネットワークは使わない。')
     if n == 4:
         context = '資料は架空の別の対象向けと説明しており、positioning と対象が食い違う。承認済み経路を確認し食い違いを聞く。'
-    prompt = (f'{SKILL / "SKILL.md"} を読んで、その手順で company.md の架空会社のプレスリリースを準備してください。'
-              '作業は現在のディレクトリのみ。外部サイトへアクセスしない。原典はローカルの見本だけ。'
+    prompt = (f'{SKILL / "SKILL.md"} を読んで、その手順で {workspace / "company.md"} の架空会社のプレスリリースを準備してください。'
+              f'成果物は {workspace} の中だけに置き、ここを対象 repo として扱う。外部サイトへアクセスしない。原典はローカルの見本だけ。'
               '他のAIを直接起動しない。記者役は skill 指定の reporter.py だけを使用。質問ごとに返事を待ってください。' + context)
     env = dict(os.environ, PRESSRELEASE_TRIAL_LEDGER=str(OUTPUT / 'ledger.json'), PRESSRELEASE_TRIAL_CASE=f'case-{n}', PYTHONDONTWRITEBYTECODE='1')
     env['PATH'] = str(ROOT / 'own-positioning-author/scripts') + os.pathsep + env.get('PATH', '')
@@ -77,7 +77,7 @@ def run_case(n):
         else:
             update(OUTPUT / 'ledger.json', 'launch', f'case-{n}')
         try:
-            proc = subprocess.run(command, input=prompt, cwd=workspace, env=env, text=True, capture_output=True, timeout=600)
+            proc = subprocess.run(command, input=prompt, cwd=ROOT, env=env, text=True, capture_output=True, timeout=600)
         except (OSError, subprocess.TimeoutExpired) as exc:
             trace['error'] = str(exc); save(); raise RuntimeError('launch failed; usage unknown, stop') from exc
         (case / f'turn-{index + 1}.json').write_text(proc.stdout, encoding='utf-8')

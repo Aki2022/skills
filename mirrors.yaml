@@ -274,6 +274,24 @@ mirrors:
     reinstall: "npx degit cloudflare/skills/skills/cloudflare ~/.agents/skills/cloudflare"
     note: "Reinstalled from the pinned upstream commit 2b1ffd2 (2026-08-04) after the local snapshot was found not to match any upstream version (dangling web-perf reference). Verified: all 63 SKILL.md references resolve in this tree."
 
+  - dir: imozuru
+    upstream: "MaryCache/imozuru"
+    upstream_path: "skills/imozuru"
+    upstream_version: "21740091581f35d6d6e15dfa4c31b7fa84581c59"
+    fetched_at: 2026-12-12
+    license: "MIT (repo root LICENSE and skills/imozuru/LICENSE)"
+    reinstall: "npx degit MaryCache/imozuru/skills/imozuru#21740091581f35d6d6e15dfa4c31b7fa84581c59 ~/.agents/skills/imozuru"
+    note: "imogui と同じ上流 commit に固定して対で入れる（imogui は ../imozuru/scripts/ledger.py を参照する）。"
+
+  - dir: imogui
+    upstream: "MaryCache/imozuru"
+    upstream_path: "skills/imogui"
+    upstream_version: "21740091581f35d6d6e15dfa4c31b7fa84581c59"
+    fetched_at: 2026-12-12
+    license: "MIT (repo root LICENSE and skills/imogui/LICENSE)"
+    reinstall: "npx degit MaryCache/imozuru/skills/imogui#21740091581f35d6d6e15dfa4c31b7fa84581c59 ~/.agents/skills/imogui"
+    note: "imozuru と同じ上流 commit に固定して対で入れる（imogui は ../imozuru/scripts/ledger.py を参照する）。"
+
 retired:
   - dir: alloydb-basics
     upstream: google/skills

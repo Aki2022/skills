@@ -46,3 +46,42 @@ print(json.dumps({'result': sys.stdin.read(), 'usage': {'input_tokens': 5}, 'cwd
     assert '--strict-mcp-config' in data['command_options']
     assert data['command_options'][data['command_options'].index('--tools') + 1] == ''
     assert data['workdir'] == 'empty-temporary-directory'
+
+
+def test_trial_launch_records_draft_at_launch_and_rejects_other_input(tmp_path):
+    import hashlib
+    import json
+    import os
+    import subprocess
+    import sys
+
+    fake = tmp_path / 'claude'
+    fake.write_text('''#!/usr/bin/env python3
+import json, os, re
+from pathlib import Path
+session = '00000000-0000-0000-0000-000000000001'
+project = re.sub(r'[^A-Za-z0-9-]', '-', str(Path.cwd().resolve()))
+log = Path(os.environ['CLAUDE_CONFIG_DIR']) / 'projects' / project / (session + '.jsonl')
+log.parent.mkdir(parents=True)
+log.write_text(json.dumps({'type': 'assistant', 'message': {'id': 'msg', 'usage': {'output_tokens': 1}}}))
+print(json.dumps({'session_id': session, 'result': '質問'}))
+''', encoding='utf-8')
+    fake.chmod(0o755)
+    folder = tmp_path / 'workspace/press/undated-test'
+    folder.mkdir(parents=True)
+    draft = '原稿本文'
+    (folder / 'release.md').write_text(draft, encoding='utf-8')
+    record = folder / 'reporter-launch.json'
+    ledger = tmp_path / 'ledger.json'
+    env = {**os.environ, 'PATH': str(tmp_path) + os.pathsep + os.environ['PATH'],
+           'CLAUDE_CONFIG_DIR': str(tmp_path / 'config'), 'PRESSRELEASE_TRIAL_LEDGER': str(ledger),
+           'PRESSRELEASE_TRIAL_CASE': 'case-1'}
+    command = [sys.executable, str(SCRIPT), '--record', str(record)]
+    wrong = subprocess.run(command, input=draft + '\nFACTBOOK', capture_output=True, text=True, env=env)
+    assert wrong.returncode != 0
+    assert not record.exists() and not ledger.exists()
+    valid = subprocess.run(command, input=draft, capture_output=True, text=True, env=env)
+    assert valid.returncode == 0, valid.stderr
+    events = json.loads(ledger.read_text())['events']
+    assert events[0]['release_sha256'] == hashlib.sha256(draft.encode()).hexdigest()
+    assert events[0]['name'] == 'case-1:reporter:reporter-launch.json'

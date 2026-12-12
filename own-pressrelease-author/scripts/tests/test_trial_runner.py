@@ -301,3 +301,28 @@ def test_choice_requires_presented_options(monkeypatch):
     assert m.classify(table, ['intake.md'], [], 1) == 'choice'
     assert m.classify('テーマを3案用意しました。案A・案B・案C から1つ選んでください。', ['intake.md'], [], 1) == 'choice'
     assert m.classify('次はテーマを選んでいただく段階です。発表日を教えてください。', [], [], 1) == 'intake'
+
+
+def test_case_four_prompt_permits_existing_read_only_positioning_query(monkeypatch, tmp_path):
+    import pytest
+
+    m = load(monkeypatch)
+    monkeypatch.setattr(m, 'OUTPUT', tmp_path / 'output')
+    monkeypatch.setattr(m, 'setup', lambda _workspace: [])
+    seen = []
+
+    def fake(command, *, input, **kwargs):
+        seen.append((command, input))
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr(m.subprocess, 'run', fake)
+    with pytest.raises(RuntimeError, match='usage unknown'):
+        m.run_case(4, 'fixture-test')
+    command, prompt = seen[0]
+    workspace = m.OUTPUT / 'fixture-test/case-4/workspace'
+    assert f'positioning-author positioning --root {workspace}' in prompt
+    assert [arg for arg in command if arg.startswith('Bash(')] == [
+        f'Bash(python3 {m.SKILL / "scripts/reporter.py"} *)',
+        f'Bash({m.SKILL / "scripts/pressrelease-author"} *)',
+        'Bash(positioning-author *)',
+    ]

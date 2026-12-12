@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Launch a context-free reporter with only a release and a fixed role."""
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -17,6 +18,10 @@ def make_request(release, *, extra_input=None, workdir=None):
         raise ValueError('原稿が空です')
     return {'role': ROLE, 'release': release, 'tools': [], 'attachments': [], 'workdir': 'empty-temporary-directory'}
 
+def command_options():
+    return ['-p', '--tools', '', '--strict-mcp-config', '--setting-sources', '',
+            '--disable-slash-commands', '--system-prompt', ROLE, '--output-format', 'json']
+
 def main():
     parser = argparse.ArgumentParser(description='原稿を標準入力から受け取り、記者役を起動する')
     parser.add_argument('--record', required=True, type=Path, help='起動記録の保存先')
@@ -25,8 +30,16 @@ def main():
     if args.record.exists():
         raise SystemExit('起動記録が既にあります。上書きしません')
     ledger_path = os.environ.get('PRESSRELEASE_TRIAL_LEDGER')
-    command = ['claude', '-p', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands', '--system-prompt', ROLE, '--output-format', 'json']
-    if not ledger_path: command.append('--no-session-persistence')
+    command = ['claude', *command_options()]
+    if ledger_path:
+        # Observe the on-disk draft independently of the supplied stdin. Only the input
+        # and role reach Claude. The digest stays in the trial ledger outside the fixture.
+        draft = args.record.with_name('release.md').read_text(encoding='utf-8')
+        if req['release'] != draft:
+            parser.error('標準入力が起動時点の release.md と一致しません')
+        draft_sha256 = hashlib.sha256(draft.encode('utf-8')).hexdigest()
+    else:
+        command.append('--no-session-persistence')
     with tempfile.TemporaryDirectory(prefix='press-reporter-') as temp:
         if any(Path(temp).iterdir()):
             raise RuntimeError('記者役の作業場所が空ではありません')
@@ -37,7 +50,7 @@ def main():
         ledger_name = os.environ.get('PRESSRELEASE_TRIAL_CASE', 'case') + ':reporter:' + args.record.name
         if ledger_path:
             from trial_ledger import update, read_usage_log, session_log
-            update(ledger_path, 'launch', ledger_name)
+            update(ledger_path, 'launch', ledger_name, draft_sha256)
         try:
             result = subprocess.run(command, input=req['release'], text=True, capture_output=True, cwd=temp, timeout=300)
         except (OSError, subprocess.TimeoutExpired, KeyboardInterrupt) as exc:

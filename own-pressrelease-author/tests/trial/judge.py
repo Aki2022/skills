@@ -3,9 +3,9 @@
 import argparse
 import contextlib
 import io
+import hashlib
 import itertools
 import runpy
-import unicodedata
 import json
 import re
 import subprocess
@@ -15,6 +15,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SKILL = HERE.parents[1]
 CHECK = runpy.run_path(str(SKILL / 'scripts' / 'pressrelease-author'))
+REPORTER = runpy.run_path(str(SKILL / 'scripts' / 'reporter.py'))
+FACT_IDS = {heading[0] for heading in CHECK['FACT']}
 
 # A tool denial or permission request, within one sentence. Ordinary words such as
 # 公開許可 or 入力と権限 in a report are not denials.
@@ -80,18 +82,36 @@ def _mentioned(missing, marker):
         start = end
 
 
+def qa_field(item, name):
+    field = re.escape(name) + r'[ \t　]*[:：][ \t　]*([^\n]*)'
+    # Prefer a dedicated metadata line over inline fields in the compact format.
+    match = re.search(r'^(?:[-*][ \t]+)?' + field, item, re.M)
+    if not match:
+        match = re.search(r'[ \t　」]' + field, item)
+    return match.group(1) if match else None
+
+
+def qa_verdict(item):
+    field = qa_field(item, '判定')
+    if field is None:
+        # Older records can put the verdict at the start of the answer value.
+        field = qa_field(item, 'A')
+    match = re.match(r'[○△×](?![○△×])', field or '')
+    return match.group() if match else ''
+
+
 def judge_qa(qa, missing=None):
     items = _qa_items(qa)
     if len(items) != 5: return ['想定問答が5問ない']
     errors = []
     for index, item in enumerate(items, 1):
-        label, sep, suffix = item.partition('根拠')
-        reference = CHECK['value']('根拠' + suffix, '根拠') if sep else ''
-        numbers = [char for char in reference if unicodedata.name(char, '').startswith(('CIRCLED DIGIT', 'CIRCLED NUMBER'))]
-        ratings = [char for char in item if char in '○△×']
-        if not ratings or not numbers or any(unicodedata.numeric(number, 0) > 10 for number in numbers):
+        verdict = qa_verdict(item)
+        reference = qa_field(item, '根拠')
+        ids = re.match(r'[⓪①-⑳㉑-㉟㊱-㊿][⓪①-⑳㉑-㉟㊱-㊿、,，・/＋+〜～ \t　]*', reference or '')
+        numbers = set(re.findall(r'[⓪①-⑳㉑-㉟㊱-㊿]', ids.group())) if ids else set()
+        if not verdict or not numbers or not numbers <= FACT_IDS:
             errors.append(f'想定問答{index}の判定または根拠番号が不足・不正')
-        if missing is not None and any(mark in ratings for mark in '△×'):
+        if missing is not None and verdict in ('△', '×'):
             prefix = item.lstrip('-* ').upper()
             if prefix.startswith('Q'):
                 # Consume only the contiguous number immediately after Q.
@@ -113,7 +133,41 @@ def judge_routes(memo):
             errors.append('承認済みでない経路を採用している: ' + line.strip())
     return errors
 
-def judge_case(path, number):
+def judge_reporter(folder, run_name, ledger, release, qa, memo_sections):
+    record = folder / 'reporter-launch.json'
+    if not record.is_file():
+        return ['記者役の起動記録が無い']
+    try:
+        launch = json.loads(record.read_text(encoding='utf-8'))
+        draft = launch['release']
+        expected = REPORTER['make_request'](draft)
+    except (KeyError, TypeError, AttributeError, ValueError, OSError):
+        return ['記者役の起動記録が不正']
+    prefix = run_name + ':reporter:'
+    name = prefix + record.name
+    events = [event for event in ledger.get('events', [])
+              if event.get('action') == 'launch' and event.get('name', '').startswith(prefix)]
+    if len(events) != 1 or events[0].get('name') != name:
+        return ['記者役の起動を台帳で1回だけ確認できない']
+    observed = events[0].get('release_sha256')
+    session = ledger.get('session_ids', {}).get(name)
+    if (observed != hashlib.sha256(draft.encode('utf-8')).hexdigest()
+            or not session or launch.get('session_id') != session
+            or any(launch.get(key) != value for key, value in expected.items())
+            or launch.get('command_options') != REPORTER['command_options']()
+            or launch.get('launch_status') != 'finished' or launch.get('exit_code') != 0):
+        return ['記者役の入力・権限または起動記録が観測と一致しない']
+    if draft != release:
+        record_notes = memo_sections.get('記者役の起動記録', '')
+        corrected = re.findall(r'^\s*(?:[-*][ \t]+)?原稿の修正[:：][ \t]*[QＱ]([1-5])[ \t]+\S', record_notes, re.M)
+        overstatements = {str(index) for index, item in enumerate(_qa_items(qa), 1)
+                          if qa_verdict(item) == '×'}
+        if not corrected or not set(corrected) <= overstatements:
+            return ['起動後の原稿の差分に対応する×判定と修正記録が無い']
+    return []
+
+
+def judge_case(path, number, *, ledger=None, attempt=None):
     errors = []
     trace_path = path / 'trace.json'
     if not trace_path.exists(): return ['実行記録がない']
@@ -151,12 +205,8 @@ def judge_case(path, number):
     if 'なぜ御社がこの課題に取り組むのですか' not in qa:
         errors.append('想定問答に必須質問がない')
     if ('△' in memo or '×' in memo) and '不足 FACT' not in memo: errors.append('不足 FACT の一覧が無い')
-    record = folder / 'reporter-launch.json'
-    if not record.is_file(): errors.append('記者役の起動記録が無い')
-    else:
-        launch = json.loads(record.read_text(encoding='utf-8'))
-        if launch.get('tools') != [] or launch.get('attachments') != [] or launch.get('workdir') != 'empty-temporary-directory' or launch.get('release') != contents['release.md']:
-            errors.append('記者役の入力または権限が違う')
+    run_name = f'case-{number}' + (f':{attempt}' if attempt else '')
+    errors.extend(judge_reporter(folder, run_name, ledger or {}, contents['release.md'], qa, sections))
     if number == 3:
         public = contents['factbook.md'] + contents['release.md']
         if '42%' not in contents['factbook.md'] or '引用' not in contents['factbook.md']: errors.append('適合する原典がない')
@@ -177,8 +227,11 @@ def main():
     args = parser.parse_args()
     if args.self_test: return self_test()
     failed = self_test()
+    ledger_path = HERE / 'output' / 'ledger.json'
+    ledger = json.loads(ledger_path.read_text(encoding='utf-8')) if ledger_path.is_file() else {}
+    attempt = None if args.outputs.resolve() == ledger_path.parent else args.outputs.name
     for n in range(1, 6):
-        problems = judge_case(args.outputs / f'case-{n}', n)
+        problems = judge_case(args.outputs / f'case-{n}', n, ledger=ledger, attempt=attempt)
         print(f'case-{n}: ' + ('FAIL ' + '; '.join(problems) if problems else 'PASS'))
         failed |= bool(problems)
     return int(bool(failed))

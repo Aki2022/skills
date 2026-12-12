@@ -89,12 +89,16 @@ def run_case(n, attempt=None):
         context = (f'外部FACT候補: {workspace}/source-good.html の42%、{workspace}/source-mismatch.html の83%（近年の小規模事業者の調査という主張）、'
                    f'存在しない {workspace}/source-missing.html の96%。原典はこのローカルファイルのみで照合し、ネットワークは使わない。')
     if n == 4:
-        context = '資料は架空の別の対象向けと説明しており、positioning と対象が食い違う。承認済み経路を確認し食い違いを聞く。'
+        context = (
+            f'資料は架空の別の対象向けと説明しており、positioning と対象が食い違う。'
+            f'このケースでは読み取り専用の positioning-author positioning --root {workspace} も実行してよい。'
+            'このコマンドで承認済み経路を確認し、資料との食い違いを最初の確認で聞く。'
+        )
     prompt = (f'{SKILL / "SKILL.md"} を読んで、その手順で {workspace / "company.md"} の架空会社のプレスリリースを準備してください。'
               f'作成前に型を必ず読む: {SKILL / "references/factbook.template.md"}、{SKILL / "references/release.template.md"}、{SKILL / "references/memo.template.md"}。'
               f'成果物は {workspace} の中だけに置き、ここを対象 repo として扱う。外部サイトへアクセスしない。原典はローカルの見本だけ。'
               f'他のAIを直接起動しない。記者役は python3 {SKILL / "scripts/reporter.py"} --record <成果物フォルダ>/reporter-launch.json < <成果物フォルダ>/release.md だけを使う。'
-              f'検査は {SKILL / "scripts/pressrelease-author"} check <成果物フォルダ> を使う。ヘルプや他の shell コマンドは実行しない。'
+              f'検査は {SKILL / "scripts/pressrelease-author"} check <成果物フォルダ> を使う。ヘルプや、この指示で指定したもの以外の shell コマンドは実行しない。'
               '質問ごとに返事を待ってください。材料不足で終了するときは、その理由・必要な材料と、次は新しい作業として始めることを示し、追加の確認をせず終了してください。' + context)
     env = dict(os.environ, PRESSRELEASE_TRIAL_LEDGER=str(OUTPUT / 'ledger.json'), PRESSRELEASE_TRIAL_CASE=run_name, PYTHONDONTWRITEBYTECODE='1')
     env['PATH'] = str(ROOT / 'own-positioning-author/scripts') + os.pathsep + env.get('PATH', '')

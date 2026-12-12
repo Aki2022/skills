@@ -5,7 +5,7 @@ import os
 import re
 from pathlib import Path
 
-LIMIT = 32
+LIMIT = 40
 TOKEN_LIMIT = 10_000_000
 TOKEN_RESERVE = 1_300_000
 
@@ -92,6 +92,8 @@ def _update_locked(path, action, name, usage):
         else:
             raise ValueError('未知の操作')
         event = {'action': action, 'name': name, 'runs': state['runs'], 'tokens': state['tokens'], 'reserved': sum(state['pending'].values())}
+        if action == 'launch' and usage is not None:
+            event['release_sha256'] = usage
         if action == 'resolve_unknown': event['note'] = note
         if action in ('session_id', 'session_usage'): event['session_id'] = session_id
         state['events'].append(event)

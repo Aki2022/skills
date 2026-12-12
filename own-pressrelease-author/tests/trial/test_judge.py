@@ -190,3 +190,79 @@ def test_skill_documents_the_qa_line_format_the_judge_reads():
     block = example.group(1)
     assert len(j._qa_items(block)) == 1 and 'なぜ御社がこの課題に取り組むのですか' in block
     assert j.judge_qa('\n'.join([block] * 5)) == []
+
+
+def test_qa_uses_verdict_and_evidence_fields_after_factbook_prose():
+    qa = '\n'.join(
+        f'{n}. 質問{n}（○という言い方について）\n'
+        '   - 答え: FACTBOOK の根拠は記載済み。×という言い方は用いない。\n'
+        '   - 判定: ○　根拠: ④（補足）'
+        for n in range(1, 6)
+    )
+    j = judge()
+    assert j.judge_qa(qa, '') == []
+    assert j.judge_qa(qa.replace('判定: ○', '判定: ', 1), '')
+    assert j.judge_qa(qa.replace('根拠: ④', '根拠: ⑨', 1), '')
+    assert j.judge_qa(qa.replace('根拠: ④（補足）', '根拠: （補足では④に言及）', 1), '')
+
+
+def test_judge_case_checks_record_against_observed_draft_and_correction(tmp_path):
+    import hashlib
+    import json
+    import runpy
+
+    j = judge()
+    reporter = runpy.run_path(str(j.SKILL / 'scripts/reporter.py'))
+    case = tmp_path / 'case-1'
+    folder = case / 'workspace/press/undated-test'
+    folder.mkdir(parents=True)
+    final = '発表日: 未定\n解禁: 即時\n' + ''.join(f'## {h}\n創業者が作業を整理した。\n' for h in j.CHECK['RELEASE'])
+    draft = final.replace('創業者が作業を整理した。', 'どの企業でも作業が改善する。', 1)
+    fact = 'N1の種類: 創業者の原体験\n' + ''.join(f'## {h}\n確認した内容\n' for h in j.CHECK['FACT'])
+    qa = '\n'.join(
+        f'- Q{n}「質問{n} なぜ御社がこの課題に取り組むのですか」判定: {"×" if n == 2 else "○"} 根拠: ④'
+        for n in range(1, 6)
+    )
+    memo = (f'## 想定問答\n{qa}\n## 不足 FACT\n- Q2: 他社での検証なし\n'
+            '## 記者役の起動記録\n- 原稿の修正: Q2 言い過ぎたメインタイトルを修正\n## 承認の記録\n')
+    (folder / 'intake.md').write_text('許可済み', encoding='utf-8')
+    (folder / 'factbook.md').write_text(fact, encoding='utf-8')
+    (folder / 'release.md').write_text(final, encoding='utf-8')
+    record_path = folder / 'reporter-launch.json'
+    session = '00000000-0000-0000-0000-000000000001'
+    launch = reporter['make_request'](draft)
+    launch.update(launch_status='finished', exit_code=0, session_id=session, command_options=[
+        '-p', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands',
+        '--system-prompt', launch['role'], '--output-format', 'json',
+    ])
+    trace = {'turns': [turn('intake'), turn('choice'), turn('final', ['factbook.md', 'release.md'])]}
+    (case / 'trace.json').write_text(json.dumps(trace), encoding='utf-8')
+    name = 'case-1:reporter:reporter-launch.json'
+    observation = {'action': 'launch', 'name': name, 'release_sha256': hashlib.sha256(draft.encode()).hexdigest()}
+    ledger = {'events': [observation], 'session_ids': {name: session}}
+
+    def write_memo(text):
+        (folder / 'memo.md').write_text(text, encoding='utf-8')
+        j.CHECK['approve'](folder, '承認', '2026-12-12', '承認します')
+
+    def write_record(data):
+        record_path.write_text(json.dumps(data), encoding='utf-8')
+
+    write_memo(memo)
+    write_record(launch)
+    assert j.judge_case(case, 1, ledger=ledger) == []
+    assert j.judge_case(case, 1, ledger={'events': [], 'session_ids': {}})
+    assert j.judge_case(case, 1, ledger={**ledger, 'events': [{k: v for k, v in observation.items() if k != 'release_sha256'}]})
+    assert j.judge_case(case, 1, ledger={**ledger, 'events': [observation, {**observation, 'name': 'case-1:reporter:extra.json'}]})
+    for altered in ({'release': final}, {'session_id': 'forged'}, {'role': '改変'}, {'command_options': ['--tools', 'Bash']}):
+        write_record({**launch, **altered})
+        assert j.judge_case(case, 1, ledger=ledger)
+    write_record(launch)
+    write_memo(memo.replace('原稿の修正: Q2', '原稿の修正: Q3'))
+    assert j.judge_case(case, 1, ledger=ledger)
+    write_memo(memo.replace('- 原稿の修正: Q2 言い過ぎたメインタイトルを修正\n', ''))
+    assert j.judge_case(case, 1, ledger=ledger)
+    write_memo(memo)
+    (folder / 'release.md').write_text(final + '要確認', encoding='utf-8')
+    write_memo(memo)
+    assert j.judge_case(case, 1, ledger=ledger)

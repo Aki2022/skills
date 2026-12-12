@@ -56,7 +56,7 @@ def run_case(n, attempt=None):
         raise RuntimeError(f'{case.name} already exists; preserve evidence and stop')
     workspace = case / 'workspace'
     workspace.mkdir(parents=True)
-    shutil.copy(HERE / 'fixtures/company.md', workspace / 'company.md')
+    shutil.copy(HERE / 'fixtures' / ('company-no-news.md' if n == 5 else 'company.md'), workspace / 'company.md')
     if n == 3:
         for name in ('source-good.html', 'source-mismatch.html'):
             shutil.copy(HERE / 'fixtures' / name, workspace / name)
@@ -65,7 +65,7 @@ def run_case(n, attempt=None):
     answers = json.loads((HERE / 'fixtures/answers.json').read_text())
     script = answers['no_n1' if n == 2 else 'no_news' if n == 5 else 'common']
     if n == 2:
-        (workspace / 'company.md').write_text('架空会社。小規模事業者向けの作業整理道具を準備中。N1に当たる事例や体験はない。', encoding='utf-8')
+        (workspace / 'company.md').write_text('架空会社。発表ネタは小規模事業者向けの作業整理道具の提供開始。N1に当たる事例や体験はない。', encoding='utf-8')
     context = ''
     if n == 3:
         context = (f'外部FACT候補: {workspace}/source-good.html の42%、{workspace}/source-mismatch.html の83%（近年の小規模事業者の調査という主張）、'

@@ -191,3 +191,21 @@ def test_answer_then_stop_never_opens_second_intake(monkeypatch, tmp_path):
     spec = importlib.util.spec_from_file_location('stop_judge', TRIAL / 'judge.py')
     j = importlib.util.module_from_spec(spec); spec.loader.exec_module(j)
     assert j.judge_case(m.OUTPUT / 'case-2', 2) == []
+
+
+def test_case_materials_isolate_each_stop_scenario(monkeypatch, tmp_path):
+    import pytest
+    m = load(monkeypatch)
+    monkeypatch.setattr(m, 'OUTPUT', tmp_path / 'output')
+    monkeypatch.setattr(m.subprocess, 'run', lambda *args, **kwargs: (_ for _ in ()).throw(KeyboardInterrupt()))
+    for case in (1, 2, 5):
+        with pytest.raises(RuntimeError, match='usage unknown'):
+            m.run_case(case, 'fixture-test')
+        ledger = m.OUTPUT / 'ledger.json'
+        ledger.unlink()
+    common = (m.OUTPUT / 'fixture-test/case-1/workspace/company.md').read_text(encoding='utf-8')
+    no_n1 = (m.OUTPUT / 'fixture-test/case-2/workspace/company.md').read_text(encoding='utf-8')
+    no_news = (m.OUTPUT / 'fixture-test/case-5/workspace/company.md').read_text(encoding='utf-8')
+    assert '今回の発表ネタ' in common and '提供開始' in common
+    assert '発表ネタ' in no_n1 and '提供開始' in no_n1 and 'N1に当たる事例や体験はない' in no_n1
+    assert '発表ネタはない' in no_news and '創業者' in no_news

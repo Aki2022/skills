@@ -249,6 +249,14 @@ def test_a_key_level_labeller_is_the_default_and_a_pair_may_override_it(tmp_path
 
 
 @pytest.mark.parametrize('bad', ['robot', 'Person', '', None, 1])
+def test_a_key_level_labeller_that_is_not_person_or_ai_is_not_run(tmp_path, bad):
+    key = labelled('person')
+    key['labeled_by'] = bad
+    out = measure(tmp_path, key=key)
+    assert out['status'] == 'not-run' and out['exit_code'] == 2 and 'key の labeled_by' in out['reason']
+
+
+@pytest.mark.parametrize('bad', ['robot', 'Person', '', None, 1])
 def test_a_labeller_that_is_not_person_or_ai_is_not_run(tmp_path, bad):
     key = labelled('person')
     key['pairs'][0]['labeled_by'] = bad

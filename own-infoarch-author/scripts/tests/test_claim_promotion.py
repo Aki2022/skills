@@ -83,9 +83,12 @@ def test_a_listed_kind_with_no_evidence_file_is_a_config_error_not_a_block_or_a_
     (lambda e: e.update(status='not-run'), 'status'),
     (lambda e: e['labels'].update(person=e['pairs'] - 1, ai=1), '全部 person'),
     (lambda e: e['labels'].update(person=e['pairs'] - 1, unspecified=1), '全部 person'),
-    (lambda e: e['kinds'][CONTRA].update(precision=1.0, tp=10, fp=10), '合わない'),
+    (lambda e: e['kinds'][CONTRA].update(precision=1.0, tp=10, fp=10), '数え直した値'),
+    (lambda e: e['labels'].update(ai=1), '全部 person'),
+    (lambda e: e['labels'].update(unspecified=1), '全部 person'),
+    (lambda e: e['kinds'][CONTRA].update(measurable=False), '測れていない'),
     (lambda e: e['kinds'].pop(CONTRA), 'tp・fp・fn・tn'),
-], ids=['prompt', 'design', 'theta', 'model', 'status', 'ai-label', 'unspecified-label', 'edited-precision', 'no-row'])
+], ids=['prompt', 'design', 'theta', 'model', 'status', 'ai-label', 'unspecified-label', 'edited-precision', 'extra-ai', 'extra-unspecified', 'not-measurable', 'no-row'])
 def test_evidence_that_does_not_fit_the_question_asked_now_is_a_config_error(repo, tmp_path, monkeypatch, mutate, why):
     ev = evidence(tmp_path)
     mutate(ev)

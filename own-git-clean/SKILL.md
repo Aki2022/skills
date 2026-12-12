@@ -288,6 +288,10 @@ works locally after main is synced. If `-d` still refuses for a branch you've
 confirmed is squash-merged via its PR, surface that to the user and let them
 decide; don't reach for `-D` on your own.
 
+人間に削除コマンドの一覧を渡すときは、マージ確認を実行可能なコマンドとして先頭に置く（例: `gh pr view <n> --json state,mergedAt`）。
+`git branch -d` / `git push origin --delete` は、その結果が MERGED と確認できた場合にだけ実行する行として、条件を明記して後ろに置く。
+マージ確認を散文だけで残さない。2026-12-02 に人間が一覧を上から実行してリモートブランチを消し、PR が未マージのまま close された。
+
 ### Worktrees
 
 Remove a worktree only if it was for a branch you just merged/deleted **and** it

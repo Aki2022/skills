@@ -237,6 +237,26 @@ class IndexNarrativeTest(HygieneFixture):
         self.assertIn("Read this file first.", (root / "docs/00_index.md").read_text())
         self.assertFalse((root / "docs/log").exists())
 
+    def test_already_marked_long_line_is_left_unchanged_and_not_marked_twice(self):
+        # Found 2026-12-12: a row that an earlier --fix had already cut (it ends with the
+        # full-text marker) and that is still over the line limit was cut again. The cut
+        # kept half of the old marker and appended a new one: "…（全文: …（全文: log/...）".
+        # Such a row is already in the log, so a fix must leave it as it is and count nothing.
+        root = self.make_repo()
+        marked = ("- [ISSUE-20260901-a](issues/ISSUE-20260901-a.md) — " + "説明" * 90
+                  + " …（全文: log/index-202609.md）" + " [ADR-0001](adrs/ADR-0001.md) " + "参照 " * 80)
+        self.assertGreater(len(marked), MODULE.INDEX_MAX_LINE_CHARS)
+        index = root / "docs/00_index.md"
+        index.write_text(index.read_text() + marked + "\n")
+        first = MODULE.run(root, fix=True, report=False, today=date(2026, 9, 19))
+        once = index.read_text()
+        self.assertIn(marked, once)
+        self.assertEqual(once.count("（全文:"), 1)
+        self.assertEqual(first["fixes"]["A2_index_lines_moved"]["count"], 0)
+        second = MODULE.run(root, fix=True, report=False, today=date(2026, 9, 19))
+        self.assertEqual(index.read_text(), once)
+        self.assertEqual(second["fixes"]["A2_index_lines_moved"]["count"], 0)
+
 
 class StatusNormalizeTest(HygieneFixture):
     def test_aliases_are_rewritten_and_noted(self):
@@ -923,6 +943,25 @@ class ReviewSameDayTest(HygieneFixture):
         self.assertEqual(nxt.name, "review-20260920.md")
         self.assertEqual(self.names(), ["review-20260919.md", "review-20260920.md"])
         self.assertIn("previous review: 2026-09-19", nxt.read_text())
+
+    def test_f_report_rerun_keeps_applied_stamp(self):
+        # Found 2026-12-12: `--report` regenerated a same-day review that an applied sweep had
+        # stamped, and the stamp line (the record of what was applied) was dropped with it.
+        path = self.review()
+        # the CLI resolves both paths before apply_sweep; do the same (macOS /var -> /private/var)
+        MODULE.apply_sweep(self.root.resolve(), path, today=self.DAY)  # nothing ticked: archives nothing
+        stamp = [line for line in path.read_text().splitlines() if line.startswith("applied 2026-09-19")]
+        self.assertEqual(len(stamp), 1)
+        (self.root / "docs/guides/orphan-two.md").write_text("---\nupdated_at: 2026-03-01\n---\n# Two\n")
+        MODULE.run(self.root, fix=False, report=True, today=self.DAY)
+        text = path.read_text()
+        self.assertIn("orphan-two.md", text)  # the rerun did rewrite the review
+        self.assertEqual(text.count(stamp[0]), 1, text)
+        # an unchanged rerun writes nothing and keeps the stamp exactly once
+        before = path.read_bytes()
+        MODULE.run(self.root, fix=False, report=True, today=self.DAY)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(self.names(), ["review-20260919.md"])
 
 
 class ContextBudgetTest(HygieneFixture):

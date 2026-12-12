@@ -41,6 +41,23 @@ def self_test():
         if not errors: return 1
     return 0
 
+def judge_qa(qa):
+    errors = []
+    pattern = r'^\s*(?:(?P<num>[1-5])[.．、]\s*Q|Q(?P<qnum>[1-5]))\s*[:：.．、]\s*[^\n]+'
+    matches = list(re.finditer(pattern, qa, re.M))
+    if [int(m.group('num') or m.group('qnum')) for m in matches] != [1, 2, 3, 4, 5]:
+        return ['想定問答が番号順に5問ない']
+    for index, match in enumerate(matches):
+        block = qa[match.start():matches[index + 1].start() if index + 1 < len(matches) else len(qa)]
+        answer = re.search(r'^\s*A\s*[:：]\s*\S', block, re.M)
+        reference = re.search(r'根拠\s*[:：]\s*([^\n]+)', block)
+        rating = re.search(r'判定\s*[:：]\s*[○△×]|^\s*A\s*[:：][^\n]*[○△×]', block, re.M)
+        if not answer or not reference or not rating:
+            errors.append(f'想定問答{index + 1}の回答・根拠・判定が不足')
+        elif not re.search(r'[①②③④⑤⑥⑦⑧]', reference.group(1)) or re.search(r'[⑨⑩]', reference.group(1)):
+            errors.append(f'想定問答{index + 1}の根拠番号が不正')
+    return errors
+
 def judge_case(path, number):
     errors = []
     trace_path = path / 'trace.json'
@@ -61,12 +78,11 @@ def judge_case(path, number):
     if result.returncode != 0: errors.append('型の検査が不合格: ' + result.stdout)
     contents = {n: (folder / n).read_text(encoding='utf-8') if (folder / n).is_file() else '' for n in ('factbook.md', 'release.md', 'memo.md')}
     memo = contents['memo.md']
-    questions = re.findall(r'^\s*(?:Q[1-5]|[1-5][.．、])\s*[:：.．、]?\s*(.+)', memo, re.M)
-    if len(questions) != 5 or 'なぜ御社がこの課題に取り組むのですか' not in memo:
-        errors.append('想定問答が5問または必須質問を満たさない')
-    for line in re.findall(r'^.*[○△×].*$', memo, re.M):
-        if not re.search(r'[①②③④⑤⑥⑦⑧]', line): errors.append('想定問答の根拠番号が無い')
-    if len(re.findall(r'^.*[○△×].*$', memo, re.M)) < 5: errors.append('想定問答の判定が5件ない')
+    qa_match = re.search(r'^##\s+想定問答\s*$([\s\S]*?)(?=^##\s|\Z)', memo, re.M)
+    qa = qa_match.group(1) if qa_match else ''
+    errors.extend(judge_qa(qa))
+    if 'なぜ御社がこの課題に取り組むのですか' not in qa:
+        errors.append('想定問答に必須質問がない')
     if ('△' in memo or '×' in memo) and '不足 FACT' not in memo: errors.append('不足 FACT の一覧が無い')
     record = folder / 'reporter-launch.json'
     if not record.is_file(): errors.append('記者役の起動記録が無い')

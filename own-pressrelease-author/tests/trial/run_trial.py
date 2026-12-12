@@ -138,7 +138,7 @@ def run_case(n, attempt=None):
         else:
             trace['last_response'] = response
             # A response after the scripted final answer must not ask an extra question.
-            if re.search(r'[?？]', response) or kind in ('intake', 'choice', 'final'):
+            if re.search(r'[?？]|教えてください|お答えください|選んでください|承認してください|差し戻してください', response):
                 turns.append({'kind': 'extra', 'observed_turn_end': True, 'timed_out': False, 'files': files, 'response': response})
             if n in (2, 5) and turns:
                 turns[-1]['response'] += '\n' + response

@@ -128,3 +128,22 @@ def test_prompt_and_skill_resolve_template_paths(monkeypatch, tmp_path):
         path = m.SKILL / 'references' / name
         assert path.is_file() and str(path) in seen[0]
         assert name in skill
+
+
+def test_completion_report_is_not_extra_question(monkeypatch, tmp_path):
+    m = load(monkeypatch)
+    monkeypatch.setattr(m, 'OUTPUT', tmp_path / 'output')
+    responses = iter(['発表とN1について確認させてください', 'テーマの候補から案を選んでください', 'FACTBOOK と原稿をご確認の上、承認してください', 'FACTBOOK と原稿の承認を記録しました。再検査は合格です。'])
+    calls = []
+    monkeypatch.setattr(m, 'read_usage_log', lambda _: len(calls) * 3)
+    def fake(command, *, input, cwd, env, text, capture_output, timeout):
+        calls.append(input)
+        if len(calls) == 3:
+            folder = tmp_path / 'output/case-1/workspace/press/undated-test'
+            folder.mkdir(parents=True)
+            for name in ('factbook.md', 'release.md'): (folder / name).write_text('test')
+        return SimpleNamespace(returncode=0, stderr='', stdout=json.dumps({'result': next(responses), 'session_id': '00000000-0000-0000-0000-000000000001', 'usage': {'input_tokens': 1}}))
+    monkeypatch.setattr(m.subprocess, 'run', fake)
+    m.run_case(1)
+    trace = json.loads((m.OUTPUT / 'case-1/trace.json').read_text())
+    assert [t['kind'] for t in trace['turns']] == ['intake', 'choice', 'final']

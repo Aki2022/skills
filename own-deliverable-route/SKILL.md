@@ -24,7 +24,7 @@ description: "成果物づくりの入口。LP・サイト・説明のページ�
 | プロダクト UI | ログインした後の画面・ダッシュボード。操作が主目的 | `playbooks/product-ui.md` |
 | 確かめるだけ | 既にある成果物の検査・レビュー・評価。作らない | `playbooks/check.md` |
 | 決められない | 下の決め方を当てても 1 つに決まらない、器か目的が分からない | 作り始めずに止まって聞く |
-| 対象外 | スライド（pptx）、Quarto の文書 | 手順書を選ばず、`own-pptx-build`・`own-quarto-route` へ渡すと言って終える |
+| 対象外 | スライド（pptx）、Quarto の文書、プレスリリース・ニュースリリース | 手順書を選ばず、それぞれ `own-pptx-build`・`own-quarto-route`・`own-pressrelease-author` へ渡すと言って終える |
 
 決め方（上から順に当てる）：
 
@@ -58,3 +58,5 @@ description: "成果物づくりの入口。LP・サイト・説明のページ�
 - 説明するページの手順書は、実物で 1 度も試していない。
 - チラシ・ポスターの型は、実物で 1 度も試していない。
 - 根拠と決定は biz_ops の SPEC-deliverable-production-layers（Requirements 28〜41）と ADR-20261203-rough-before-script-and-practice-canon。
+
+LP とリリースを両方頼まれた場合は成果物ごとに分け、リリースだけを `own-pressrelease-author` に渡す。

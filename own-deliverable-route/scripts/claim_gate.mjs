@@ -61,7 +61,7 @@ export const HELP = `claim_gate.mjs — 段階の審査（機械 → Jev → LLM
   --spans <spans.json>    URL の本文を渡す（{"<url>": "<本文>"}）。URL は取りに行かない
   --dispositions <file>   理由つきの記録。既定は入力と同じフォルダの jev-dispositions.json（下に形）
   --execute               台帳に無い判定を Jev に問う（従量課金）。付けなければ、問わずに「走っていない」で止まる
-  --usage-ledger <file>   使用量の台帳。既定は skills の外の、この machine 専用の置き場（${XDG_STATE_HOME:-~/.local/state}/own-design-author/jev-usage.json。環境変数 JEV_USAGE_LEDGER で変える）。上限は暦月（UTC）ごとの判定件数で、execution-policy.json の jev_usage が決める。越えるなら呼ぶ前に止まる（budget-exceeded は not-run・exit 2）
+  --usage-ledger <file>   使用量の台帳。既定は skills の外の、この machine 専用の置き場（XDG_STATE_HOME（無ければ ~/.local/state）の下の own-design-author/jev-usage.json。環境変数 JEV_USAGE_LEDGER で変える）。上限は暦月（UTC）ごとの判定件数で、execution-policy.json の jev_usage が決める。越えるなら呼ぶ前に止まる（budget-exceeded は not-run・exit 2）
   --work <dir>            作業フォルダ（claim-set.json を残す）。既定は一時フォルダで、終わると消す
   --emit-set <file>       主張の一覧（claim set）を書くだけで止まる（Jev は呼ばない。終了コード 0）。収集の確認用
   --help, -h              この説明

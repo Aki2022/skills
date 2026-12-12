@@ -89,6 +89,70 @@ def candidate(kind,ident,text,context,*,policy=None,scheme=CURRENT_SCHEME):
         'input':{'kind':kind,'catalog_id':ident,'text':text,'context':context}}
 
 
+# The ledger is committed with the repository, so a stored row keeps no text of the page, source or document it judged. A row holds
+# the hashes of that text and of its context (span_hash, context_hash), the ids, the kind, the score and what it was asked under
+# (model, prompt, theta); `input_hash` is the hash of the whole input (kind, id, text, context), so that a migration or refresh can
+# still tell that two ledgers judged the same inputs. A row that still carries its full input (written by an earlier version) is read
+# as before, and the recorder writes it back without the text.
+REDACTED_INPUT=frozenset({'kind','catalog_id','input_hash'})
+REDACTED_CANDIDATE=frozenset({'id','judgment_hash','span_hash','context_hash','model_digest','prompt_version','prompt_digest','theta','input'})
+
+
+def is_redacted(target):
+    return isinstance(target.get('input'),dict) and 'text' not in target['input'] and 'context' not in target['input']
+
+
+def input_identity(target):
+    """The identity of what a row judged, the same for the full and the redacted form of one row."""
+    data=target['input']
+    return data['input_hash'] if is_redacted(target) else digest(data)
+
+
+def redact_candidate(target):
+    if is_redacted(target):return target
+    data=target['input']
+    return {**{k:v for k,v in target.items() if k!='input'},
+        'input':{'kind':data['kind'],'catalog_id':data['catalog_id'],'input_hash':digest(data)}}
+
+
+def redact_rows(rows):
+    return [{**row,'candidate':redact_candidate(row['candidate'])} for row in rows]
+
+
+def redact_ledger(ledger):
+    """-> a copy of `ledger` whose rows (and the rows its migration / refresh evidence carries) hold no text."""
+    out=copy.deepcopy(ledger)
+    if out['schema_version']<2:return out
+    out['rows']=redact_rows(out['rows'])
+    for key in ('migration','refresh'):
+        proof=out.get(key)
+        if isinstance(proof,dict) and isinstance(proof.get('previous_rows'),list) and proof.get('previous_schema_version',out['schema_version'])>=2:
+            proof['previous_rows']=redact_rows(proof['previous_rows'])
+    return out
+
+
+def _hex64(value):
+    return isinstance(value,str) and len(value)==64 and all(c in '0123456789abcdef' for c in value)
+
+
+def _redacted_row(target,policy,scheme):
+    """Check a row without text against the policy it was recorded under: everything the key is made of, except the text, is
+    recomputed, so a changed score-bearing field, hash, model, prompt or theta is refused as a full row's would be."""
+    data=target['input']
+    if (set(target)!=REDACTED_CANDIDATE or set(data)!=REDACTED_INPUT or not isinstance(data['catalog_id'],str)
+            or not data['catalog_id'].strip() or data['kind'] not in policy['prompts']
+            or not all(_hex64(target[k]) for k in ('judgment_hash','span_hash','context_hash','prompt_digest','model_digest'))
+            or not _hex64(data['input_hash'])):
+        raise ValueError('invalid judgment candidate')
+    inputs={'span_hash':target['span_hash'],'context_hash':target['context_hash'],
+        'model_digest':digest({'provider':'typesafe','model':policy['model']}),
+        'prompt_version':policy['prompt_version'],'prompt_digest':prompt_digest(policy,data['kind'],scheme),
+        'theta':policy['theta']}
+    expected={'id':data['kind']+':'+data['catalog_id'],'judgment_hash':digest(inputs),**inputs,'input':data}
+    if digest(target)!=digest(expected):raise ValueError('judgment candidate identity mismatch')
+    return target
+
+
 def holdout_metrics(holdout,theta):
     if not isinstance(holdout,dict) or set(holdout)!={'source','cases'} or holdout['source']!='owner':
         raise ValueError('owner-labeled holdout is required')
@@ -119,6 +183,7 @@ def _candidate_row(row,policy,scheme=CURRENT_SCHEME):
         raise ValueError('invalid judgment candidate row')
     target=row['candidate']
     try:
+        if is_redacted(target):return _redacted_row(target,policy,scheme),probability(row['score'])
         data=target['input']
         if (not isinstance(data['catalog_id'],str) or not data['catalog_id'].strip()
                 or not isinstance(data['context'],dict)):
@@ -159,7 +224,7 @@ def _ledger_rows(ledger,policy):
             # reworded or removed is stale: it covers nothing and is not an error.
             recorded=policy if version==2 else ledger['policy']
             target,score=_candidate_row(row,recorded,scheme=version);hashed=target['judgment_hash']
-            ident=(target['id'],digest(target['input']))
+            ident=(target['id'],input_identity(target))
             if ident in identities:raise ValueError('duplicate judgment input identity')
             identities.add(ident)
             kind=target['input']['kind']
@@ -172,7 +237,7 @@ def _ledger_rows(ledger,policy):
 
 def _comparison_rows(ledger,other):
     if ledger['schema_version']>=2:
-        return {(r['candidate']['id'],digest(r['candidate']['input'])):
+        return {(r['candidate']['id'],input_identity(r['candidate'])):
             {'judgment_hash':r['candidate']['judgment_hash'],'score':r['score']} for r in ledger['rows']}
     # Legacy rows lack input identities. They may be upgraded under the same
     # policy using replacement candidates that reproduce the exact old hashes.
@@ -183,7 +248,7 @@ def _comparison_rows(ledger,other):
         by_hash={r['candidate']['judgment_hash']:r['candidate'] for r in other['rows']}
         if set(by_hash)!={r['judgment_hash'] for r in ledger['rows']}:
             raise ValueError('migration must compare the same input set')
-        return {(by_hash[r['judgment_hash']]['id'],digest(by_hash[r['judgment_hash']]['input'])):r
+        return {(by_hash[r['judgment_hash']]['id'],input_identity(by_hash[r['judgment_hash']])):r
             for r in ledger['rows']}
     if policy_digest(ledger['policy'])!=policy_digest(other['policy']):
         raise ValueError('same input proof requires upgrading legacy rows before policy changes')
@@ -388,6 +453,7 @@ def main():
                 validate_ledger(updated,policy)
             if hashlib.sha256(POLICY.read_bytes()).hexdigest()!=policy_sha256:
                 raise ValueError('judgment policy changed during recording')
+            updated=redact_ledger(updated);validate_ledger(updated,policy)    # the file is committed: it keeps hashes, never text
             if args.write:write_data(path,updated)
         report={'status':'recorded' if args.write else 'preview','rows':len(updated['rows']),
             'evaluation':evaluation_metrics(updated['holdout'],policy['theta'])}

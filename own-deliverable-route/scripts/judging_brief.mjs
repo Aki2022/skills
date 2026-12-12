@@ -7,7 +7,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, cpSync
 import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { InputError } from './outline_lib.mjs';
-import { POLICY, JUDGES_PATH, CRITERIA_PATH, RUBRIC_PATH, readJson, norm, evaluateRun, findingKey, verifyHandout, elementProofIds, readSource, partName, stagedState, sectionOfFinding, loadFindingDispositions, isRecorded } from './judging_lib.mjs';
+import { POLICY, sha256, JUDGES_PATH, CRITERIA_PATH, RUBRIC_PATH, readJson, norm, evaluateRun, findingKey, verifyHandout, elementProofIds, readSource, partName, stagedState, sectionOfFinding, loadFindingDispositions, isRecorded } from './judging_lib.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SKILL = join(HERE, '..');
@@ -64,6 +64,14 @@ function checkModels(cfg, roles) {
     if (!cfg.allowed_models.includes(j.model)) throw new InputError(`${role} のモデル「${j.model}」は許可された一覧（${cfg.allowed_models.join('・')}）に無い`);
     if (!Number.isInteger(j.runs) || j.runs < 1) throw new InputError(`${role} の runs が 1 以上の整数でない`);
   }
+}
+
+// One line of jobs.json: what to stand up, the exact one-line launch text (policy `launch`), and the sha256 of the prompt.md as written. The
+// judge copies that hash into echo.prompt_sha256; decide / verify compare it (judging_lib.mjs promptProblem). Call it after prompt.md is written.
+function jobOf({ id, role, model, folder, answer }) {
+  if (typeof POLICY.launch?.template !== 'string' || !POLICY.launch.template.includes('{{folder}}')) throw new InputError('judging-policy.json の launch.template（{{folder}} を含む 1 行）が無い');
+  const prompt = join(folder, 'prompt.md');
+  return { id, role, model, folder, prompt, answer, prompt_sha256: sha256(readFileSync(prompt)), launch: POLICY.launch.template.replaceAll('{{folder}}', folder) };
 }
 
 // {{名前}} を 1 回の走査で埋める（埋めた文の中の {{ }} は見ない）。埋める値が無い名前があれば止まる。
@@ -244,11 +252,11 @@ export function briefRun({ pack, out, handout = null, target = null, types = nul
     copyFileSync(SCHEMA_PATH, join(p.folder, 'schema.json'));
     writeFileSync(join(p.folder, 'prompt.md'), p.prompt);
     writeFileSync(join(p.folder, 'answer-path.txt'), `${p.answer}\n`);      // 返事を書く場所は、この 1 つだけ（prompt.md にも同じ絶対パスがある）
-    jobs.push({ id: p.id, role: p.role, model: p.j.model, folder: p.folder, prompt: join(p.folder, 'prompt.md'), answer: p.answer });
+    jobs.push(jobOf({ id: p.id, role: p.role, model: p.j.model, folder: p.folder, answer: p.answer }));
   }
   writeFileSync(join(outAbs, 'jobs.json'), JSON.stringify(jobs, null, 2) + '\n');
   // 名簿：この巡で返事が要る役 × 回数。ここで決める。decide は名簿にある返事だけを数え、無い返事を役と回で報告する（黙って少ない採点で集計しない）。
-  const expected = plan.map((p) => ({ id: p.id, role: p.role, slot: p.slot, file: basename(p.answer) }));
+  const expected = plan.map((p) => ({ id: p.id, role: p.role, slot: p.slot, file: basename(p.answer), prompt_sha256: jobs.find((j) => j.id === p.id).prompt_sha256 }));
   writeFileSync(join(outAbs, 'roster.json'), JSON.stringify({ schema: 1, expected }, null, 2) + '\n');
   return { jobs, out: outAbs, jev };
 }
@@ -302,7 +310,7 @@ export function candidatesRun({ judging, pack, out, handout = null, repo = null,
   copyNonce(pack, folder, 'vf');
   writeFileSync(join(folder, 'prompt.md'), prompt);
   mkdirSync(join(outAbs, 'answers'), { recursive: true });
-  const jobs = [{ id: 'vf-1', role: 'vf', model: j.model, folder, prompt: join(folder, 'prompt.md'), answer }];
+  const jobs = [jobOf({ id: 'vf-1', role: 'vf', model: j.model, folder, answer })];
   writeFileSync(join(outAbs, 'jobs.json'), JSON.stringify(jobs, null, 2) + '\n');
   return { count: cands.length, jobs, notes: e.notes };
 }

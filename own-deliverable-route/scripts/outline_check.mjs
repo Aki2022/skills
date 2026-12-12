@@ -443,7 +443,7 @@ async function runCheck(pos, opt) {
     machine_gate: gate, fonts,
     regulated: { required: regulated.required, state: regulated.state, fields: regulated.fields, why: regulated.why, audit_required: regulated.audit_required },
     raw_contact: rawContact,
-    measurement: { state: measurementDecl.state, hosts: hits, reason: measurementDecl.reason, consent: measurementDecl.consent, undeclared: ext, stale, problems: measurementDecl.problems },
+    measurement: { state: measurementDecl.state, hosts: hits, host_kinds: measurementDecl.hostKinds, reason: measurementDecl.reason, consent: measurementDecl.consent, undeclared: ext, stale, problems: measurementDecl.problems },
     verdict: verdict.verdict, judging: verdict.judging,
     brand_core: brandCore,
     dead_actions: dead,

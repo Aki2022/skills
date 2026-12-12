@@ -12,7 +12,7 @@
 // CSP があるのに --measurement-hosts が無ければ未確認。宣言が無ければ none。読まない配信設定が CSP を宣言しうるなら未確認／
 // tracked＝ページと参照するファイルが git の index にある（git の作業ツリーの外なら未確認。出力が .gitignore の対象なら対象外と書く）。
 // 終了コード：0 合格／1 落ちた／2 入力エラー（出力フォルダが無い・環境が読めない・ホストや origin の書き方が悪い）／3 未確認（落ちた検査は無いが、確かめていない検査がある）。
-// 警告（合格のまま、標準エラーと控えの warnings に出す）：links が 0 件なのにページに外のリンクがある、など。
+// 警告（合格のまま、標準エラーと控えの warnings に出す）：links が 0 件なのにページに外のリンクがある、出力が repo の作業ツリーの中にあり git に載っていないファイルを含む（output-in-tree）、など。
 // 控え（JSON）は --json があればそのファイルへ、無ければ標準出力へ。人が読む報告は標準エラーへ。ブラウザ・ネットワークは使わない。
 // required_runs.mjs record <receipts.json> deploy-layout -- node deploy_check.mjs … で受け取り証を残すと、outline_check の控えがその結果に拘束される。
 import { writeFileSync, existsSync } from 'node:fs';
@@ -20,6 +20,7 @@ import { resolve } from 'node:path';
 import { layerPath } from '../../own-design-author/scripts/layer_paths.mjs';
 import { checkDeployLayout, DeployInputError, normalizeSiteOrigin, parseHostKinds } from './deploy_lib.mjs';
 import { hostProblem } from '../../own-design-author/scripts/measurement_hosts.mjs';
+import { outputInTreeWarning } from './repo_checks_lib.mjs';
 
 const say = (s = '') => process.stderr.write(s + '\n');
 
@@ -93,6 +94,8 @@ else try {
   if (opt['project-root'] === '') throw new DeployInputError('--project-root に folder の道が要る（空）');
   const siteOrigin = opt['site-origin'] !== undefined ? normalizeSiteOrigin(opt['site-origin']) : null;
   const r = checkDeployLayout({ outDir: resolve(pos[0]), pagePath: pos[1], environmentPath, measurementHosts, hostKinds, projectRoot: opt['project-root'] !== undefined ? resolve(opt['project-root']) : null, siteOrigin });
+  const inTree = outputInTreeWarning(resolve(pos[0]));
+  if (inTree) r.warnings.push(inTree);
   say(`deploy_check: ${r.page}（出力 ${pos[0]}）`);
   for (const [k, c] of Object.entries(r.checks)) say(`${c.ok ? 'OK' : 'NG'} ${k}: ${c.detail}`);
   for (const w of r.warnings) say(`警告 ${w}`);

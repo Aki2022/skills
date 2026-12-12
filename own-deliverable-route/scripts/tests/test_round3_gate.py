@@ -228,12 +228,24 @@ def test_a_final_build_with_blockers_says_blocked_in_the_ledger_and_the_result(p
     design = make_design(tmp_path / 'repo', proposal=True)
     rc, d, out = run_design(pw_dir, work, html, design)
     assert rc == 0 and d['build_status'] == 'final', out                                           # "final" ...
-    assert d['ship']['state'] == 'blocked' and d['ship']['line'] == 'ship: blocked (unapproved core 1, proposals 1, samples 1)'
+    assert d['ship']['state'] == 'blocked' and d['ship']['line'] == 'ship: blocked (unapproved core 1, proposals 1, samples 1, repo checks unchecked)'
     assert out.splitlines()[-1] == d['ship']['line'], out                                          # ... and the last line says it is not shippable
 
 
 def test_a_clean_build_says_ready(pw_dir, work, tmp_path):
     design = make_design(tmp_path / 'repo', record=True)
-    rc, d, out = run_design(pw_dir, work, page_html(), design)
+    # ready needs the repo's own checks tied to the tree about to be committed: a real git repo, a declaration, and a real run of repo_checks.mjs
+    from test_repo_checks import DECL_REL, decl, git, run_cli
+    (design / DECL_REL).parent.mkdir(parents=True, exist_ok=True)
+    (design / DECL_REL).write_text(decl(none='the design fixture has no CI'), encoding='utf-8')
+    git(design, 'init', '-q')
+    git(design, 'add', '-A')
+    git(design, 'commit', '-q', '-m', 'init')
+    rec = work / 'receipts.json'
+    rec.write_text(json.dumps({'schema': 1, 'runs': {n: {'exit_code': 0} for n in ('pre-build', 'static-audit', 'render-measure', 'jev-text')}}), encoding='utf-8')
+    ctx = work / 'ctx.json'
+    ctx.write_text('[]', encoding='utf-8')                                                          # no required status checks: affirmed, not skipped
+    assert run_cli(design, rec, '--contexts', ctx)[0] == 0
+    rc, d, out = run_check(pw_dir, work, page_html(), extra=('--repo', design, '--receipts', rec))
     assert rc == 0 and d['ship'] == {'state': 'ready', 'line': 'ship: ready', 'items': [], 'notes': []}, out
     assert out.splitlines()[-1] == 'ship: ready'

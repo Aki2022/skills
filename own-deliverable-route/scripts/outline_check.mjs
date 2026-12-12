@@ -10,6 +10,8 @@
 // --receipts <receipts.json>：必須の検査（pre-build・static-audit・render-measure）の受け取り証（required_runs.mjs record が書く）。
 //   ux/design/ のある repo では、受け取り証の無い必須の検査は「未測定」（合格にしない・審査員を立てない）。
 //   outline の regulated が規制あり（か、決定が無い・壊れている）なら external-audit も必須（repo に関係なく）。
+//   repo 自身の必須 check（repo_checks.mjs run が書く repo-checks の受け取り証）は、出荷の止める項目：今 commit する木（--repo の index の木）の受け取り証が無い・古い・赤・
+//   走れなかったなら、ship の行は blocked（repo checks <状態>）。--repo が無ければ確かめようがないので、それも blocked。審査員の前の機械の門（required-runs）には入れない。
 // 終了コード：0 合格／1 検査に落ちた／2 入力エラー（ファイルが無い・型が無い・outline が読めない・節の印が 0 件 など。合格にしない）／3 未測定（落ちた検査は無いが、必須の検査が走っていない）。
 // 控えは --ledger があればそのファイルへ、無ければ標準出力へ。人が読む報告は標準エラーへ。
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
@@ -20,7 +22,8 @@ import { resolveBrandCore, colourLiterals, normaliseColour } from './brand_sourc
 import { layerPath, layerRel } from '../../own-design-author/scripts/layer_paths.mjs';
 import { draftState, omitNeedsProblems, proofScopeProblems, askFirst, verdictOf, factCheck, shipState, proofRefs, regulatedDecision, measurementDecision } from './gate_lib.mjs';
 import { classify, stubFor } from '../../own-design-author/scripts/measurement_hosts.mjs';
-import { REQUIRED_RUNS, gateOf, readReceipts, sha256File, advisoryNotes } from './required_runs.mjs';
+import { REQUIRED_RUNS, gateOf, readReceipts, sha256File, advisoryNotes, repoChecksGate, CONTEXTS_NOT_CHECKED_NOTE } from './required_runs.mjs';
+import { treeState } from './repo_checks_lib.mjs';
 import { checkFonts } from './fonts_source.mjs';
 import { heroDecision, keywordMatch } from './hero_gate.mjs';
 import { loadChromium, PW_HELP } from './pw_loader.mjs';
@@ -495,8 +498,13 @@ async function runCheck(pos, opt) {
   const draft = draftState(type, outline.facts);
   const failedChecks = Object.entries(checks).filter(([, c]) => !c.ok).map(([k]) => k);
   const verdict = verdictOf({ ok, draft: draft.draft, gateStatus: gate.status, failedChecks });
-  const blockers = { sample: wide.samples.length, proposal: wide.proposals.length, core: coreBlocker, dead_action: dead.length, ungrounded_promise: promised.length, open_facts: facts ? facts.open.length : 0 };
-  const ship = shipState(blockers, verdict.verdict, advisoryNotes(gate));
+  const blockers = { sample: wide.samples.length, proposal: wide.proposals.length, core: coreBlocker, dead_action: dead.length, ungrounded_promise: promised.length, open_facts: facts ? facts.open.length : 0, repo_checks: 0 };
+  // repo 自身の必須 check：今 commit する木に結んだ受け取り証があるか（repo_checks.mjs run）。無い・古い・赤・走れなかった・確かめようが無いは、出荷を止める。
+  const repoState = repoDir ? treeState(repoDir) : { tree: null, why: '--repo が無い' };
+  const repoChecks = repoChecksGate(receiptRuns, repoState);
+  blockers.repo_checks = repoChecks.blocks ? 1 : 0;
+  const contextNotes = repoChecks.state === 'passed' && repoChecks.contexts?.state !== 'covered' ? [CONTEXTS_NOT_CHECKED_NOTE] : [];
+  const ship = shipState(blockers, verdict.verdict, [...advisoryNotes(gate), ...contextNotes], repoChecks);
   const proofSources = [...new Set(wide.proofs.flatMap((p) => proofRefs(p.source)))].sort();
   const ledger = {
     id: outline.id, type: outline.type, brand: outline.brand, target: outline.target, tone: outline.tone,
@@ -512,6 +520,7 @@ async function runCheck(pos, opt) {
     build_status: draft.draft ? 'draft' : 'final', draft_reasons: draft.reasons,
     hero: heroLedger,
     machine_gate: gate, fonts,
+    repo_checks: repoChecks,
     regulated: { required: regulated.required, state: regulated.state, fields: regulated.fields, why: regulated.why, audit_required: regulated.audit_required },
     raw_contact: rawContact,
     measurement: { state: measurementDecl.state, hosts: hits, host_kinds: measurementDecl.hostKinds, reason: measurementDecl.reason, consent: measurementDecl.consent, undeclared: ext, stale, problems: measurementDecl.problems },
@@ -532,8 +541,9 @@ async function runCheck(pos, opt) {
   say(`outline_check: ${outline.id}（型 ${outline.type}、ブランド ${outline.brand ?? '未記入'}、規制のある分野 ${regulated.state === 'regulated' ? regulated.fields.join(',') : regulated.state}${regulated.audit_required ? '・外部の監査が必須' : ''}）`);
   for (const [k, c] of Object.entries(checks)) say(`${c.ok ? 'OK' : 'NG'} ${k}: ${c.detail}`);
   for (const w of warnings) say(`警告: ${w}`);
-  const nBlock = blockers.sample + blockers.proposal + blockers.core + blockers.dead_action + blockers.ungrounded_promise + blockers.open_facts;
-  say(`出荷の前に止まるもの: 見本 ${blockers.sample}・提案 ${blockers.proposal}・未承認の核 ${blockers.core}・つながっていない行動 ${blockers.dead_action}・根拠の無い約束 ${blockers.ungrounded_promise}・オーナーに聞く事実 ${blockers.open_facts}${nBlock ? '（残っている間は出荷の承認依頼を作らない）' : ''}`);
+  const nBlock = blockers.sample + blockers.proposal + blockers.core + blockers.dead_action + blockers.ungrounded_promise + blockers.open_facts + blockers.repo_checks;
+  say(`出荷の前に止まるもの: 見本 ${blockers.sample}・提案 ${blockers.proposal}・未承認の核 ${blockers.core}・つながっていない行動 ${blockers.dead_action}・根拠の無い約束 ${blockers.ungrounded_promise}・オーナーに聞く事実 ${blockers.open_facts}・repo の必須 check ${repoChecks.blocks ? repoChecks.state : '緑'}${nBlock ? '（残っている間は出荷の承認依頼を作らない）' : ''}`);
+  say(`repo の必須 check: ${repoChecks.state} — ${repoChecks.detail}`);
   const nFail = failedChecks.length;
   if (draft.draft) {
     say(`機械の検査: ${ok ? '合格' : `不合格 ${nFail} 項目`}（draft の間、この結果は合否としては使わない）`);

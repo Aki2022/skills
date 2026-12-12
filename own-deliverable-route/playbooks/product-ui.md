@@ -8,4 +8,5 @@
 2. **design を確かめる。** `own-design-author` の L0。`ux/design/` が無ければ `own-design-author` へ渡す。
 3. **画面を作る。** `own-web-build` の、blueprint を使う場合の手順。
 4. **確かめる。** `own-deliverable-check`（構造・骨格・状態・描画後の実測）。
-5. **報告する。** 通した検査、欠落、未カバー。
+5. **repo 自身の必須 check。** 出荷する木で `repo_checks.mjs run`（`playbooks/persuade.md` の 10 と同じ。クリーンな checkout・受け取り証は木に結ばれる。宣言が無ければ止まって「宣言する」と言う）。受け取り証が無い・古い・赤のまま「出荷できる」と言わない。
+6. **報告する。** 通した検査、欠落、未カバー、repo の必須 check の結果（`references/ship-report.md`）。

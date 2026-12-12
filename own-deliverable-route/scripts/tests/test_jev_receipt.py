@@ -134,15 +134,16 @@ def gated(pw_dir, work, tmp_path, jev_code):
 def test_a_jev_not_run_does_not_block_ship_but_is_named_everywhere(pw_dir, work, tmp_path, jev_code):
     rc, d, out = gated(pw_dir, work, tmp_path, jev_code)
     assert rc == 0 and d['machine_gate']['status'] == 'passed' and d['verdict'] == 'pass' and d['judging'] == 'allowed', out
-    assert d['machine_gate']['advisory_not_run'] == ['jev-text'] and d['ship']['state'] == 'ready'
+    assert d['machine_gate']['advisory_not_run'] == ['jev-text']
+    assert d['ship']['items'] == ['repo checks unchecked'], 'the only blocker is the repo-checks evidence (this fixture is no git repo): the missing Jev adds none'
     assert d['ship']['notes'] == ['Jev 未実行（jev-text）']
-    assert 'Jev 未実行' in out and out.strip().splitlines()[-1].startswith('ship: ready') and 'Jev 未実行' in out.strip().splitlines()[-1]
+    assert 'Jev 未実行' in out and out.strip().splitlines()[-1].startswith('ship: blocked (repo checks unchecked)') and 'Jev 未実行' in out.strip().splitlines()[-1]
     assert any('Jev 未実行' in w for w in d['warnings'])
 
 
 def test_a_jev_run_that_ran_adds_no_note(pw_dir, work, tmp_path):
     rc, d, out = gated(pw_dir, work, tmp_path, 0)
-    assert rc == 0 and d['machine_gate']['advisory_not_run'] == [] and d['ship']['notes'] == [] and out.strip().splitlines()[-1] == 'ship: ready'
+    assert rc == 0 and d['machine_gate']['advisory_not_run'] == [] and d['ship']['notes'] == [] and out.strip().splitlines()[-1] == 'ship: blocked (repo checks unchecked)'
 
 
 def test_a_blocking_jev_finding_exit_1_still_blocks_through_outline_check(pw_dir, work, tmp_path):

@@ -13,7 +13,12 @@
     "crowdedMinChars": 8,
     "orphanMinChars": 3,
     "imageStandoutArea": 200,
-    "imageCropMax": 0.45
+    "imageCropMax": 0.45,
+    "foldVisualMinVisible": 0.5,
+    "heroImageMaxBytes": 300000,
+    "heroImageLegacyMinBytes": 50000,
+    "microcopyMaxGapPx": 96,
+    "foldVisualMinArea": 20000
   },
   "checks": {
     "zero-targets": {
@@ -120,6 +125,18 @@
     },
     "font-silent-fallback": {
       "lane": "warn"
+    },
+    "fold-visual": {
+      "lane": "fail"
+    },
+    "fold-microcopy": {
+      "lane": "fail"
+    },
+    "hero-image-weight": {
+      "lane": "warn"
+    },
+    "microcopy-distance": {
+      "lane": "warn"
     }
   },
   "profiles": {
@@ -164,10 +181,14 @@
         "render-execution-failed",
         "undeclared-remote-request",
         "fold-cta",
+        "fold-visual",
+        "fold-microcopy",
         "contrast-over-image",
         "image-sunk",
         "image-unverified",
-        "font-silent-fallback"
+        "font-silent-fallback",
+        "hero-image-weight",
+        "microcopy-distance"
       ],
       "skips": []
     },
@@ -220,6 +241,22 @@
         {
           "id": "fold-cta",
           "reason": "最初の画面に主 CTA が出ることは、広告流入の 1 画面目で転換を求める成果物の設計の話。操作が主目的の画面では主操作の数と位置を own-web-build の audit_screen.py（骨格）が blueprint から見るので、ここでは当てない。"
+        },
+        {
+          "id": "fold-visual",
+          "reason": "最初の画面に主の絵が収まることは、広告流入の 1 画面目で 3 秒の理解を求める成果物の設計の話。操作が主目的の画面には「主の絵」という役が無い（無い絵を探して失格にしない）ので、ここでは当てない。"
+        },
+        {
+          "id": "fold-microcopy",
+          "reason": "主の行動ボタンの隣の 1 行（無料・所要・押した後に起きること）を最初の画面に置くのは、初めて来た人に決断を求める成果物の話。操作画面の主操作の近くの説明は audit_screen.py（骨格）と項目の検査が見るので、ここでは当てない。"
+        },
+        {
+          "id": "hero-image-weight",
+          "reason": "最初の画面の主の絵の転送量と形式は、流入直後の読み込みの遅れで離脱される成果物の話。ログイン後の操作画面は、読み込み済みの資産を使い回すので、主の絵という役ごと当てない。"
+        },
+        {
+          "id": "microcopy-distance",
+          "reason": "fold-microcopy と同じ対象（主の行動の隣の 1 行）の近さを見る警告。fold-microcopy を当てない型には、近さだけを当てる理由が無い。"
         }
       ]
     }

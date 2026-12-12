@@ -24,7 +24,7 @@ from test_outline_check import SCRIPTS, SKILL, node, mod_eval, page_html, pw_dir
 KIT = SCRIPTS / 'judging_kit.mjs'
 POLICY = json.loads((SKILL / 'assets' / 'judging-policy.json').read_text(encoding='utf-8')) if (SKILL / 'assets' / 'judging-policy.json').exists() else {}
 ROLES = ('ad', 'mk', 'tg', 'r1')
-ITEMS = {'ad': [f'A{i}' for i in range(1, 7)], 'mk': [f'M{i}' for i in range(1, 10)], 'tg': [f'T{i}' for i in range(1, 7)]}
+ITEMS = {'ad': [f'A{i}' for i in range(1, 7)], 'mk': [f'M{i}' for i in range(1, 10)], 'tg': [f'T{i}' for i in range(1, 8)]}
 SECTIONS = ['hero', 'problem', 'proof']
 PAGE_TEXT = '仮の見出し 小さな店の在庫確認が早くなります。 導入した店舗では確認時間が半分以下になりました。 無料で試せます。 見本 画面の例です。 申し込む'
 OVERCLAIM_QUOTE = '導入した店舗では確認時間が半分以下になりました'
@@ -146,7 +146,7 @@ def overclaim(**kw):
     return f
 
 
-THREE_WITH_TWO_2S = {'ad': [3, 3, 3, 3, 2, 2], 'mk': [3, 3, 3, 3, 3, 3, 3, 2, 2], 'tg': [3, 3, 3, 3, 2, 2]}   # the observed profile: 7 of 9 are 3, two are 2
+THREE_WITH_TWO_2S = {'ad': [3, 3, 3, 3, 2, 2], 'mk': [3, 3, 3, 3, 3, 3, 3, 2, 2], 'tg': [3, 3, 3, 3, 3, 2, 2]}   # the observed profile (T7 was added 2026-12-12: a 3 here): the low two stay two
 
 
 def reference_set(path, entries):
@@ -210,7 +210,7 @@ def test_high_scores_do_not_make_a_page_with_a_confirmed_finding_ready(tmp_path)
 
 def test_low_scores_alone_do_not_decide_a_pass_or_a_fail(tmp_path):
     # ordinary items only: the gate items (policy below_standard.items: A1, M8) are covered in test_round5
-    run = Run(tmp_path / 'run').full({'ad': [3] + [1] * 5, 'mk': [2] * 9, 'tg': [2] * 6})   # the advisory profile is poor; no evidenced finding
+    run = Run(tmp_path / 'run').full({'ad': [3] + [1] * 5, 'mk': [2] * 9, 'tg': [2] * 7})   # the advisory profile is poor; no evidenced finding
     rc, d, text = run.decide()
     assert d['verdict'] == 'ready' and rc == 0, text
     assert all(d['roles'][r]['profile']['below_advisory'] for r in ('ad', 'mk', 'tg'))

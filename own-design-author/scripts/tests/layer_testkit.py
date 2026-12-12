@@ -23,6 +23,20 @@ ALL_SKILLS = ('own-design-author', 'own-infoarch-author', 'own-positioning-autho
               'own-web-build', 'own-website-audit')
 
 
+HERO_IMAGE = ('<img data-hero-visual alt="" width="320" height="120" style="display:block;max-width:100%;height:auto" '
+              'src="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%27320%27 height=%27120%27%3E'
+              '%3Crect width=%27320%27 height=%27120%27 fill=%27%23888%27/%3E%3C/svg%3E">')
+
+
+def hero_block(title):
+    """The first screen an lp-profile page must have: a hero section holding the h1 and one main visual.
+
+    A fixture page that is measured under the lp profile and is not about the first view uses this, so the
+    fold-visual check (no visual found = red) stays on and the fixture satisfies it instead of being exempted.
+    """
+    return f'<section data-section="hero"><h1>{title}</h1>{HERO_IMAGE}</section>'
+
+
 def git_init(path):
     path.mkdir(parents=True, exist_ok=True)
     subprocess.run(['git', 'init', '-q', str(path)], check=True)

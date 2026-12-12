@@ -5,7 +5,7 @@
   "roles": {
     "ad": { "scored": true, "items": ["A1", "A2", "A3", "A4", "A5", "A6"], "kinds": ["visual-breakage"] },
     "mk": { "scored": true, "items": ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9"], "kinds": ["overclaim", "dead-action", "fabricated-sample"] },
-    "tg": { "scored": true, "items": ["T1", "T2", "T3", "T4", "T5", "T6"], "kinds": ["unclear-section", "dead-action", "fabricated-sample"] },
+    "tg": { "scored": true, "items": ["T1", "T2", "T3", "T4", "T5", "T6", "T7"], "kinds": ["unclear-section", "dead-action", "fabricated-sample"] },
     "r1": { "scored": false, "kinds": ["unclear-section"] }
   },
   "min_scorings_per_role": 2,

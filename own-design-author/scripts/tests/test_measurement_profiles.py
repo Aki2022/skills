@@ -17,6 +17,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from layer_testkit import copy_skills, git_init, run  # noqa: E402
+from layer_testkit import hero_block  # noqa: E402
 from test_core import SKILL, project, check, write  # noqa: E402,F401
 import layer_paths as lp  # noqa: E402
 
@@ -27,6 +28,7 @@ REGISTRY = SKILL / 'references/measurement-profiles.json'
 NODE = os.environ.get('DESIGN_TEST_NODE', 'node')
 BROWSER = os.environ.get('DESIGN_BROWSER_TEST') == '1'
 NO_RUNTIME = {'OWN_PLAYWRIGHT_DIR': '/nonexistent-playwright', 'OWN_PLAYWRIGHT_HOME': '/nonexistent-playwright-home'}
+FIRST_VIEW_ONLY = ['fold-visual', 'fold-microcopy', 'hero-image-weight', 'microcopy-distance']
 KIND_WORDS = re.compile(r'landing|\blp\b|product|slide|pptx|print|poster|flyer', re.I)
 
 
@@ -84,7 +86,7 @@ def test_each_check_has_a_lane_and_the_one_profile_specific_check_is_skipped_whe
     assert {'lp', 'product-ui'} <= set(data['profiles'])
     skipped = {n: [r['id'] for r in p['skips']] for n, p in data['profiles'].items()}
     assert skipped['lp'] == []
-    assert skipped['product-ui'] == ['fold-cta']
+    assert skipped['product-ui'] == ['fold-cta', *FIRST_VIEW_ONLY]    # the first-view checks of a persuasion page (test_hero_fold_checks.py)
 
 
 def test_no_profile_may_skip_a_check_that_guards_against_measuring_nothing():
@@ -146,6 +148,8 @@ NORMAL = ('<!doctype html><html lang="en"><head><title>Fixture</title><style>'
           '*{border-color:black;outline-color:black;text-decoration-color:black;border-radius:0}'
           'button{font:inherit;color:black;background:white;width:100px;height:48px}'
           '</style></head><body><main><h1>Fixture</h1>CONTENT</main></body></html>')
+# The same page with the first screen an lp-profile page must have (a hero section holding the h1 and one main visual).
+LP_NORMAL = NORMAL.replace('<h1>Fixture</h1>', hero_block('Fixture'))
 
 
 def prepare(project):
@@ -175,9 +179,9 @@ def measure(root, html, profile, tool=TOOL, extra=()):
 
 
 BODY = '<p>Readable fixture copy that is long enough to count as body text on the page.</p>'
-LOW_CONTRAST = NORMAL.replace('background:white;color:black', 'background:white;color:#999999')
-assert LOW_CONTRAST != NORMAL, 'the low-contrast fixture must differ from the clean one'
-BELOW_FOLD_CTA = NORMAL.replace('CONTENT', '<button data-cta style="margin-top:900px">Submit</button>')
+LOW_CONTRAST = LP_NORMAL.replace('background:white;color:black', 'background:white;color:#999999')
+assert LOW_CONTRAST != LP_NORMAL, 'the low-contrast fixture must differ from the clean one'
+BELOW_FOLD_CTA = LP_NORMAL.replace('CONTENT', '<button data-cta style="margin-top:900px">Submit</button>')
 browser = pytest.mark.skipif(not BROWSER, reason='explicit real browser run required')
 
 
@@ -185,7 +189,7 @@ browser = pytest.mark.skipif(not BROWSER, reason='explicit real browser run requ
 @pytest.mark.parametrize('profile', ['lp', 'product-ui'])
 def test_a_clean_page_is_green_and_a_low_contrast_page_is_red_under_every_profile(project, profile):
     root = prepare(project)
-    ok, report = measure(root, NORMAL.replace('CONTENT', BODY), profile)
+    ok, report = measure(root, LP_NORMAL.replace('CONTENT', BODY), profile)
     assert ok.returncode == 0, ok.stdout + ok.stderr
     assert report['profile'] == profile and report['failures'] == []
     assert report['measured']['runs'] == 1 and report['measured']['targets'] > 0
@@ -203,7 +207,7 @@ def test_the_first_fold_cta_is_judged_only_where_the_profile_applies_it(project)
     ui_run, ui_report = measure(root, BELOW_FOLD_CTA, 'product-ui')
     assert ui_run.returncode == 0, ui_run.stdout + ui_run.stderr
     assert 'fold-cta' not in ui_report['applied']
-    assert [row['id'] for row in ui_report['skipped']] == ['fold-cta']
+    assert [row['id'] for row in ui_report['skipped']][0] == 'fold-cta'
     assert ui_report['skipped'][0]['reason'] == registry()['profiles']['product-ui']['skips'][0]['reason']
 
 
@@ -211,7 +215,7 @@ def test_the_first_fold_cta_is_judged_only_where_the_profile_applies_it(project)
 def test_a_threshold_comes_from_the_registry_not_from_the_tool(project, tmp_path):
     """Raise the body-size floor in a copy of the skills: the same page that passed now fails (the tool reads it)."""
     root = prepare(project)
-    html = NORMAL.replace('CONTENT', BODY)
+    html = LP_NORMAL.replace('CONTENT', BODY)
     ok, _ = measure(root, html, 'lp')
     assert ok.returncode == 0, ok.stdout + ok.stderr
 
@@ -242,7 +246,7 @@ CROWD = SKILL / 'fixtures/text-crowding'
 
 def crowd_page(name):
     # the fixture's own spacing is on an 8px grid; the harness heading's default margin would be the off-grid one
-    return NORMAL.replace('<h1>', '<h1 style="margin:0 0 8px">').replace('CONTENT', (CROWD / name).read_text(encoding='utf-8'))
+    return LP_NORMAL.replace('<h1>', '<h1 style="margin:0 0 8px">').replace('CONTENT', (CROWD / name).read_text(encoding='utf-8'))
 
 
 def crowd_ids(report):
@@ -286,7 +290,7 @@ def test_the_floor_does_not_depend_on_how_the_columns_were_made(project):
 def test_short_labels_and_one_line_blocks_are_not_crowding(project):
     """A narrow box that holds one short line (a number, a tag) is not a crowded column of text."""
     root = prepare(project)
-    html = NORMAL.replace('<h1>', '<h1 style="margin:0 0 8px">').replace('CONTENT', '<ul style="display:flex;gap:8px;margin:0;padding:0 24px;list-style:none">'
+    html = LP_NORMAL.replace('<h1>', '<h1 style="margin:0 0 8px">').replace('CONTENT', '<ul style="display:flex;gap:8px;margin:0;padding:0 24px;list-style:none">'
                           + ''.join(f'<li style="width:48px;border:1px solid black">{t}</li>' for t in ('01', '02', '03', '04'))
                           + '</ul>' + BODY)
     ok, report = measure(root, html, 'lp')

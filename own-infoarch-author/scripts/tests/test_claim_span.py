@@ -67,7 +67,7 @@ def test_a_claim_judgment_carries_the_selected_span_not_the_whole_source():
     cfg = {**cj.policy(), 'span_cap_chars': 1200}
     rows = [c for c, _ in cj.candidates([item], 's', jl, jl.load_policy(), cfg)]
     spans = {r['input']['context']['source']['span'] for r in rows}
-    assert len(spans) == 1 and len(spans.pop()) <= 1200 and len(rows) == 3
+    assert len(spans) == 1 and len(spans.pop()) <= 1200 and len(rows) == len(cj.CLAIM_KINDS)
 
 
 def test_the_policy_cap_is_small_enough_that_a_whole_file_is_not_sent():

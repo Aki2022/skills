@@ -8,15 +8,22 @@ page or the repository's sources itself; it only decides, in this order:
 1. Mechanical, no model: every cited source resolves to text; an exact `quote`, when given, occurs in it; every number in
    the claim occurs in at least one cited source (see number_supported: rounding at the page's own precision, nothing looser). A claim that fails is flagged and Jev is not asked (the staged order: mechanical, then Jev).
 2. Jev, through own-design-author's existing client (`judgment_run`), policy (`judgment-policy.json`: model pin, theta,
-   prompts) and ledger (`ux/judgments.json`). One Noul per claim x source and kind (contradicted / unsupported /
-   overclaim) and, on a page, one per sentence and page kind (unmarked sample / dropped condition / absolute wording).
-   The ledger key is the content hash of the claim and its context, so an unchanged sentence is never asked twice.
-3. A flag (mechanical, or a score at or above theta) blocks until it is fixed or a disposition records why it stays
+   prompts) and ledger (`ux/judgments.json`). One Noul per claim and kind (contradicted / unsupported-overclaim), asked over the
+   UNION of the claim's cited sources (their spans concatenated within span_cap_chars, each labelled by its ref), and, on a page,
+   one per sentence and page kind (unmarked sample / dropped condition / absolute wording). A claim that cites a code file is not
+   sent to Jev (the extensions are policy: `code_source_extensions`): only the mechanical checks cover it, and the result says so
+   (`jev_skipped`). The dropped-condition and absolute-wording questions are asked only of a sentence that makes an offer or a
+   claim and is not an interactive label (policy: `offer_or_claim`, `interactive_*`). The ledger key is the content hash of the
+   claim and its context, so an unchanged sentence is never asked twice.
+3. Advisory until proven. A mechanical flag blocks until it is fixed or a disposition records why it stays
    (`jev-dispositions.json`, the shape of the audit's `audit-dispositions.json`, bound to the flagged text by hash so editing
-   the sentence reopens it).
+   the sentence reopens it). A Jev flag (a score at or above theta) blocks only when its kind is in the policy's `blocking_kinds`,
+   and a kind may be listed only with a recorded precision measurement (see `promoted_kinds`); every other Jev flag is advisory:
+   listed, never exit 1, handed to the judges as a place to look. A listed kind without valid evidence is a config error (exit 2).
 
-Exit codes: 0 every flag is gone or recorded; 1 an open flag; 2 not run (no key, service down, nothing to judge, uncached
-judgments without --execute, bad input, or partial). 2 is never a pass: required_runs.mjs reads it as unmeasured.
+Exit codes: 0 no open blocking flag (open advisory flags may remain: `open_advisory`); 1 an open blocking flag; 2 not run (no
+key, service down, nothing to judge, uncached judgments without --execute, bad input, bad promotion config, or partial). 2 is never
+a pass: required_runs.mjs reads it as "Jev 未実行" and says so.
 
 A long page is judged in steps. A run asks at most the per-run ceiling (judgments and estimated input tokens; never more), records every
 answer in the hash-keyed ledger, and stops as `partial: N of M judged` (exit 2). A rerun asks only what the ledger still lacks. Only when
@@ -33,11 +40,16 @@ import sys
 import tempfile
 import unicodedata
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import judge
 
-CLAIM_KINDS = ('claim-contradicted', 'claim-unsupported', 'claim-overclaim')
+CLAIM_KINDS = ('claim-contradicted', 'claim-unsupported-overclaim')
+# Asked per claim x source until the union redesign; their ledger rows for a scope are dropped, never asked again.
+RETIRED_CLAIM_KINDS = ('claim-unsupported', 'claim-overclaim')
+# The shape of the question asked (context layout and what is judged). Precision evidence is bound to it: change what a question
+# is made of and the measurement no longer describes it.
+QUESTION_DESIGN = 2
 PAGE_KINDS = ('page-unmarked-sample', 'page-dropped-condition', 'page-absolute-wording')
 STATES = ('accepted', 'deferred')
 NUMBER = re.compile(r'\d+(?:\.\d+)?')
@@ -95,14 +107,50 @@ def number_supported(page_number, source_numbers):
         return False    # a number too long to compare is not accepted: the safe side of a check
 
 
+POLICY_PATH = judge.DESIGN_SCRIPTS.parent / 'references/execution-policy.json'
+
+
+def _strings(value):
+    return isinstance(value, list) and all(isinstance(v, str) and v.strip() for v in value)
+
+
 def policy():
-    path = judge.DESIGN_SCRIPTS.parent / 'references/execution-policy.json'
-    block = json.loads(path.read_text(encoding='utf-8')).get('claim_gate')
+    block = json.loads(POLICY_PATH.read_text(encoding='utf-8')).get('claim_gate')
     keys = ('max_judgments_per_run', 'max_input_tokens_per_run', 'chars_per_token', 'overhead_tokens_per_judgment',
             'span_cap_chars', 'section_context_chars', 'min_sentence_chars')
     if not isinstance(block, dict) or any(not isinstance(block.get(k), (int, float)) or block[k] <= 0 for k in keys):
         raise NotRun(f'execution-policy.json の claim_gate が読めない（{", ".join(keys)} が要る）')
+    problems = policy_problems(block)
+    if problems:
+        raise NotRun('execution-policy.json の claim_gate に直すところがある: ' + ' ／ '.join(problems))
     return block
+
+
+def policy_problems(block):
+    """-> [problem]. The shape of the keys the redesign added; a missing or malformed one stops the run (exit 2) instead of
+    turning a rule off quietly (an empty code-extension list would send code to the model, a missing term list would ask nothing)."""
+    out = []
+    exts = block.get('code_source_extensions')
+    if not _strings(exts) or any(not e.startswith('.') for e in exts):
+        out.append('code_source_extensions は "." で始まる拡張子の配列')
+    rule = block.get('offer_or_claim')
+    if not isinstance(rule, dict) or not isinstance(rule.get('digit'), bool) or not _strings(rule.get('terms')):
+        out.append('offer_or_claim は {"digit": bool, "terms": [文字列…]}')
+    for key in ('interactive_tags', 'interactive_roles'):
+        if not _strings(block.get(key)):
+            out.append(f'{key} は文字列の配列')
+    adv = block.get('advisory')
+    if not isinstance(adv, dict) or any(not isinstance(adv.get(k), int) or isinstance(adv.get(k), bool) or adv[k] <= 0
+                                        for k in ('handoff_max_pointers', 'handoff_text_chars')):
+        out.append('advisory に handoff_max_pointers と handoff_text_chars（正の整数）が要る')
+    if not _strings(block.get('blocking_kinds')) :
+        out.append('blocking_kinds は種類の名前の配列（既定は空）')
+    promo = block.get('promotion')
+    if (not isinstance(promo, dict) or not isinstance(promo.get('min_precision'), (int, float)) or not 0 < promo['min_precision'] <= 1
+            or not isinstance(promo.get('min_positives'), int) or isinstance(promo.get('min_positives'), bool) or promo['min_positives'] <= 0
+            or not isinstance(promo.get('evidence_dir'), str) or not promo['evidence_dir'].strip()):
+        out.append('promotion に min_precision（0 より大きく 1 以下）・min_positives（正の整数）・evidence_dir が要る')
+    return out
 
 
 def select_span(text, claim, cap):
@@ -134,8 +182,70 @@ def select_span(text, claim, cap):
     return '\n…\n'.join(chunks[i] for i in sorted(keep))[:cap]
 
 
+def _ref_path(ref):
+    r = (ref or '').strip()
+    if r.startswith('repo:'):
+        r = r[len('repo:'):]
+    return re.split(r'[#?]', r, maxsplit=1)[0]
+
+
+def code_like(ref, cfg):
+    """True when a cited source is code, by the extension of its path (a `#item` or `?query` is not part of it). The list is the
+    policy's (`code_source_extensions`), never this module's."""
+    ext = PurePosixPath(_ref_path(ref)).suffix.lower()
+    return bool(ext) and ext in {e.lower() for e in cfg['code_source_extensions']}
+
+
+def makes_offer_or_claim(text, cfg):
+    """True when a sentence holds a digit or one of the policy's offer / claim terms (`offer_or_claim`). A call-to-action label
+    and an audience line have neither: the dropped-condition and absolute-wording questions are not asked of them."""
+    rule = cfg['offer_or_claim']
+    flat = unicodedata.normalize('NFKC', text or '').lower()
+    if rule['digit'] and re.search(r'\d', flat):
+        return True
+    return any(unicodedata.normalize('NFKC', term).lower() in flat for term in rule['terms'])
+
+
+def _shares(sizes, avail):
+    """Split `avail` characters among sources of the given sizes: a source that fits its fair share keeps all of it, and what it
+    leaves unused goes to the longer ones (so a short source is never cut to make room for a long one)."""
+    budgets = [0] * len(sizes)
+    left = avail
+    order = sorted(range(len(sizes)), key=lambda i: sizes[i])
+    for n, i in enumerate(order):
+        take = min(sizes[i], left // (len(order) - n))
+        budgets[i] = take
+        left -= take
+    return budgets
+
+
+def union_context(item, srcs, cfg):
+    """The one source the model reads for a claim: the cited sources' spans (see select_span) concatenated, each labelled by its
+    ref, within span_cap_chars in all. The model is told to read them together: a fact that one source lacks and another has is
+    stated."""
+    cap = int(cfg['span_cap_chars'])
+    labels = [f'[{src["ref"]}]\n' for src in srcs]
+    sep = '\n\n'
+    avail = max(cap - sum(map(len, labels)) - len(sep) * (len(srcs) - 1), len(srcs))
+    budgets = _shares([len(src['text']) for src in srcs], avail)
+    parts = [label + select_span(src['text'], item['text'], max(b, 1)) for label, src, b in zip(labels, srcs, budgets)]
+    ctx = {'source': {'refs': [src['ref'] for src in srcs], 'span': sep.join(parts)[:cap]}}
+    scopes = {src['ref']: src['scope'] for src in srcs if src.get('scope')}
+    if scopes:
+        ctx['proof_scope'] = scopes
+    return ctx
+
+
 def _flag(fid, kind, code, text, bound, message, **extra):
     return {'id': fid, 'kind': kind, 'code': code, 'text': text[:80], 'bound_sha256': bound, 'message': message, **extra}
+
+
+def _bound(text, resolved):
+    """What a recorded disposition is bound to: the sentence and the text of every source it was checked against. One source keeps
+    the formula recorded dispositions were bound with before the union."""
+    if len(resolved) == 1:
+        return _sha([text, resolved[0]['ref'], resolved[0]['text']])
+    return _sha([text, sorted([src['ref'], src['text']] for src in resolved)])
 
 
 def _number_flags(item, scope, resolved):
@@ -150,66 +260,107 @@ def _number_flags(item, scope, resolved):
         return []
     refs = [src['ref'] for src in resolved]
     ident = _sha('\n'.join(sorted(refs)))[:8]    # one source: the same id as before, so recorded dispositions keep applying
-    bound = _sha([text, refs[0], resolved[0]['text']]) if len(resolved) == 1 \
-        else _sha([text, sorted([src['ref'], src['text']] for src in resolved)])
+    bound = _bound(text, resolved)
     where = refs[0] + ' に' if len(refs) == 1 else f'{" ・ ".join(refs)} のどれにも'
     return [_flag(f'mech:number-not-in-source:{scope}/{item["id"]}/{ident}', 'mechanical', 'number-not-in-source', text, bound,
                   f'数 {", ".join(missing)} が {where}無い' + (f'（引き先 {len(refs)} 件をすべて確かめた）' if len(refs) > 1 else ''),
                   ref=refs[0] if len(refs) == 1 else None, refs=refs, numbers=missing)]
 
 
-def mechanical(items, scope):
-    """-> [flag]. No model. A flag is a fact about the claim and its cited sources."""
-    flags = []
+def _is_url(ref):
+    return bool(re.match(r'https?://', (ref or '').strip(), re.IGNORECASE))
+
+
+def mechanical_detail(items, scope):
+    """-> ([flag], [cleared]). No model. A flag is a fact about the claim and its cited sources.
+
+    An unresolved URL is not a finding when the claim's other cited sources resolve the claim (the union, like the number check):
+    at least one source has text, every number is held by them together, and no resolved source fails its quote. Not when the URL
+    itself carries a quote (nothing could check it), and never for a repo path that cannot be read (that is a broken reference, not
+    a page that was not fetched). What was cleared is returned, so the report can name it."""
+    flags, cleared = [], []
     for item in items:
         text, sources = item['text'], item.get('sources') or []
         if not sources and item.get('kind') != 'sentence':
             flags.append(_flag(f'mech:no-proof:{scope}/{item["id"]}', 'mechanical', 'no-proof', text, _sha([text, 'no-proof']),
                                '根拠（proofs）が無い主張。根拠を付けるか、主張の一覧から外す（事実でない文は一覧に入れない）'))
-        resolved = []
+        resolved, per_source, url_flags = [], [], []
         for src in sources:
             base = f'{scope}/{item["id"]}/{_sha(src["ref"])[:8]}'
             span = src.get('text')
             if span is None:
-                flags.append(_flag(f'mech:span-unresolved:{base}', 'mechanical', 'span-unresolved', text,
-                                   _sha([text, src['ref'], src.get('unresolved')]),
-                                   f'{src["ref"]} の中身を読めない（{src.get("unresolved") or "理由なし"}）。根拠の無い文として扱う',
-                                   ref=src['ref']))
+                flag = _flag(f'mech:span-unresolved:{base}', 'mechanical', 'span-unresolved', text,
+                             _sha([text, src['ref'], src.get('unresolved')]),
+                             f'{src["ref"]} の中身を読めない（{src.get("unresolved") or "理由なし"}）。根拠の無い文として扱う',
+                             ref=src['ref'])
+                per_source.append(flag)
+                if _is_url(src['ref']) and not src.get('quote'):
+                    url_flags.append(flag)
                 continue
             resolved.append(src)
             quote = src.get('quote')
             if quote and _flat(quote) not in _flat(span):
-                flags.append(_flag(f'mech:quote-not-in-source:{base}', 'mechanical', 'quote-not-in-source', text, _sha([text, src['ref'], span]),
-                                   f'引用「{quote[:30]}」が {src["ref"]} に無い（作った引用）', ref=src['ref']))
-        flags.extend(_number_flags(item, scope, resolved))
-    return flags
+                per_source.append(_flag(f'mech:quote-not-in-source:{base}', 'mechanical', 'quote-not-in-source', text,
+                                        _sha([text, src['ref'], span]), f'引用「{quote[:30]}」が {src["ref"]} に無い（作った引用）', ref=src['ref']))
+        number_flags = _number_flags(item, scope, resolved)
+        if url_flags and resolved and not number_flags and not any(f['code'] == 'quote-not-in-source' for f in per_source):
+            cleared.append({'id': item['id'], 'refs': [f['ref'] for f in url_flags], 'by': [src['ref'] for src in resolved]})
+            per_source = [f for f in per_source if f not in url_flags]
+        flags.extend(per_source)
+        flags.extend(number_flags)
+    return flags, cleared
 
 
-def candidates(items, scope, jl, pol, cfg):
-    """-> [(candidate, flag fields)]. Ids are stable per place (so a changed sentence supersedes its old row)."""
+def mechanical(items, scope):
+    """-> [flag]. See mechanical_detail."""
+    return mechanical_detail(items, scope)[0]
+
+
+def plan(items, scope, jl, pol, cfg):
+    """-> ([(candidate, flag fields)], skipped). Ids are stable per place (so a changed sentence supersedes its old row).
+
+    A claim is asked once per kind over the union of its cited sources. A claim with any code-like source is not asked at all (the
+    union would lack the code's half, and a verdict on it is the per-source mistake again); it is listed in `skipped`. A page
+    sentence is asked the dropped-condition and absolute-wording questions only when it makes an offer or a claim and is not an
+    interactive label; the unmarked-sample question is asked of every sentence."""
     out = []
+    skipped = {'code_source': [], 'interactive_label': 0, 'no_offer_or_claim': 0}
     for item in items:
         text = item['text']
-        for src in item.get('sources') or []:
-            if src.get('text') is None:
-                continue
-            ctx = {'source': {'ref': src['ref'], 'span': select_span(src['text'], text, int(cfg['span_cap_chars']))}}
-            if src.get('scope'):
-                ctx['proof_scope'] = src['scope']
+        sources = item.get('sources') or []
+        resolved = [src for src in sources if src.get('text') is not None]
+        codes = [src['ref'] for src in sources if code_like(src['ref'], cfg)]
+        if codes and sources:
+            skipped['code_source'].append({'id': item['id'], 'text': text[:80], 'refs': codes,
+                                           'why': 'コードの引き先は Jev に送らない（機械の検査だけで確かめる）'})
+        elif resolved:
+            ctx = union_context(item, resolved, cfg)
             for kind in CLAIM_KINDS:
-                ident = f'{scope}/{item["id"]}/{_sha(src["ref"])[:8]}'
-                out.append((jl.candidate(kind, ident, text, ctx, policy=pol),
-                            {'ref': src['ref'], 'bound': _sha([text, src['ref'], src['text']])}))
+                out.append((jl.candidate(kind, f'{scope}/{item["id"]}', text, ctx, policy=pol),
+                            {'ref': resolved[0]['ref'] if len(resolved) == 1 else None, 'refs': [src['ref'] for src in resolved],
+                             'bound': _bound(text, resolved)}))
         if item.get('kind') == 'sentence':
             marks = item.get('marks') or {}
             section = item.get('section_text') or ''
             ctxs = {'page-unmarked-sample': {'marks': {'proof': bool(marks.get('proof')), 'sample': bool(marks.get('sample'))}},
                     'page-dropped-condition': {'section': item.get('section'), 'section_text': section[:int(cfg['section_context_chars'])]},
                     'page-absolute-wording': {}}
-            for kind in PAGE_KINDS:
+            asked = list(PAGE_KINDS)
+            if item.get('interactive'):
+                skipped['interactive_label'] += 1
+                asked = ['page-unmarked-sample']
+            elif not makes_offer_or_claim(text, cfg):
+                skipped['no_offer_or_claim'] += 1
+                asked = ['page-unmarked-sample']
+            for kind in asked:
                 out.append((jl.candidate(kind, f'{scope}/{item["id"]}', text, ctxs[kind], policy=pol),
-                            {'ref': None, 'bound': _sha([text, ctxs[kind]])}))
-    return out
+                            {'ref': None, 'refs': [], 'bound': _sha([text, ctxs[kind]])}))
+    return out, skipped
+
+
+def candidates(items, scope, jl, pol, cfg):
+    """-> [(candidate, flag fields)]. See plan."""
+    return plan(items, scope, jl, pol, cfg)[0]
 
 
 DISPOSITIONS_SHAPE = """期待する形（jev-dispositions.json）:
@@ -290,6 +441,82 @@ def disposition_state(flag, dispositions):
     return d['state'], d['reason']
 
 
+def _read_evidence(path):
+    try:
+        return json.loads(Path(path).read_text(encoding='utf-8')), None
+    except FileNotFoundError:
+        return None, '測定の記録が無い'
+    except (OSError, json.JSONDecodeError) as exc:
+        return None, f'測定の記録を読めない（{type(exc).__name__}）'
+
+
+def evidence_problems(kind, doc, promo, pol, jl):
+    """-> [problem]. Everything the gate checks about a precision measurement before a kind may block. The numbers are recomputed
+    from the counts, never taken from the file's own `precision`; the labels, the model, theta, the question's shape and the
+    kind's prompt must be the ones asked now (a measurement of another question says nothing about this one)."""
+    if not isinstance(doc, dict):
+        return ['測定の記録が object ではない']
+    out = []
+    if doc.get('status') not in ('measured', 'unmeasurable'):
+        out.append(f'status が {doc.get("status")!r}（測れた記録だけ。この種類が測れたかは下で見る）')
+    if doc.get('question_design') != QUESTION_DESIGN:
+        out.append(f'質問の作りが違う（記録は {doc.get("question_design")!r}、今は {QUESTION_DESIGN}。今の質問で測り直す）')
+    if doc.get('model') != pol['model'] or doc.get('theta') != pol['theta']:
+        out.append(f'model・theta が今と違う（記録 {doc.get("model")!r}・{doc.get("theta")!r}、今 {pol["model"]!r}・{pol["theta"]!r}）')
+    labels = doc.get('labels')
+    if (not isinstance(labels, dict) or not isinstance(doc.get('pairs'), int) or doc['pairs'] <= 0
+            or labels.get('person') != doc['pairs'] or labels.get('ai') or labels.get('unspecified')):
+        out.append(f'ラベルが全部 person のものではない（記録 {labels!r}。AI の付けたラベル・書き手の分からないラベルは昇格の根拠にならない）')
+    row = (doc.get('kinds') or {}).get(kind)
+    if not isinstance(row, dict) or not all(isinstance(row.get(k), int) and not isinstance(row.get(k), bool) for k in ('tp', 'fp', 'fn', 'tn')):
+        out.append(f'{kind} の tp・fp・fn・tn が無い')
+        return out
+    tp, fp, fn = row['tp'], row['fp'], row['fn']
+    if row.get('measurable') is not True:
+        out.append(f'{kind} は測れていない（正例か負例が 0 件）')
+    positives = tp + fn
+    if positives < promo['min_positives']:
+        out.append(f'正例が {positives} 件（{promo["min_positives"]} 件以上が要る）')
+    if tp + fp == 0:
+        out.append('1 件も flag していない（precision が出ない）')
+    else:
+        precision = tp / (tp + fp)
+        if precision < promo['min_precision']:
+            out.append(f'precision {precision:.2f}（{promo["min_precision"]} 以上が要る）')
+        if isinstance(row.get('precision'), (int, float)) and abs(row['precision'] - precision) > 1e-9:
+            out.append(f'記録の precision {row["precision"]} が数え直した値 {precision:.4f} と合わない（手で書き換えた記録は使わない）')
+    if row.get('prompt_sha256') != jl.prompt_digest(pol, kind):
+        out.append('この種類の質問文（prompt）が、測ったときと違う（今の質問で測り直す）')
+    return out
+
+
+def promoted_kinds(cfg, pol, jl):
+    """The Jev kinds whose findings block: the policy's `blocking_kinds`, each backed by a valid precision measurement
+    (`<evidence_dir>/<kind>.json`, claim_precision.py output). Any listed kind without valid evidence raises NotRun (exit 2): a
+    config error is never a silent block and never a silent pass."""
+    listed = list(cfg['blocking_kinds'])
+    if not listed:
+        return frozenset()
+    promo = cfg['promotion']
+    base = Path(promo['evidence_dir'])
+    if not base.is_absolute():
+        base = POLICY_PATH.parent / base
+    problems = []
+    if len(set(listed)) != len(listed):
+        problems.append('blocking_kinds に同じ種類が重なっている')
+    for kind in dict.fromkeys(listed):
+        if kind not in CLAIM_KINDS:
+            problems.append(f'{kind}: 昇格できない種類（測る道具があるのは {", ".join(CLAIM_KINDS)}）')
+            continue
+        doc, why = _read_evidence(base / f'{kind}.json')
+        found = [why] if why else evidence_problems(kind, doc, promo, pol, jl)
+        problems.extend(f'{kind}: {p}' for p in found)
+    if problems:
+        raise NotRun('blocking_kinds の設定に、測定の証拠が足りない・合わないものがある（設定の誤りなので止める。黙って止めにも通しにもしない）: '
+                     + ' ／ '.join(problems))
+    return frozenset(listed)
+
+
 def _estimate(rows, cfg):
     chars = sum(len(json.dumps(c['input'], ensure_ascii=False)) for c in rows)
     return int(chars / cfg['chars_per_token']) + int(cfg['overhead_tokens_per_judgment']) * len(rows)
@@ -312,7 +539,7 @@ def _step(pending, cfg):
 def _replacement(ledger, cands, answers, pol, jl, scope):
     """The shared ledger with this run's answers added. A claim/page row of this scope that the run no longer produces
     (the text changed or was removed) is dropped; every other row stays."""
-    kinds = set(CLAIM_KINDS) | set(PAGE_KINDS)
+    kinds = set(CLAIM_KINDS) | set(RETIRED_CLAIM_KINDS) | set(PAGE_KINDS)
     current = {c['id']: c['judgment_hash'] for c in cands}
     answered = {}
     for a in answers['rows']:
@@ -389,23 +616,29 @@ def _run(root, cs, dispositions_path, execute, usage_path, transport):
     cfg = policy()
     jl = judge._jl()
     pol = jl.load_policy()
+    blocking = promoted_kinds(cfg, pol, jl)    # a bad promotion config stops here, before anything is judged or paid for
     dispositions = read_dispositions(dispositions_path)
     counts = {'items': len(items), 'sources': sum(len(i.get('sources') or []) for i in items)}
 
     def finish(flags, **extra):
+        # A mechanical flag, and a Jev flag of a promoted kind, block. Any other Jev flag is advisory: listed, never exit 1.
         for f in flags:
             f['state'], f['why'] = disposition_state(f, dispositions)
-        open_flags = [f for f in flags if f['state'] == 'open']
-        return {'status': 'open-flags' if open_flags else 'clean', 'exit_code': 1 if open_flags else 0, 'scope': scope,
-                'mode': cs.get('mode'), 'counts': counts, 'flags': flags, 'open': len(open_flags), **extra}
+            f['blocking'] = f['kind'] == 'mechanical' or f['code'] in blocking
+        blocked = [f for f in flags if f['state'] == 'open' and f['blocking']]
+        advisory = [f for f in flags if f['state'] == 'open' and not f['blocking']]
+        return {'status': 'open-flags' if blocked else 'advisory' if advisory else 'clean', 'exit_code': 1 if blocked else 0,
+                'scope': scope, 'mode': cs.get('mode'), 'counts': counts, 'flags': flags, 'open': len(blocked),
+                'open_advisory': len(advisory), 'blocking_kinds': sorted(blocking), **extra}
 
-    mech = mechanical(items, scope)
+    mech, cleared = mechanical_detail(items, scope)
     if any(disposition_state(f, dispositions)[0] == 'open' for f in mech):
-        return finish(mech, jev='skipped: 機械の検査に open の所見がある（先に直す。Jev はその後）')
+        return finish(mech, jev='skipped: 機械の検査に open の所見がある（先に直す。Jev はその後）', cleared_unresolved=cleared)
 
-    cands = candidates(items, scope, jl, pol, cfg)
+    cands, skipped = plan(items, scope, jl, pol, cfg)
     if not cands:
-        raise NotRun('Jev に問う対象が 0 件（根拠のある主張も、判定する文も無い）。0 件は合格にしない')
+        raise NotRun('Jev に問う対象が 0 件（根拠のある主張も、判定する文も無い。コードの引き先の主張は Jev に送らない）。0 件は合格にしない',
+                     jev_skipped=skipped, cleared_unresolved=cleared)
     by_hash = {c['judgment_hash']: meta for c, meta in cands}
     rows = [c for c, _ in cands]
     ledger = judge.read_ledger(root)
@@ -417,9 +650,9 @@ def _run(root, cs, dispositions_path, execute, usage_path, transport):
         step = _step(pending, cfg)
         budget['est_input_tokens_this_run'] = _estimate(step, cfg)
         if not execute:
-            plan = '' if len(step) == len(pending) else \
+            rerun = '' if len(step) == len(pending) else \
                 f'（1 回の上限は {budget["max_judgments"]} 件・{budget["max_input_tokens"]} token。--execute は 1 回に {len(step)} 件ずつ問い、途中は partial で止まる。走らせ直すと続きから）'
-            raise NotRun(f'台帳に無い判定が {budget["pending"]} 件ある（見積り {budget["est_input_tokens"]} token）{plan}。--execute で Jev に問う。問わずに合格にはしない')
+            raise NotRun(f'台帳に無い判定が {budget["pending"]} 件ある（見積り {budget["est_input_tokens"]} token）{rerun}。--execute で Jev に問う。問わずに合格にはしない')
         if not step:
             raise NotRun(f'1 件の判定（見積り {_estimate(pending[:1], cfg)} token）が 1 回の上限（{budget["max_input_tokens"]} token）を超える。'
                          f'問う文を短くするか、上限（execution-policy.json の claim_gate）を見直す。分けられない')
@@ -441,8 +674,8 @@ def _run(root, cs, dispositions_path, execute, usage_path, transport):
         kind = w['id'].split(':', 1)[0]
         text = next(c['input']['text'] for c in rows if c['judgment_hash'] == w['judgment_hash'])
         flags.append(_flag(w['id'], 'jev', kind, text, meta['bound'], f'Jev: {kind} の score {w["score"]} が θ {w["theta"]} 以上',
-                           ref=meta['ref'], score=w['score'], theta=w['theta']))
-    return finish(flags, budget=budget, model=pol['model'])
+                           ref=meta['ref'], refs=meta['refs'], score=w['score'], theta=w['theta']))
+    return finish(flags, budget=budget, model=pol['model'], jev_skipped=skipped, cleared_unresolved=cleared)
 
 
 def _ledger_preflight(root):

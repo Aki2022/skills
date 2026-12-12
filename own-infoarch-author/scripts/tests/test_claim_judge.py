@@ -56,6 +56,9 @@ def month_full_usage(tmp_path):
     return path
 
 
+KIND = 'claim-unsupported-overclaim'
+
+
 def source(text=SPAN, ref='docs/trial.md#terms', quote=None, **extra):
     return {'ref': ref, 'text': text, 'quote': quote, **extra}
 
@@ -87,6 +90,11 @@ def stub(scores=None, calls=None, default=0.1, fail_after=None):
             calls.append(asked)
         return {'model': policy['model'], 'usage': {'input_tokens': 100, 'output_tokens': 1}, 'answers': answers}
     return respond
+
+
+def promote(monkeypatch, *kinds):
+    """Make these Jev kinds block, as if their precision evidence were valid (the evidence checks have their own tests)."""
+    monkeypatch.setattr(cj, 'promoted_kinds', lambda cfg, pol, jl: frozenset(kinds))
 
 
 def run(repo, tmp_path, cs, **kw):
@@ -136,28 +144,42 @@ def test_low_scores_are_clean_and_recorded_in_the_shared_ledger(repo, tmp_path):
     assert sorted(k for k, _ in calls[0]) == sorted(cj.CLAIM_KINDS)
     ledger = judge.read_ledger(repo)
     assert {row['candidate']['input']['kind'] for row in ledger['rows']} == set(cj.CLAIM_KINDS)
-    assert r['model'] == jl.load_policy()['model'] and r['budget']['pending'] == 3
+    assert r['model'] == jl.load_policy()['model'] and r['budget']['pending'] == 2
 
 
 def test_an_unchanged_claim_is_never_asked_twice_and_only_the_changed_one_is(repo, tmp_path):
     calls = []
     two = claim_set(item(), item('更新はいつでも止められます', 'c-2', [source('解約はいつでもできます。', 'docs/stop.md')]))
     assert run(repo, tmp_path, two, transport=stub(calls=calls))['exit_code'] == 0
-    assert sum(map(len, calls)) == 6
+    assert sum(map(len, calls)) == 4
     calls.clear()
     again = run(repo, tmp_path, two, transport=lambda *a: pytest.fail('cached claims asked again'))
-    assert again['exit_code'] == 0 and again['budget']['pending'] == 0 and again['budget']['cached'] == 6
+    assert again['exit_code'] == 0 and again['budget']['pending'] == 0 and again['budget']['cached'] == 4
     edited = claim_set(item(), item('更新はいつでも自分で止められます', 'c-2', [source('解約はいつでもできます。', 'docs/stop.md')]))
     r = run(repo, tmp_path, edited, transport=stub(calls=calls))
-    assert r['exit_code'] == 0 and sum(map(len, calls)) == 3 and {t for _, t in calls[0]} == {'更新はいつでも自分で止められます'}
+    assert r['exit_code'] == 0 and sum(map(len, calls)) == 2 and {t for _, t in calls[0]} == {'更新はいつでも自分で止められます'}
     ids = [row['candidate']['id'] for row in judge.read_ledger(repo)['rows']]
-    assert len(ids) == len(set(ids)) == 6, 'the superseded row of the edited claim must be dropped, not kept beside it'
+    assert len(ids) == len(set(ids)) == 4, 'the superseded row of the edited claim must be dropped, not kept beside it'
 
 
-def test_a_score_at_theta_blocks_until_it_is_fixed_or_recorded(repo, tmp_path):
+def test_a_score_at_theta_is_advisory_until_its_kind_is_promoted(repo, tmp_path):
+    r = run(repo, tmp_path, claim_set(item()), transport=stub({KIND: 0.9}))
+    f = r['flags'][0]
+    assert r['exit_code'] == 0 and r['status'] == 'advisory' and r['open'] == 0 and r['open_advisory'] == 1, r
+    assert f['code'] == KIND and f['state'] == 'open' and f['blocking'] is False and r['blocking_kinds'] == []
+
+
+def test_a_mechanical_flag_blocks_whatever_the_policy_says(repo, tmp_path):
+    r = run(repo, tmp_path, claim_set(item('30日間は無料で試せます')), transport=lambda *a: pytest.fail('asked'))
+    assert r['exit_code'] == 1 and r['open'] == 1 and r['flags'][0]['blocking'] is True
+
+
+def test_a_score_at_theta_of_a_promoted_kind_blocks_until_it_is_fixed_or_recorded(repo, tmp_path, monkeypatch):
+    promote(monkeypatch, KIND)
     cs = claim_set(item())
-    r = run(repo, tmp_path, cs, transport=stub({'claim-overclaim': 0.9}))
-    assert r['exit_code'] == 1 and [f['code'] for f in r['flags']] == ['claim-overclaim'] and r['flags'][0]['state'] == 'open'
+    r = run(repo, tmp_path, cs, transport=stub({KIND: 0.9}))
+    assert r['exit_code'] == 1 and [f['code'] for f in r['flags']] == [KIND] and r['flags'][0]['state'] == 'open'
+    assert r['flags'][0]['blocking'] is True and r['blocking_kinds'] == [KIND]
     flag = r['flags'][0]
     path = tmp_path / 'jev-dispositions.json'
     rec = {'id': flag['id'], 'title': CLAIM, 'state': 'accepted', 'reason': '試用は 14 日間と原文にある。言い方の差は許容', 'bound_sha256': flag['bound_sha256']}
@@ -171,9 +193,10 @@ def test_a_score_at_theta_blocks_until_it_is_fixed_or_recorded(repo, tmp_path):
     (lambda d: d.update(bound_sha256='0' * 64), 'bound_sha256'),
     (lambda d: d.update(title='まったく別の文'), 'title'),
 ])
-def test_a_record_that_does_not_fit_leaves_the_flag_open(repo, tmp_path, mutate, why):
+def test_a_record_that_does_not_fit_leaves_the_flag_open(repo, tmp_path, monkeypatch, mutate, why):
+    promote(monkeypatch, KIND)
     cs = claim_set(item())
-    flag = run(repo, tmp_path, cs, transport=stub({'claim-overclaim': 0.9}))['flags'][0]
+    flag = run(repo, tmp_path, cs, transport=stub({KIND: 0.9}))['flags'][0]
     rec = {'id': flag['id'], 'title': CLAIM, 'state': 'accepted', 'reason': '理由', 'bound_sha256': flag['bound_sha256']}
     mutate(rec)
     path = tmp_path / 'd.json'
@@ -182,25 +205,27 @@ def test_a_record_that_does_not_fit_leaves_the_flag_open(repo, tmp_path, mutate,
     assert r['exit_code'] == 1 and why in r['flags'][0]['why']
 
 
-def test_editing_the_flagged_sentence_reopens_a_recorded_flag(repo, tmp_path):
+def test_editing_the_flagged_sentence_reopens_a_recorded_flag(repo, tmp_path, monkeypatch):
+    promote(monkeypatch, KIND)
     cs = claim_set(item())
-    flag = run(repo, tmp_path, cs, transport=stub({'claim-overclaim': 0.9}))['flags'][0]
+    flag = run(repo, tmp_path, cs, transport=stub({KIND: 0.9}))['flags'][0]
     rec = {'id': flag['id'], 'title': CLAIM, 'state': 'accepted', 'reason': 'ok', 'bound_sha256': flag['bound_sha256']}
     path = tmp_path / 'd.json'
     path.write_text(json.dumps({'schema': 1, 'dispositions': [rec]}), encoding='utf-8')
     edited = claim_set(item(CLAIM + 'と言えます'))  # the title still fits the new sentence: only the hash can tell
-    r = run(repo, tmp_path, edited, dispositions=path, transport=stub({'claim-overclaim': 0.9}))
+    r = run(repo, tmp_path, edited, dispositions=path, transport=stub({KIND: 0.9}))
     assert r['exit_code'] == 1 and r['flags'][0]['state'] == 'open' and 'bound_sha256' in r['flags'][0]['why']
 
 
-def test_a_changed_source_reopens_a_recorded_flag(repo, tmp_path):
+def test_a_changed_source_reopens_a_recorded_flag(repo, tmp_path, monkeypatch):
+    promote(monkeypatch, KIND)
     cs = claim_set(item())
-    flag = run(repo, tmp_path, cs, transport=stub({'claim-overclaim': 0.9}))['flags'][0]
+    flag = run(repo, tmp_path, cs, transport=stub({KIND: 0.9}))['flags'][0]
     rec = {'id': flag['id'], 'title': CLAIM, 'state': 'deferred', 'reason': 'ok', 'bound_sha256': flag['bound_sha256']}
     path = tmp_path / 'd.json'
     path.write_text(json.dumps({'schema': 1, 'dispositions': [rec]}), encoding='utf-8')
     moved = claim_set(item(sources=[source(SPAN + '試用は新規の方だけです。')]))
-    r = run(repo, tmp_path, moved, dispositions=path, transport=stub({'claim-overclaim': 0.9}))
+    r = run(repo, tmp_path, moved, dispositions=path, transport=stub({KIND: 0.9}))
     assert r['exit_code'] == 1 and 'bound_sha256' in r['flags'][0]['why']
 
 
@@ -226,7 +251,7 @@ def test_service_down_is_not_run(repo, tmp_path):
 
 
 def test_paid_answers_are_recorded_even_when_a_later_batch_fails(repo, tmp_path):
-    many = claim_set(*[item(f'{n} 件の事例があります', f'c-{n}', [source(f'事例は {n} 件あります。')]) for n in range(1, 6)])
+    many = claim_set(*[item(f'{n} 件の事例があります', f'c-{n}', [source(f'事例は {n} 件あります。')]) for n in range(1, 9)])
     calls = []
     r = run(repo, tmp_path, many, transport=stub(calls=calls, fail_after=1))
     assert r['exit_code'] == 2 and len(calls) == 1
@@ -252,10 +277,10 @@ def test_cached_judgments_pass_without_a_key_or_execute(repo, tmp_path, monkeypa
 def test_over_the_per_run_ceiling_judges_up_to_it_then_stops_as_partial(repo, tmp_path, monkeypatch):
     """Was: refused before any call. Now the run asks up to the ceiling (never past it) and stops as partial; test_claim_resume.py has the rest."""
     cfg = cj.policy()
-    monkeypatch.setattr(cj, 'policy', lambda: {**cfg, 'max_judgments_per_run': 2})
+    monkeypatch.setattr(cj, 'policy', lambda: {**cfg, 'max_judgments_per_run': 1})
     calls = []
     r = run(repo, tmp_path, claim_set(item()), transport=stub(calls=calls))
-    assert r['exit_code'] == 2 and 'partial: 2 of 3 judged' in r['reason'] and sum(map(len, calls)) == 2
+    assert r['exit_code'] == 2 and 'partial: 1 of 2 judged' in r['reason'] and sum(map(len, calls)) == 1
 
 
 def test_the_token_estimate_has_its_own_ceiling(repo, tmp_path, monkeypatch):
@@ -299,7 +324,7 @@ def test_a_page_sentence_is_asked_the_three_page_questions(repo, tmp_path):
     cs = claim_set(sentence('業界 No.1 の実績があります'), mode='page')
     r = run(repo, tmp_path, cs, transport=stub({'page-absolute-wording': 0.95}, calls=calls))
     assert sorted(k for k, _ in calls[0]) == sorted(cj.PAGE_KINDS)
-    assert r['exit_code'] == 1 and [f['code'] for f in r['flags']] == ['page-absolute-wording']
+    assert r['exit_code'] == 0 and r['status'] == 'advisory' and [f['code'] for f in r['flags']] == ['page-absolute-wording']
 
 
 def test_a_marked_page_claim_gets_both_the_source_and_the_page_questions(repo, tmp_path):

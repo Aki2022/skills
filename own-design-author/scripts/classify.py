@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import datetime
 import fcntl
 import hashlib
 import json
@@ -23,10 +24,15 @@ import urllib.request
 ENDPOINT = "https://api.typesafe.ai/v1/systemone"
 POLICY = Path(__file__).resolve().parents[1] / "references/classification-policy.json"
 PRESETS = ["lp", "product-ui", "presentation"]
-# Shared across every repository's catalog classification AND judgment_run.py's
-# na-rationale/doc-relevance judgments (same ledger, catalog/classification-usage.json).
-# Raised from 2000: officeohana_company alone needs ~535 on top of 1861 already attempted.
-MAX_JUDGMENTS = 5000
+EXECUTION_POLICY = Path(__file__).resolve().parents[1] / "references/execution-policy.json"
+SKILLS_ROOT = Path(__file__).resolve().parents[2]
+# The budget is one per-calendar-month count of attempted judgments (UTC), shared by every caller. The cap is read from
+# execution-policy.json (jev_usage.max_judgments_per_month), never written here. The ledger is per-machine state outside the
+# skills tree: JEV_USAGE_LEDGER, else ${XDG_STATE_HOME:-$HOME/.local/state}/own-design-author/jev-usage.json.
+LEDGER_ENV = "JEV_USAGE_LEDGER"
+LEDGER_DIR = "own-design-author"
+LEDGER_FILE = "jev-usage.json"
+_STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 MAX_BATCH = 10
 MAX_SOURCE_CHARS = 16000
 
@@ -218,6 +224,84 @@ def _batches(items):
     return batches
 
 
+def monthly_cap():
+    """The one source of the budget: jev_usage.max_judgments_per_month in execution-policy.json."""
+    try:
+        cap = _load(EXECUTION_POLICY)["jev_usage"]["max_judgments_per_month"]
+        if type(cap) is not int or cap <= 0:
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        raise ClassificationError("invalid-policy") from None
+    return cap
+
+
+def default_usage_path(environ=None):
+    """Per-machine ledger path, never inside the skills tree: JEV_USAGE_LEDGER, else $XDG_STATE_HOME (absolute) or ~/.local/state."""
+    env = os.environ if environ is None else environ
+    override = env.get(LEDGER_ENV)
+    if override:
+        path = Path(override).expanduser()
+        if not path.is_absolute():
+            raise ClassificationError("invalid-paths")
+    else:
+        state = env.get("XDG_STATE_HOME")
+        base = Path(state) if state and Path(state).is_absolute() else Path(env.get("HOME") or Path.home()) / ".local/state"
+        path = base / LEDGER_DIR / LEDGER_FILE
+    path = path.resolve()
+    if path == SKILLS_ROOT or SKILLS_ROOT in path.parents:
+        raise ClassificationError("usage-ledger-in-skills")
+    return path
+
+
+def ensure_ledger(path):
+    """Create an empty ledger (and its directory) when it is missing. An existing file is never touched; 'x' keeps two first writers safe."""
+    path = Path(path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("x", encoding="utf-8") as stream:
+            json.dump({"schema_version": 1, "attempted_judgments": 0, "batches": []}, stream)
+            stream.write("\n")
+    except FileExistsError:
+        pass
+    except OSError:
+        raise ClassificationError("persistence-failed") from None
+
+
+def utc_now(now=None):
+    """The moment that decides the month. `now` is test injection (a callable returning an aware datetime), not CLI."""
+    moment = (now or (lambda: datetime.datetime.now(datetime.timezone.utc)))()
+    if not isinstance(moment, datetime.datetime) or moment.tzinfo is None:
+        raise ClassificationError("invalid-limits")
+    return moment.astimezone(datetime.timezone.utc)
+
+
+def stamp(moment):
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def usage_summary(ledger, moment):
+    """This month's attempts (dated batches in the UTC month of `moment`), what no date can place (legacy counts, reported but never
+    charged to a month) and the lifetime total (information only)."""
+    month = moment.strftime("%Y-%m")
+    dated = in_month = 0
+    for batch in ledger["batches"]:
+        if "at" in batch:
+            dated += batch["questions"]
+            if batch["at"][:7] == month:
+                in_month += batch["questions"]
+    return {"month": month, "month_attempted_judgments": in_month,
+            "undated_attempted_judgments": ledger["attempted_judgments"] - dated,
+            "attempted_judgments": ledger["attempted_judgments"]}
+
+
+def check_month_budget(ledger, selected, ceiling, moment):
+    """Before any call: this month's attempts plus this run's selection must fit the cap. Returns the summary."""
+    summary = usage_summary(ledger, moment)
+    if summary["month_attempted_judgments"] + selected > ceiling:
+        raise ClassificationError("budget-exceeded")
+    return summary
+
+
 def _usage_ledger(path):
     ledger = _load(path) if Path(path).exists() else {"schema_version": 1, "attempted_judgments": 0, "batches": []}
     try:
@@ -229,6 +313,10 @@ def _usage_ledger(path):
         for batch in ledger["batches"]:
             if type(batch["questions"]) is not int or batch["questions"] <= 0:
                 raise ValueError
+            if "at" in batch:    # a legacy batch has no date; a date that is present must be a real UTC stamp, never silently "undated"
+                if not isinstance(batch["at"], str) or not _STAMP.fullmatch(batch["at"]):
+                    raise ValueError
+                datetime.datetime.strptime(batch["at"], "%Y-%m-%dT%H:%M:%SZ")
             count += batch["questions"]
         if count > ledger["attempted_judgments"]:
             raise ValueError
@@ -237,16 +325,17 @@ def _usage_ledger(path):
     return ledger
 
 
-def run(catalog_path, usage_path, limit, max_judgments=2000, dry_run=False, model=None, policy_path=POLICY, timeout=30, _transport=None):
+def run(catalog_path, usage_path, limit, max_judgments=None, dry_run=False, model=None, policy_path=POLICY, timeout=30, _transport=None, _now=None):
     """Run up to limit pending judgments. _transport is test injection, not CLI.
 
     Every successful batch is durable. A later failure preserves prior successes
     and consumes the failed batch reservation without modifying its item records.
     """
-    if (type(limit) is not int or limit <= 0 or type(max_judgments) is not int or max_judgments <= 0
+    if (type(limit) is not int or limit <= 0 or (max_judgments is not None and (type(max_judgments) is not int or max_judgments <= 0))
             or not _number(timeout) or timeout <= 0):
         raise ClassificationError("invalid-limits")
-    catalog_path, usage_path = Path(catalog_path), Path(usage_path)
+    catalog_path = Path(catalog_path)
+    usage_path = default_usage_path() if usage_path is None else Path(usage_path)
     if catalog_path.resolve() == usage_path.resolve():
         raise ClassificationError("invalid-paths")
     policy = load_policy(policy_path, model)
@@ -271,17 +360,17 @@ def run(catalog_path, usage_path, limit, max_judgments=2000, dry_run=False, mode
     selected = pending[:limit]
     batches = _batches(selected)
     ledger = _usage_ledger(usage_path)
-    ceiling = min(MAX_JUDGMENTS, max_judgments)
-    if ledger["attempted_judgments"] + len(selected) > ceiling:
-        raise ClassificationError("budget-exceeded")
+    cap = monthly_cap()
+    ceiling = cap if max_judgments is None else min(cap, max_judgments)    # a per-call value can only lower the policy cap
+    summary = check_month_budget(ledger, len(selected), ceiling, utc_now(_now))
     result = {"status": "dry-run" if dry_run else ("already-complete" if not pending else "classified"),
               "pending": len(pending), "selected": len(selected), "classified": 0,
-              "requests": len(batches), "remaining": len(pending),
-              "attempted_judgments": ledger["attempted_judgments"], "max_judgments": ceiling,
+              "requests": len(batches), "remaining": len(pending), **summary, "max_judgments": ceiling,
               "input_tokens": 0, "output_tokens": 0, "usage_derived_usd": 0.0}
     if dry_run or not pending:
         return result
     key = read_api_key()
+    ensure_ledger(usage_path)
     try:
         lock = usage_path.with_suffix(usage_path.suffix + ".lock").open("a")
     except OSError:
@@ -289,20 +378,19 @@ def run(catalog_path, usage_path, limit, max_judgments=2000, dry_run=False, mode
     with lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         ledger = _usage_ledger(usage_path)
-        if ledger["attempted_judgments"] + len(selected) > ceiling:
-            raise ClassificationError("budget-exceeded")
+        moment = utc_now(_now)
+        check_month_budget(ledger, len(selected), ceiling, moment)
         # Re-read under the process lock: another runner may have completed our snapshot.
         catalog = _load(catalog_path)
         selected = _pending(catalog['items'], policy)[:limit]
         batches = _batches(selected)
-        if ledger["attempted_judgments"] + len(selected) > ceiling:
-            raise ClassificationError("budget-exceeded")
+        result.update(check_month_budget(ledger, len(selected), ceiling, moment))
         result.update(selected=len(selected), requests=len(batches), remaining=len(_pending(catalog['items'], policy)))
         if not selected:
-            result.update(status='already-complete', attempted_judgments=ledger['attempted_judgments'])
+            result.update(status='already-complete')
             return result
         for batch in batches:
-            entry = {"model": policy["model"], "questions": len(batch), "status": "reserved",
+            entry = {"model": policy["model"], "questions": len(batch), "status": "reserved", "at": stamp(moment),
                      "duration_seconds": None, "input_tokens": None, "output_tokens": None,
                      "usage_derived_usd": None}
             ledger["attempted_judgments"] += len(batch)
@@ -361,7 +449,7 @@ def run(catalog_path, usage_path, limit, max_judgments=2000, dry_run=False, mode
             result["input_tokens"] += usage["input_tokens"]
             result["output_tokens"] += usage["output_tokens"]
             result["usage_derived_usd"] += cost
-        result["attempted_judgments"] = ledger["attempted_judgments"]
+        result.update(usage_summary(ledger, moment))
         result["remaining"] -= result["classified"]
     return result
 
@@ -369,9 +457,11 @@ def run(catalog_path, usage_path, limit, max_judgments=2000, dry_run=False, mode
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--catalog", required=True)
-    parser.add_argument("--usage-ledger", required=True)
+    parser.add_argument("--usage-ledger", default=None,
+                        help="usage ledger path (default: per-machine state outside the skills tree; JEV_USAGE_LEDGER overrides)")
     parser.add_argument("--limit", type=int, required=True)
-    parser.add_argument("--max-judgments", type=int, default=2000)
+    parser.add_argument("--max-judgments", type=int, default=None,
+                        help="lower this month's cap for this run; it can never raise the cap set in execution-policy.json")
     parser.add_argument("--model", default=None, help="pinned Jev version; aliases are rejected")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)

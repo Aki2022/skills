@@ -76,7 +76,7 @@ def _acquire(root, date, rows, acquire, work):
     source = Path(work) / 'candidates.json'
     source.write_text(json.dumps({'judgment_candidates': rows}, ensure_ascii=False), encoding='utf-8')
     result = jr.run(source, answers, acquire['limit'], dry_run=not acquire.get('execute'),
-                    _transport=acquire.get('_transport'), _usage_path=acquire.get('_usage_path', jr.USAGE))
+                    _transport=acquire.get('_transport'), _usage_path=acquire.get('_usage_path'))
     if acquire.get('execute') and answers.exists():
         replacement = Path(work) / 'replacement.json'
         rep, _, _ = judge.run(root, date, str(answers), str(replacement))

@@ -42,8 +42,10 @@ python3 <skill>/scripts/judgment_run.py --candidates candidates.json --answers u
 
 checkが未承認mustでexit 2でも候補は取得できる。候補以外のcheck結果を合格扱いにしない。
 既定はdry-runで認証読取・通信・書込みなし。executeは別途許可された外部送信と従量予算内だけで使う。
-新しいSDK・認証設定を作らず、classify.pyと同じcatalog/classification-usage.jsonをlockして累計2,000判定を守る。
-既存使用量ファイルが無ければ停止する。CLIから別ファイルや上限増加を指定できない。
+新しいSDK・認証設定を作らず、classify.pyと同じ使用量台帳をlockして、暦月ごとの上限を守る。上限は `execution-policy.json` の `jev_usage.max_judgments_per_month` が唯一の出所で、コードに数を持たない。
+台帳は skills の外の、この machine 専用の置き場にある（`${XDG_STATE_HOME:-$HOME/.local/state}/own-design-author/jev-usage.json`。環境変数 `JEV_USAGE_LEDGER` で変える。無ければ作る）。skills のtreeの中を指す値は拒否する。旧 `catalog/classification-usage.json` はもう書かない・読まない（履歴の記録として残るだけ）。
+月は UTC の暦月。各batchは予約時の時刻（`at`）を持ち、当月の合計は当月の `at` を持つbatchの件数。`at` を持たない旧い台帳の件数（`undated_attempted_judgments`）は報告するが、どの月にも数えない（累計 `attempted_judgments` は参考値）。形の壊れた `at` は拒否する。
+通信前の確認は「当月の件数＋この回の選択件数」が上限以内か。越えるなら 1 件も送らず `budget-exceeded`（未実行・exit 2。合格ではない）。CLIから上限を上げられない（`--max-judgments` は下げるだけ）。台帳を明示する時（`--usage-ledger`）、judgment_run は既存ファイルだけを受ける（打ち間違いで空の台帳＝上限のやり直しにならないように）。
 10問/16,000文字以内に分割し、通信前に問数を予約する。失敗や未検証回答も予約数を消費し、自動再試行しない。
 小規模試行後の実使用量に基づいて残りを見積もる。usage_derived_usdは使用量と設定単価からの計算で、請求額・金額上限ではない。
 成功バッチごとに保存し、同じcandidate/policyの回答は再取得しない。入力・policy変更、破損した回答、symlink、対象0件は拒否する。

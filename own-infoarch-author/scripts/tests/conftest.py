@@ -39,3 +39,10 @@ def no_live_jev(monkeypatch, tmp_path_factory):
     def refuse(payload, key, timeout):
         raise LiveJevCall('a test called the live Jev service (pass a transport double)')
     monkeypatch.setattr(classify, '_post', refuse)
+
+
+@pytest.fixture(autouse=True)
+def jev_usage_ledger_in_tmp(monkeypatch, tmp_path):
+    """The usage ledger defaults to per-machine state outside the repo (JEV_USAGE_LEDGER overrides). A test that reached that default would
+    spend the real monthly budget, so every test gets a ledger path inside its own temporary directory unless it passes one itself."""
+    monkeypatch.setenv('JEV_USAGE_LEDGER', str(tmp_path / 'machine-state' / 'jev-usage.json'))

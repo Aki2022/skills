@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
-  "classify": {"provider":"typesafe", "model":"jev-1.13.0", "max_judgments":2000},
+  "classify": {"provider":"typesafe", "model":"jev-1.13.0"},
+  "jev_usage": {"comment":"The one place the Jev/TypeSafe budget is set. Attempted judgments (failed ones count) are capped per calendar month, UTC, across every caller (classify.py, judgment_run.py, claim_judge.py, claim_precision.py). The check runs before any call; over the cap the run stops as budget-exceeded (not run, exit 2). The ledger lives outside the skills tree (see references/judgments-and-modules.md). Per-run ceilings are separate: classify --limit, claim_gate max_judgments_per_run and max_input_tokens_per_run.", "max_judgments_per_month":20000},
   "propose": {"tier":"sonnet", "generation_token_ceiling":100000, "enforcement":"workstream ledger; no automatic invocation"},
   "l0": {"model":null, "network":false},
   "l1": {"model":null},

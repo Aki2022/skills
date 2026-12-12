@@ -95,10 +95,19 @@ def test_dry_run_never_reads_auth_calls_or_writes(tmp_path, monkeypatch):
     assert catalog.read_bytes() == before and not usage.exists()
 
 
+def dated_now_ledger(path, attempted):
+    """A ledger whose current UTC month already holds `attempted` judgments."""
+    import datetime
+    now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    path.write_text(json.dumps({"schema_version": 1, "attempted_judgments": attempted,
+                                "batches": [{"model": "jev-1.13.0", "questions": attempted, "status": "succeeded", "at": now}]}))
+
+
 def test_shared_ceiling_and_failure_consumption(tmp_path, monkeypatch):
     monkeypatch.setenv("TYPESAFE_API_KEY", "test-secret")
     catalog, usage = files(tmp_path, 3)
-    usage.write_text(json.dumps({"schema_version": 1, "attempted_judgments": 1999, "batches": []}))
+    cap = m.monthly_cap()
+    dated_now_ledger(usage, cap - 1)
     with pytest.raises(m.ClassificationError, match="budget"):
         m.run(catalog, usage, limit=3, _transport=lambda *a: pytest.fail("over budget call"))
     before = catalog.read_bytes()
@@ -109,14 +118,12 @@ def test_shared_ceiling_and_failure_consumption(tmp_path, monkeypatch):
     assert "test-secret" not in str(error.value)
     assert catalog.read_bytes() == before
     ledger = json.loads(usage.read_text())
-    assert ledger["attempted_judgments"] == 2000
-    assert ledger["batches"][-1]["status"] == "failed"
+    assert ledger["attempted_judgments"] == cap          # the failed attempt consumed its reservation
+    assert ledger["batches"][-1]["status"] == "failed" and ledger["batches"][-1]["at"]
     assert "test-secret" not in usage.read_text()
-    # A caller-supplied max_judgments above the module ceiling never raises it:
-    # MAX_JUDGMENTS is the true shared cap regardless of a large per-call override.
-    usage.write_text(json.dumps({"schema_version": 1, "attempted_judgments": m.MAX_JUDGMENTS, "batches": []}))
+    # A caller-supplied max_judgments above the policy cap never raises it: the cap is the true shared limit.
     with pytest.raises(m.ClassificationError, match="budget"):
-        m.run(catalog, usage, limit=1, max_judgments=m.MAX_JUDGMENTS * 10, _transport=responder([]))
+        m.run(catalog, usage, limit=1, max_judgments=cap * 10, _transport=responder([]))
 
 
 @pytest.mark.parametrize("kind", ["wrong_model", "missing_answer", "invalid_answer", "bad_usage", "not_json"])

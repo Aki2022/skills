@@ -121,3 +121,33 @@ def test_javascript_consumer_reads_approved_manifest_and_rejects_stale_ledger(pr
     write(lp.path(root, 'ledger'),[])
     assert subprocess.run(args,capture_output=True).returncode!=0
     with pytest.raises(ValueError,match='stale manifest'):load_manifest(lp.path(root, 'resolved', 'web.json'))
+
+
+def test_a_stale_manifest_names_the_changed_layer_input_and_its_hashes_in_both_consumers(project):
+    import hashlib
+    root,_=project;approve(project);assert check(project,ship=True)['exit_code']==0
+    manifest=lp.path(root, 'resolved', 'web.json')
+    ledger=lp.path(root, 'ledger');key=ledger.relative_to(lp.path(root, 'layers')).as_posix()
+    recorded=json.loads(manifest.read_text())['input_hashes'][key]
+    assert recorded==hashlib.sha256(ledger.read_bytes()).hexdigest()
+    write(ledger,[])
+    now=hashlib.sha256(ledger.read_bytes()).hexdigest()
+    assert recorded!=now
+    with pytest.raises(ValueError) as raised:load_manifest(manifest)
+    message=str(raised.value)
+    assert 'rerun L0' in message and key in message and recorded[:12] in message and now[:12] in message,message
+    module=(SKILL/'scripts/resolved_contract.mjs').as_uri()
+    script='import {loadManifest} from '+json.dumps(module)+'; loadManifest(process.argv.at(-1));'
+    node=subprocess.run([os.environ.get('DESIGN_TEST_NODE','node'),'--input-type=module','-e',script,str(manifest)],capture_output=True,text=True)
+    text=node.stdout+node.stderr
+    assert node.returncode!=0 and 'rerun L0' in text and key in text and recorded[:12] in text and now[:12] in text,text
+
+
+def test_a_stale_manifest_with_many_changed_inputs_lists_a_few_and_counts_the_rest(project):
+    from design_modules import describe_input_changes
+    expected={f'f{i}.json':f'{i:064x}' for i in range(8)}
+    actual={k:('f'*64 if i<7 else v) for i,(k,v) in enumerate(expected.items())}
+    text=describe_input_changes(expected,actual)
+    assert text.count('f0.json')==1 and 'f3.json' not in text and '+4 more' in text,text
+    assert describe_input_changes({'a':'1'*64},{'a':'1'*64})==''
+    assert 'removed' in describe_input_changes({'a':'1'*64},{}) and 'added' in describe_input_changes({},{'b':'2'*64})

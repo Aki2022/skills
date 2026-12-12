@@ -39,7 +39,8 @@ def load_manifest(path):
                 raise ValueError('design input escapes repository')
             actual[rel.as_posix()] = hashlib.sha256(source.read_bytes()).hexdigest()
     if actual != expected:
-        raise ValueError('stale manifest; rerun L0')
+        from design_modules import describe_input_changes
+        raise ValueError('stale manifest; rerun L0 (' + describe_input_changes(expected, actual) + ')')
     for key in ('text_contrast', 'large_text_contrast', 'ui_contrast', 'target_size_px',
                 'focus_width_px', 'focus_contrast'):
         value = data.get('minimums', {}).get(key)
@@ -86,6 +87,9 @@ if __name__=='__main__':
     try:
         if len(sys.argv)!=2:raise ValueError('one manifest required')
         load_manifest(sys.argv[1])
-    except (OSError,ValueError,KeyError,TypeError):
+    except ValueError as reason:  # our own messages (repo-relative paths and short hashes); say why, not only that
+        print('manifest unavailable, invalid or stale: '+str(reason)[:300],file=sys.stderr)
+        raise SystemExit(2)
+    except (OSError,KeyError,TypeError):
         print('manifest unavailable, invalid or stale',file=sys.stderr)
         raise SystemExit(2)

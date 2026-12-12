@@ -216,6 +216,35 @@ def test_no_keyword_found_is_reported_with_the_keywords_that_were_missing():
     assert r['matched'] == [] and r['missing'] == ['無料 体験', '資料請求']
 
 
+def across(keywords, wide, narrow):
+    return lib_eval(f'(await import({json.dumps(GATE.as_uri())})).keywordMatchAcrossWidths({json.dumps(keywords)}, {json.dumps(wide)}, {json.dumps(narrow)})')
+
+
+def test_every_declared_keyword_must_be_in_the_hero_at_both_widths():
+    r = across(['無料 体験', '資料請求'], '無料の体験と資料請求', '無料の体験と資料請求')
+    assert r['ok'] is True and r['matched'] == ['無料 体験', '資料請求'] and r['missing'] == []
+
+
+def test_one_missing_keyword_fails_even_when_another_keyword_matches():
+    """The reported wrong pass: one keyword matched, the other absent from the whole page, and it passed."""
+    r = across(['kw-a', 'kw-b'], 'kw-a の見出し', 'kw-a の見出し')
+    assert r['ok'] is False and r['matched'] == ['kw-a']
+    assert r['missing'] == [{'keyword': 'kw-b', 'widths': [1280, 375]}]
+
+
+def test_a_keyword_missing_at_only_one_width_fails_and_names_that_width():
+    r = across(['kw-a', 'kw-b'], 'kw-a kw-b', 'kw-a')
+    assert r['ok'] is False and r['missing'] == [{'keyword': 'kw-b', 'widths': [375]}]
+    assert r['missing_narrow'] == ['kw-b'] and r['missing_wide'] == []
+    r = across(['kw-a', 'kw-b'], 'kw-a', 'kw-a kw-b')
+    assert r['ok'] is False and r['missing'] == [{'keyword': 'kw-b', 'widths': [1280]}]
+
+
+def test_each_missing_keyword_is_listed_separately():
+    r = across(['kw-a', 'kw-b', 'kw-c'], 'kw-a', 'kw-a kw-c')
+    assert [m['keyword'] for m in r['missing']] == ['kw-b', 'kw-c'] and r['missing'][1]['widths'] == [1280]
+
+
 # ---------------------------------------------------------------- the real type and the template
 
 def test_the_real_lp_type_documents_the_hero_block():
@@ -223,6 +252,13 @@ def test_the_real_lp_type_documents_the_hero_block():
     assert 'outline_check: hero=required' in text
     for word in ('authority', 'offer', 'cta_microcopy', 'ad_keywords', 'ad_traffic', 'trust_strip'):
         assert word in text, word
+
+
+def test_the_template_and_the_docs_name_the_offer_and_authority_marks():
+    base = SCRIPTS.parent
+    for rel in ('assets/outline.template.yaml', 'references/types/lp.md', 'references/outline-check.md', 'playbooks/persuade.md'):
+        text = (base / rel).read_text(encoding='utf-8')
+        assert 'data-hero-authority' in text and 'data-hero-offer' in text, rel
 
 
 def test_the_template_carries_the_hero_fields_and_still_parses():
@@ -237,8 +273,8 @@ def test_the_template_carries_the_hero_fields_and_still_parses():
 def hero_html(hero_inner=None, trust_inner='<p data-proof="prf-0002">運営者の実績</p>', body_inner='<p data-proof="prf-0001">本文</p>', micro=True, css=ROOT_CSS):
     hero_inner = hero_inner if hero_inner is not None else (
         '<h1>誰の何が良くなる</h1>'
-        '<p data-proof="prf-0001">実績の 1 文</p>'
-        '<p data-proof="prf-0003">無料で試せる</p>'
+        '<p data-hero-authority data-proof="prf-0001">実績の 1 文</p>'
+        '<p data-hero-offer data-proof="prf-0003">無料で試せる</p>'
         '<a href="#" data-action="act-1">申し込む</a>'
         + ('<p data-cta-microcopy data-proof="prf-0004 prf-0005">1 か月無料・いつでもやめられる</p>' if micro else ''))
     parts = [f'<section data-section="hero">{hero_inner}</section>',
@@ -291,11 +327,21 @@ def test_an_ad_keyword_absent_from_the_hero_goes_red(pw_dir, work):
     assert '別の言葉' in d['checks']['message-match']['detail']
 
 
-def test_an_ad_keyword_in_the_hero_text_is_green(pw_dir, work):
-    hero = '{authority: prf-0001, offer: cost, cta_microcopy: [duration, destination], ad_keywords: [別の言葉, 良くなる 誰]}'
+def test_every_ad_keyword_in_the_hero_text_is_green(pw_dir, work):
+    hero = '{authority: prf-0001, offer: cost, cta_microcopy: [duration, destination], ad_keywords: [無料 試せる, 良くなる 誰]}'
     rc, d, out = check(pw_dir, work, hero=hero, traffic='ad_traffic: listing')
     assert rc == 0 and d['checks']['message-match']['ok'], out
-    assert d['hero']['message_match']['matched'] == ['良くなる 誰']
+    assert d['hero']['message_match']['matched'] == ['無料 試せる', '良くなる 誰'] and d['hero']['message_match']['missing'] == []
+
+
+def test_one_ad_keyword_absent_from_the_whole_page_goes_red_even_when_another_matches(pw_dir, work):
+    """The reported wrong pass: [matching, absent-everywhere] used to be green."""
+    hero = '{authority: prf-0001, offer: cost, cta_microcopy: [duration, destination], ad_keywords: [別の言葉, 良くなる 誰]}'
+    rc, d, out = check(pw_dir, work, hero=hero, traffic='ad_traffic: listing')
+    detail = d['checks']['message-match']['detail']
+    assert rc == 1 and failed(d) == ['message-match'], (failed(d), out)
+    assert '別の言葉' in detail and '1280' in detail and '375' in detail and '良くなる 誰' not in detail.split('。')[0], detail
+    assert d['hero']['message_match']['missing'] == [{'keyword': '別の言葉', 'widths': [1280, 375]}]
 
 
 def test_a_keyword_that_is_in_the_page_but_not_in_the_hero_does_not_count(pw_dir, work):
@@ -304,13 +350,19 @@ def test_a_keyword_that_is_in_the_page_but_not_in_the_hero_does_not_count(pw_dir
     assert rc == 1 and failed(d) == ['message-match']
 
 
-def test_a_keyword_hidden_on_the_narrow_screen_does_not_count(pw_dir, work):
-    css = ROOT_CSS + ' @media (max-width:600px){ .wide-only{display:none} }'
-    inner = ('<h1>見出し</h1><p class="wide-only">限定の語</p><p data-proof="prf-0001">実績</p><p data-proof="prf-0003">無料</p>'
+@pytest.mark.parametrize('css, hidden_label, shown_label', [
+    ('@media (max-width:600px){ .only{display:none} }', '375', '1280'),
+    ('@media (min-width:601px){ .only{display:none} }', '1280', '375'),
+])
+def test_a_keyword_hidden_at_only_one_width_goes_red_and_names_that_width(pw_dir, work, css, hidden_label, shown_label):
+    inner = ('<h1>見出し</h1><p class="only">限定の語</p><p data-hero-authority data-proof="prf-0001">実績</p><p data-hero-offer data-proof="prf-0003">無料</p>'
              '<a href="#" data-action="act-1">申し込む</a><p data-cta-microcopy data-proof="prf-0004 prf-0005">無料</p>')
-    hero = '{authority: prf-0001, offer: cost, cta_microcopy: [duration, destination], ad_keywords: [限定の語]}'
-    rc, d, out = check(pw_dir, work, html=hero_html(hero_inner=inner, css=css), hero=hero, traffic='ad_traffic: listing')
-    assert rc == 1 and failed(d) == ['message-match'] and '375' in d['checks']['message-match']['detail']
+    hero = '{authority: prf-0001, offer: cost, cta_microcopy: [duration, destination], ad_keywords: [見出し, 限定の語]}'
+    rc, d, out = check(pw_dir, work, html=hero_html(hero_inner=inner, css=ROOT_CSS + ' ' + css), hero=hero, traffic='ad_traffic: listing')
+    assert rc == 1 and failed(d) == ['message-match']
+    detail = d['checks']['message-match']['detail']
+    assert '限定の語' in detail and hidden_label in detail and shown_label not in detail, detail
+    assert d['hero']['message_match']['missing'] == [{'keyword': '限定の語', 'widths': [int(hidden_label)]}]
 
 
 def test_missing_microcopy_mark_goes_red(pw_dir, work):
@@ -323,42 +375,127 @@ def test_missing_microcopy_mark_goes_red(pw_dir, work):
     ('wide', '@media (min-width:601px){ .mc{display:none} }', '1280'),
 ])
 def test_microcopy_hidden_at_one_width_goes_red_and_names_that_width(pw_dir, work, hidden_at, css, label):
-    inner = ('<h1>見出し</h1><p data-proof="prf-0001">実績</p><p data-proof="prf-0003">無料</p>'
+    inner = ('<h1>見出し</h1><p data-hero-authority data-proof="prf-0001">実績</p><p data-hero-offer data-proof="prf-0003">無料</p>'
              '<a href="#" data-action="act-1">申し込む</a><p class="mc" data-cta-microcopy data-proof="prf-0004 prf-0005">1 か月無料</p>')
     rc, d, out = check(pw_dir, work, html=hero_html(hero_inner=inner, css=ROOT_CSS + ' ' + css))
     assert rc == 1 and failed(d) == ['hero-microcopy'] and label in d['checks']['hero-microcopy']['detail'], (hidden_at, d['checks']['hero-microcopy'])
 
 
 def test_microcopy_with_a_number_and_no_proof_goes_red(pw_dir, work):
-    inner = ('<h1>見出し</h1><p data-proof="prf-0001">実績</p><p data-proof="prf-0003">無料</p><a href="#" data-action="act-1">申し込む</a>'
+    inner = ('<h1>見出し</h1><p data-hero-authority data-proof="prf-0001">実績</p><p data-hero-offer data-proof="prf-0003">無料</p><a href="#" data-action="act-1">申し込む</a>'
              '<p data-cta-microcopy>3 分で申し込める</p>')
     rc, d, out = check(pw_dir, work, hero_html(hero_inner=inner))
     assert rc == 1 and failed(d) == ['hero-microcopy'] and 'data-proof' in d['checks']['hero-microcopy']['detail']
 
 
 def test_microcopy_proof_outside_the_declared_ids_goes_red(pw_dir, work):
-    inner = ('<h1>見出し</h1><p data-proof="prf-0001">実績</p><p data-proof="prf-0003">無料</p><a href="#" data-action="act-1">申し込む</a>'
+    inner = ('<h1>見出し</h1><p data-hero-authority data-proof="prf-0001">実績</p><p data-hero-offer data-proof="prf-0003">無料</p><a href="#" data-action="act-1">申し込む</a>'
              '<p data-cta-microcopy data-proof="prf-0001">3 分で申し込める</p>')
     rc, d, out = check(pw_dir, work, hero_html(hero_inner=inner))
     assert rc == 1 and failed(d) == ['hero-microcopy'] and 'prf-0001' in d['checks']['hero-microcopy']['detail']
 
 
 def test_declared_authority_missing_from_the_hero_goes_red(pw_dir, work):
-    inner = ('<h1>見出し</h1><p data-proof="prf-0003">無料</p><a href="#" data-action="act-1">申し込む</a>'
+    inner = ('<h1>見出し</h1><p data-hero-offer data-proof="prf-0003">無料</p><a href="#" data-action="act-1">申し込む</a>'
              '<p data-cta-microcopy data-proof="prf-0004">1 か月</p>')
     rc, d, out = check(pw_dir, work, hero_html(hero_inner=inner, body_inner='<p data-proof="prf-0001">本文</p>'))
-    assert rc == 1 and failed(d) == ['hero-authority'] and 'prf-0001' in d['checks']['hero-authority']['detail']
+    assert rc == 1 and failed(d) == ['hero-authority'] and 'prf-0001' in d['checks']['hero-authority']['detail'] and 'data-hero-authority' in d['checks']['hero-authority']['detail']
 
 
 def test_declared_offer_missing_from_the_hero_goes_red(pw_dir, work):
-    inner = ('<h1>見出し</h1><p data-proof="prf-0001">実績</p><a href="#" data-action="act-1">申し込む</a>'
+    inner = ('<h1>見出し</h1><p data-hero-authority data-proof="prf-0001">実績</p><a href="#" data-action="act-1">申し込む</a>'
              '<p data-cta-microcopy data-proof="prf-0004">1 か月</p>')
     rc, d, out = check(pw_dir, work, hero_html(hero_inner=inner))
-    assert rc == 1 and failed(d) == ['hero-offer'] and 'prf-0003' in d['checks']['hero-offer']['detail']
+    assert rc == 1 and failed(d) == ['hero-offer'] and 'prf-0003' in d['checks']['hero-offer']['detail'] and 'data-hero-offer' in d['checks']['hero-offer']['detail']
+
+
+# ---- the offer / authority line must be MARKED, visible at both widths, and cite the declared id on its own element
+
+HERO_TAIL = '<a href="#" data-action="act-1">申し込む</a><p data-cta-microcopy data-proof="prf-0004 prf-0005">1 か月無料・いつでもやめられる</p>'
+MARK = {'authority': ('data-hero-authority', 'prf-0001'), 'offer': ('data-hero-offer', 'prf-0003')}
+
+
+def other(name):
+    return 'offer' if name == 'authority' else 'authority'
+
+
+def marked(name, text='実績の 1 文', proof=None, extra=''):
+    attr, ref = MARK[name]
+    return f'<p {attr}{extra} data-proof="{proof if proof is not None else ref}">{text}</p>'
+
+
+@pytest.mark.parametrize('name', ['authority', 'offer'])
+def test_the_reported_shape_an_unmarked_line_citing_the_same_ref_does_not_satisfy_the_check(pw_dir, work, name):
+    """A hero line about something else cites the declared ref; the real line is in an unmarked button label: used to pass."""
+    attr, ref = MARK[name]
+    inner = f'<h1>見出し</h1><p data-proof="{ref}">別の話をしている 1 文</p>' + marked(other(name)) + HERO_TAIL
+    rc, d, out = check(pw_dir, work, hero_html(hero_inner=inner))
+    detail = d['checks'][f'hero-{name}']['detail']
+    assert rc == 1 and failed(d) == [f'hero-{name}'], (failed(d), out)
+    assert attr in detail and ref in detail and 'hero.' + name in detail, detail      # says what to add, and which id the line must cite
+    assert '印が無い' in detail and '隠れ' not in detail, detail                      # no mark at all is not reported as a hidden one
+
+
+@pytest.mark.parametrize('name', ['authority', 'offer'])
+def test_a_marked_line_whose_own_proof_lacks_the_declared_id_goes_red_and_names_what_it_cites(pw_dir, work, name):
+    attr, ref = MARK[name]
+    inner = '<h1>見出し</h1>' + marked(name, proof='prf-0002') + marked(other(name)) + HERO_TAIL
+    rc, d, out = check(pw_dir, work, hero_html(hero_inner=inner))
+    detail = d['checks'][f'hero-{name}']['detail']
+    assert rc == 1 and failed(d) == [f'hero-{name}'] and ref in detail and 'prf-0002' in detail and attr in detail, detail
+
+
+@pytest.mark.parametrize('name', ['authority', 'offer'])
+def test_a_proof_held_only_by_an_ancestor_of_the_marked_line_does_not_count(pw_dir, work, name):
+    attr, ref = MARK[name]
+    inner = ('<h1>見出し</h1>' + f'<div data-proof="{ref}"><p {attr}>印の付いた行（自分の data-proof が無い）</p></div>' + marked(other(name)) + HERO_TAIL)
+    rc, d, out = check(pw_dir, work, hero_html(hero_inner=inner))
+    assert rc == 1 and failed(d) == [f'hero-{name}'] and '自身' in d['checks'][f'hero-{name}']['detail'], d['checks'][f'hero-{name}']
+
+
+@pytest.mark.parametrize('name', ['authority', 'offer'])
+def test_a_mark_outside_the_hero_does_not_count(pw_dir, work, name):
+    attr, ref = MARK[name]
+    inner = f'<h1>見出し</h1><p data-proof="{ref}">印の無い行（同じ ref を引く）</p>' + marked(other(name)) + HERO_TAIL
+    body = f'<p {attr} data-proof="{ref}">本文にある印</p>'
+    rc, d, out = check(pw_dir, work, hero_html(hero_inner=inner, body_inner=body))
+    assert rc == 1 and failed(d) == [f'hero-{name}'], out
+
+
+@pytest.mark.parametrize('name', ['authority', 'offer'])
+@pytest.mark.parametrize('css, label', [
+    ('@media (max-width:600px){ .mk{display:none} }', '375'),
+    ('@media (min-width:601px){ .mk{display:none} }', '1280'),
+])
+def test_a_marked_line_hidden_at_one_width_goes_red_and_names_that_width(pw_dir, work, name, css, label):
+    inner = '<h1>見出し</h1>' + marked(name, extra=' class="mk"') + marked(other(name)) + HERO_TAIL
+    rc, d, out = check(pw_dir, work, hero_html(hero_inner=inner, css=ROOT_CSS + ' ' + css))
+    detail = d['checks'][f'hero-{name}']['detail']
+    assert rc == 1 and failed(d) == [f'hero-{name}'] and label in detail and ('375' if label == '1280' else '1280') not in detail, detail
+
+
+@pytest.mark.parametrize('name', ['authority', 'offer'])
+def test_an_empty_marked_element_does_not_count(pw_dir, work, name):
+    inner = '<h1>見出し</h1>' + marked(name, text='') + marked(other(name)) + HERO_TAIL
+    rc, d, out = check(pw_dir, work, hero_html(hero_inner=inner))
+    assert rc == 1 and failed(d) == [f'hero-{name}'], out
+
+
+@pytest.mark.parametrize('name', ['authority', 'offer'])
+def test_a_marked_line_with_the_declared_id_among_several_refs_is_green(pw_dir, work, name):
+    inner = '<h1>見出し</h1>' + marked(name, proof=f'prf-0002 {MARK[name][1]}') + marked(other(name)) + HERO_TAIL
+    rc, d, out = check(pw_dir, work, hero_html(hero_inner=inner))
+    assert rc == 0 and d['checks'][f'hero-{name}']['ok'], out
+
+
+def test_a_none_offer_with_a_mark_on_the_page_warns_that_one_of_them_is_stale(pw_dir, work):
+    hero = '{authority: prf-0001, offer: 対象外：特典は無い, cta_microcopy: [duration, destination], ad_keywords: []}'
+    rc, d, out = check(pw_dir, work, hero=hero)
+    assert rc == 0 and any('data-hero-offer' in w for w in d['warnings']), d['warnings']
 
 
 def test_a_none_authority_asks_nothing_of_the_page(pw_dir, work):
-    inner = ('<h1>見出し</h1><p data-proof="prf-0003">無料</p><a href="#" data-action="act-1">申し込む</a>'
+    inner = ('<h1>見出し</h1><p data-hero-offer data-proof="prf-0003">無料</p><a href="#" data-action="act-1">申し込む</a>'
              '<p data-cta-microcopy data-proof="prf-0004 prf-0005">1 か月・やめられる</p>')
     hero = '{authority: 対象外：公表できる実績がまだ無い, offer: cost, cta_microcopy: [duration, destination], ad_keywords: []}'
     rc, d, out = check(pw_dir, work, hero_html(hero_inner=inner), hero=hero)

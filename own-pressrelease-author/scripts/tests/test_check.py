@@ -95,3 +95,40 @@ def test_missing_file_lists_skipped_checks(good):
 def test_empty_factbook_is_not_accepted(good):
     (good / 'factbook.md').write_text('', encoding='utf-8')
     assert run(good).returncode != 0
+
+
+def test_approve_records_current_hashes_and_invalidates_after_edit(good):
+    memo = good / 'memo.md'
+    replace(memo, '状態: 承認', '状態: 未承認')
+    p = subprocess.run([sys.executable, str(CLI), 'approve', str(good), '--status', '承認', '--date', '2026-12-12', '--words', 'この版を承認します'], text=True, capture_output=True)
+    assert p.returncode == 0, p.stdout + p.stderr
+    data = memo.read_text(encoding='utf-8')
+    assert '状態: 承認\n' in data and '依頼主の言葉: この版を承認します\n' in data
+    assert sha(good / 'factbook.md') in data and sha(good / 'release.md') in data
+    assert run(good).returncode == 0
+    with (good / 'release.md').open('a', encoding='utf-8') as f: f.write('変更')
+    assert run(good).returncode == 1
+
+
+def test_bulleted_approval_record_is_read(good):
+    p = good / 'memo.md'
+    text = p.read_text(encoding='utf-8')
+    for key in ('状態', '日付', '依頼主の言葉', 'factbook.sha256', 'release.sha256'):
+        text = text.replace('\n' + key + ':', '\n- ' + key + ':')
+    p.write_text(text, encoding='utf-8')
+    assert run(good).returncode == 0
+
+
+def test_rejection_is_recorded_and_not_accepted(good):
+    p = subprocess.run([sys.executable, str(CLI), 'approve', str(good), '--status', '差し戻し', '--date', '2026-12-12', '--words', '直してください'], text=True, capture_output=True)
+    assert p.returncode == 0
+    assert '状態: 差し戻し' in (good / 'memo.md').read_text(encoding='utf-8')
+    assert run(good).returncode == 1
+
+
+def test_approval_invalidated_by_line_ending_change(good):
+    path = good / 'release.md'
+    data = path.read_bytes()
+    assert b'\n' in data
+    path.write_bytes(data.replace(b'\n', b'\r\n', 1))
+    assert run(good).returncode == 1

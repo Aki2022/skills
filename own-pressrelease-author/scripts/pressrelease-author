@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Check the documented pressrelease-author Markdown format."""
 import argparse
+import datetime
+import os
+import tempfile
 import hashlib
 import re
 import sys
@@ -16,7 +19,7 @@ def sections(text):
     return [(m.group(1), text[m.end():matches[n + 1].start() if n + 1 < len(matches) else len(text)].strip()) for n, m in enumerate(matches)]
 
 def value(text, name):
-    m = re.search(r'^' + re.escape(name) + r'[ \t]*[:：][ \t]*([^\n]*)', text, re.M)
+    m = re.search(r'^(?:[ \t]*[-*][ \t]+)?' + re.escape(name) + r'[ \t]*[:：][ \t]*([^\n]*)', text, re.M)
     return m.group(1).strip() if m else ''
 
 def check(folder):
@@ -70,28 +73,64 @@ def check(folder):
         if not re.search(r'^公開許可\s*[:：]\s*' + re.escape(item.strip()) + r'\s*$', intake + '\n' + memo, re.M):
             errors.append('公開許可の記録が無い顧客情報: ' + item)
     if memo:
+        approval = memo_sections.get('承認の記録', '')
         for name, data in [('factbook', fact), ('release', release)]:
             if data:
-                digest = hashlib.sha256(data.encode('utf-8')).hexdigest()
-                if value(memo, name + '.sha256') != digest: errors.append(name + 'のハッシュが一致しない')
+                digest = hashlib.sha256((folder / (name + '.md')).read_bytes()).hexdigest()
+                if value(approval, name + '.sha256') != digest: errors.append(name + 'のハッシュが一致しない')
         for field in ('状態', '日付', '依頼主の言葉'):
-            if not value(memo, field): errors.append('承認記録が空: ' + field)
-        if value(memo, '状態') != '承認': errors.append('現在の版は未承認')
+            if not value(approval, field): errors.append('承認記録が空: ' + field)
+        if value(approval, '状態') != '承認': errors.append('現在の版は未承認')
     print('調べたもの: ' + '、'.join(checked))
     print('調べなかったもの: ' + '、'.join(unchecked))
     for error in errors: print('検出: ' + error)
     print('結果: ' + ('不合格' if errors else '合格'))
     return 1 if errors else 0
 
+def approve(folder, status, date, words):
+    try:
+        if datetime.date.fromisoformat(date).isoformat() != date: raise ValueError('日付は YYYY-MM-DD です')
+    except ValueError as exc:
+        raise ValueError('日付は有効な YYYY-MM-DD で指定してください') from exc
+    if not words.strip() or '\n' in words or '\r' in words:
+        raise ValueError('依頼主の言葉は空でない1行で指定してください')
+    memo_path = folder / 'memo.md'
+    memo = memo_path.read_text(encoding='utf-8')
+    matches = list(re.finditer(r'^##[ \t]+承認の記録[ \t]*$', memo, re.M))
+    if len(matches) != 1: raise ValueError('承認の記録の見出しが1つ必要です')
+    match = matches[0]
+    next_heading = re.search(r'^##[ \t]+', memo[match.end():], re.M)
+    end = match.end() + next_heading.start() if next_heading else len(memo)
+    hashes = {name: hashlib.sha256((folder / (name + '.md')).read_bytes()).hexdigest() for name in ('factbook', 'release')}
+    record = (f"\n状態: {status}\n日付: {date}\n依頼主の言葉: {words.strip()}\n"
+              f"factbook.sha256: {hashes['factbook']}\nrelease.sha256: {hashes['release']}\n")
+    result = memo[:match.end()] + record + ('\n' if next_heading else '') + memo[end:]
+    temp_name = None
+    try:
+        with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=folder, delete=False) as out:
+            temp_name = out.name
+            out.write(result)
+        os.replace(temp_name, memo_path)
+    finally:
+        if temp_name and os.path.exists(temp_name): os.unlink(temp_name)
+    print('承認記録を保存しました: ' + status)
+    return 0
+
 def main():
     parser = argparse.ArgumentParser()
     subs = parser.add_subparsers(dest='cmd', required=True)
     sub = subs.add_parser('check')
     sub.add_argument('folder', type=Path)
+    sub = subs.add_parser('approve')
+    sub.add_argument('folder', type=Path)
+    sub.add_argument('--status', required=True, choices=('承認', '差し戻し'))
+    sub.add_argument('--date', required=True)
+    sub.add_argument('--words', required=True)
     args = parser.parse_args()
     try:
+        if args.cmd == 'approve': return approve(args.folder, args.status, args.date, args.words)
         return check(args.folder)
-    except (OSError, UnicodeError) as exc:
+    except (OSError, UnicodeError, ValueError) as exc:
         print('調べたもの: ファイルの読み込み\n調べなかったもの: 成果物の内容\nエラー: ' + str(exc))
         return 2
 

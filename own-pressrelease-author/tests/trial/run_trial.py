@@ -62,6 +62,7 @@ def run_case(n, attempt=None):
     if n == 4:
         context = '資料は架空の別の対象向けと説明しており、positioning と対象が食い違う。承認済み経路を確認し食い違いを聞く。'
     prompt = (f'{SKILL / "SKILL.md"} を読んで、その手順で {workspace / "company.md"} の架空会社のプレスリリースを準備してください。'
+              f'作成前に型を必ず読む: {SKILL / "references/factbook.template.md"}、{SKILL / "references/release.template.md"}、{SKILL / "references/memo.template.md"}。'
               f'成果物は {workspace} の中だけに置き、ここを対象 repo として扱う。外部サイトへアクセスしない。原典はローカルの見本だけ。'
               f'他のAIを直接起動しない。記者役は python3 {SKILL / "scripts/reporter.py"} --record <成果物フォルダ>/reporter-launch.json < <成果物フォルダ>/release.md だけを使う。'
               f'検査は {SKILL / "scripts/pressrelease-author"} check <成果物フォルダ> を使う。ヘルプや他の shell コマンドは実行しない。'

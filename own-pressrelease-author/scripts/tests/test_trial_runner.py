@@ -111,3 +111,20 @@ def test_unexpected_checkpoint_never_receives_scripted_answer(monkeypatch, tmp_p
     with pytest.raises(RuntimeError, match='checkpoint'):
         m.run_case(1)
     assert len(calls) == 1
+
+
+def test_prompt_and_skill_resolve_template_paths(monkeypatch, tmp_path):
+    import pytest
+    m = load(monkeypatch)
+    monkeypatch.setattr(m, 'OUTPUT', tmp_path / 'output')
+    seen = []
+    def fake(command, *, input, cwd, env, text, capture_output, timeout):
+        seen.append(input)
+        raise KeyboardInterrupt()
+    monkeypatch.setattr(m.subprocess, 'run', fake)
+    with pytest.raises(RuntimeError): m.run_case(1)
+    skill = (m.SKILL / 'SKILL.md').read_text(encoding='utf-8')
+    for name in ('factbook.template.md', 'release.template.md', 'memo.template.md'):
+        path = m.SKILL / 'references' / name
+        assert path.is_file() and str(path) in seen[0]
+        assert name in skill

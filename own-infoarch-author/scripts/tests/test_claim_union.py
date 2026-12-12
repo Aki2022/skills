@@ -59,6 +59,13 @@ def test_a_short_source_is_kept_whole_and_the_long_one_gets_what_is_left():
     long = source(''.join(f'関係のない行 {n} です。\n' for n in range(200)) + '試用期間は 14 日間です。\n', 'docs/trial.md')
     span = cands(item(TWO_CLAIM, sources=[long, short]), cfg=cfg)[0][0]['input']['context']['source']['span']
     assert len(span) <= 500 and '月額は 980 円です。' in span and '14 日間' in span
+    assert len(span) >= 450, 'what the short source leaves unused goes to the long one (an equal split would leave about half the cap unused)'
+
+
+def test_the_cap_holds_even_when_the_labels_alone_would_not_fit():
+    cfg = {**cj.policy(), 'span_cap_chars': 30}
+    span = cands(item(TWO_CLAIM, sources=TWO), cfg=cfg)[0][0]['input']['context']['source']['span']
+    assert len(span) <= 30
 
 
 def test_sources_with_no_text_are_left_out_of_the_union():
@@ -151,8 +158,8 @@ def test_an_audience_line_with_no_number_or_offer_term_is_not_asked_either():
 
 
 def test_a_sentence_with_a_number_is_asked_all_three_page_questions():
-    assert page_kinds('14 日間は無料です') == set(cj.PAGE_KINDS)
-    assert page_kinds('１４日間は無料です') == set(cj.PAGE_KINDS), 'a full-width digit is a digit'
+    assert page_kinds('14 日間です') == set(cj.PAGE_KINDS), 'no offer term in it: the digit alone makes it a claim'
+    assert page_kinds('１４日間です') == set(cj.PAGE_KINDS), 'a full-width digit is a digit'
 
 
 def test_a_sentence_with_an_offer_term_from_the_policy_is_asked():

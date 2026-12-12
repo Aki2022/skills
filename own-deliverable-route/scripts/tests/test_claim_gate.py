@@ -210,6 +210,7 @@ def test_a_key_file_in_home_is_never_read_by_the_default_test_environment(tmp_pa
     (home / '.config/typesafe').mkdir(parents=True)
     (home / '.config/typesafe/api-key').write_text('canary-not-a-real-key', encoding='utf-8')
     python = subprocess.run(['sh', str(SKILLS / 'own-design-author/scripts/dependency-python')], capture_output=True, text=True, env=env()).stdout.strip()
+    subprocess.run(['git', 'init', '-q', str(repo)], check=True)    # the ledger preflight needs a git repo; without one the run stops before the key is ever looked up
     rc, out, err = gate('page', write_page(tmp_path), '--repo', repo, '--execute', '--usage-ledger', tmp_path / 'usage.json',
                         environ=env(HOME=str(home), CLAIM_GATE_PYTHON=python))    # the interpreter is found with the real HOME, then HOME moves
     assert rc == 2 and 'auth-unavailable' in json.loads(out or '{}').get('reason', err)

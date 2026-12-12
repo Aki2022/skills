@@ -55,7 +55,7 @@ export const HELP = `claim_gate.mjs — 段階の審査（機械 → Jev → LLM
   node claim_gate.mjs --help | -h                                                 この説明
 
 オプション:
-  --repo <dir>            repo の root（引き先の原文と、共有の判定台帳が置かれる所）。必須
+  --repo <dir>            git の repo の root（引き先の原文と、共有の判定台帳が置かれる所）。必須。--execute は、台帳に書けると確かめてから Jev を呼ぶ
   --claims <file>         outline のとき必須。{"schema": 1, "scope": "<outline の id>", "claims": [{"id", "text", "proofs": [<ref> | {ref, quote?, scope?}]}]}
   --outline <outline.yaml>  outline の proof_scope（誰を・何件・いつ・どう測ったか）を Jev に見せ、claim set の scope にする
   --spans <spans.json>    URL の本文を渡す（{"<url>": "<本文>"}）。URL は取りに行かない

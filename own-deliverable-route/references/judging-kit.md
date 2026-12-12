@@ -78,6 +78,7 @@ calibration/<基準の id>/pack/ と judging/   基準ページごとの、上�
 ## 段階の審査の道具の口（`--prev` と `--dispositions`）
 
 - `render` は pack に `section-hashes.json` を書く（調整役のファイル。審査員に渡さない）。
+- `render` は、ページの隣の `jev-report.json`（`claim_gate.mjs` の報告）が**このページの版**（`page_sha256` が一致）のときだけ pack に写す（調整役のファイル。置き場の古いものは消す）。`brief` はそれを読み、開いている Jev の所見を上限つきで「Jev の参考（未検証）」として `{{build_note}}` の後ろに足す。報告が無い・読めない・古い・走っていないときは、0 件とせず「Jev 未実行」と標準エラーに書く。`judging.md` の「段階の審査」。
 - `candidates` と `decide` は `--prev <前の decision.json>` で、変わった節と棄却の記録を引く。`--dispositions <finding-dispositions.json>`（既定は `--prev` と同じ場所の `finding-dispositions.json`）で、理由つきで記録された確定済みの所見は止めず、`dispositioned_findings` に残す。記録の `section_sha256` を書くと、その節が変わった時点で記録が外れる。
 - `decide` の出力：`round`・`section_hashes`・`changed_sections`・`suppressed_findings`・`dispositioned_findings`・`refuted_records`。上限の巡で ready でなければ `escalate: "owner"`。
 - `brief --prev`：上限を終えていれば止まる（exit 2）。前の巡で確定した所見が、直されても記録されてもいなければ止まる（バッチの決まり）。止まらなければ、変わった節を頼む文に入れる。

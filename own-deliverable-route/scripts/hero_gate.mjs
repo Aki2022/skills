@@ -1,9 +1,11 @@
 // hero_gate.mjs — 最初の画面（hero）の項目の判定。ブラウザを使わない所だけをここに置く。
 //   heroDecision   outline の hero（authority・offer・cta_microcopy・ad_keywords）と ad_traffic・trust_strip が、型の求めどおりにそろっているか
 //   keywordMatch   広告のキーワードが、最初の画面の見える文に出ているか（正規化して、語ごとに探す）
+//   keywordMatchAcrossWidths   宣言したキーワードの全部が、2 つの幅の両方で出ているか（欠けたキーワードと幅を 1 つずつ返す）
+//   heroMarkProblems   権威・特典の行に印（data-hero-authority・data-hero-offer）があり、見えて、その要素自身が宣言した根拠を引いているか
 // 求めるかどうかは型ファイルの `<!-- outline_check: hero=required -->`（references/types/lp.md）が決める。ここに型の名前を書かない。
 // 値は、根拠の id（outline の message.proofs か facts）か「対象外：理由」。文案は outline に書かない（文の正はページ）。
-import { factCheck } from "./gate_lib.mjs";
+import { factCheck, proofRefs } from "./gate_lib.mjs";
 
 const PLACEHOLDER = /^<.*>$/;
 const MARK_OPEN = /^提案[：:]/;
@@ -291,7 +293,8 @@ export const normaliseText = (s) =>
     .toLowerCase()
     .replace(/[^\p{L}\p{N}\p{M}]/gu, "");
 
-// 1 つのキーワードは、空白で区切った語がすべて（順は問わず）最初の画面の文にあるとき一致。いずれか 1 つが一致すればよい。
+// 1 つのキーワードは、空白で区切った語がすべて（順は問わず）最初の画面の文にあるとき一致。
+// 宣言したキーワードの扱い（全部が要る）は keywordMatchAcrossWidths が決める。
 export function keywordMatch(keywords, text) {
   const hay = normaliseText(text);
   const matched = [],
@@ -308,4 +311,72 @@ export function keywordMatch(keywords, text) {
     ).push(kw);
   }
   return { matched, missing };
+}
+
+// 宣言した広告のキーワードの全部が、2 つの幅の両方で hero の見える文に出ているか。1 つでも欠ければ ok でない。
+// 広告が約束した言葉を見に来た人が、その言葉を見つけられなければ、ほかのキーワードが一致していても意味が無い。
+// 別の LP のためのキーワードは、この項目に書かない（書くと、この LP では永遠に欠ける）。
+// widths は [広い幅, 狭い幅]（px。報告が幅を名指すために使う）。
+export function keywordMatchAcrossWidths(keywords, wideText, narrowText, widths = [1280, 375]) {
+  const w = keywordMatch(keywords, wideText);
+  const n = keywordMatch(keywords, narrowText);
+  const list = [...(keywords ?? [])];
+  const missing = list
+    .map((keyword) => ({
+      keyword,
+      widths: [
+        ...(w.matched.includes(keyword) ? [] : [widths[0]]),
+        ...(n.matched.includes(keyword) ? [] : [widths[1]]),
+      ],
+    }))
+    .filter((m) => m.widths.length > 0);
+  return {
+    ok: missing.length === 0,
+    keywords: list,
+    matched: list.filter((k) => w.matched.includes(k) && n.matched.includes(k)),
+    matched_wide: w.matched,
+    matched_narrow: n.matched,
+    missing,
+    missing_wide: w.missing,
+    missing_narrow: n.missing,
+  };
+}
+
+// hero の権威・特典の行の印。ページの検査（outline_check）が DOM から集める属性名は、ここの 1 つだけ。
+export const HERO_MARKS = { authority: "data-hero-authority", offer: "data-hero-offer" };
+const HERO_LABELS = { authority: "権威", offer: "特典" };
+
+// 宣言した根拠（declared.canonical）を、その行そのものが言っているか。
+// 同じ ref を引く別の行・祖先の data-proof・印の無い行では満たさない（根拠のファイルが多くの事実を持つとき、
+// 「ref を引く行が hero のどこかにある」は「この行が権威・特典だ」を意味しない）。
+// wide / narrow: その幅で hero の中の印の要素 [{text, visible, proof}]（proof はその要素自身の data-proof）。
+// -> 問題の文の配列（空なら合格）
+export function heroMarkProblems({ name, attr, declared, wide, narrow, widths }) {
+  const id = declared.canonical;
+  const label = HERO_LABELS[name] ?? name;
+  const at = `hero.${name}（${declared.ref}）`;
+  const fix = `hero 節の中で${label}を言う行そのものに ${attr} を付け、その要素自身に data-proof="${id}" を付ける（置かないなら outline の hero.${name} を「対象外：理由」にする）`;
+  if (wide.length + narrow.length === 0)
+    return [`${at} が頼る ${id} を言う行に印が無い：hero 節に ${attr} の付いた要素が無い。${fix}`];
+  const perWidth = [
+    [widths.wide, wide],
+    [widths.narrow, narrow],
+  ].map(([width, marks]) => ({
+    width,
+    shown: marks.filter((m) => m.visible && String(m.text ?? "").trim() !== ""),
+  }));
+  const problems = [];
+  const hidden = perWidth.filter((x) => x.shown.length === 0).map((x) => x.width);
+  if (hidden.length)
+    problems.push(
+      `${at}: ${hidden.map((w) => `${w}px`).join("・")} の hero に、見える ${attr} の行が無い（印はあるが、その幅で隠れているか文が空）。${fix}`,
+    );
+  const unproven = perWidth.filter((x) => x.shown.length > 0 && !x.shown.some((m) => proofRefs(m.proof).includes(id)));
+  if (unproven.length) {
+    const cited = [...new Set(unproven.flatMap((x) => x.shown.flatMap((m) => proofRefs(m.proof))))];
+    problems.push(
+      `${at}: ${unproven.map((x) => `${x.width}px`).join("・")} で見える ${attr} の行の data-proof に ${id} が無い（その要素自身の data-proof は ${cited.length ? cited.join(" ") : "無い。祖先の data-proof は数えない"}）。${fix}`,
+    );
+  }
+  return problems;
 }

@@ -25,7 +25,7 @@ import { classify, stubFor } from '../../own-design-author/scripts/measurement_h
 import { REQUIRED_RUNS, gateOf, readReceipts, sha256File, advisoryNotes, repoChecksGate, CONTEXTS_NOT_CHECKED_NOTE } from './required_runs.mjs';
 import { treeState } from './repo_checks_lib.mjs';
 import { checkFonts } from './fonts_source.mjs';
-import { heroDecision, keywordMatch } from './hero_gate.mjs';
+import { heroDecision, keywordMatchAcrossWidths, heroMarkProblems, HERO_MARKS } from './hero_gate.mjs';
 import { loadChromium, PW_HELP } from './pw_loader.mjs';
 import { repeatedFacts, faqDuplication, faqIsDuplicative, deadActions, ungroundedPromises, rawEmails, FAIL_AT_SECTIONS } from './page_checks.mjs';
 
@@ -75,6 +75,9 @@ const head = (s, n = 40) => norm(s).slice(0, n);
 
 // declared: outline の measurement.hosts（宣言が完全なときだけ）。宣言したホストへのリクエストは、ネットワークへ出さず空の応答で返して数える。
 // それ以外の外へのリクエストは、止めて external に数える（宣言していない）。
+// 測る画面の幅（px）。hero の検査の報告が幅を名指すときも、この 1 つを使う
+const VIEWPORT = { wide: 1280, narrow: 375 };
+
 async function measure(browser, url, width, height, declared = new Set()) {
   const page = await browser.newPage({ viewport: { width, height } });
   const external = [], failedImages = [], failedFonts = [], measurementHits = {};
@@ -96,7 +99,7 @@ async function measure(browser, url, width, height, declared = new Set()) {
   });
   await page.goto(url, { waitUntil: 'load' });
   await page.waitForTimeout(400);
-  const dom = await page.evaluate(async () => {
+  const dom = await page.evaluate(async (heroMarks) => {
     const sectionOf = (e) => e.closest('[data-section]')?.getAttribute('data-section') ?? null;
     const text = (e) => (e.tagName === 'INPUT' ? e.value : e.textContent ?? '');
     const visible = (e) => {
@@ -198,10 +201,13 @@ async function measure(browser, url, width, height, declared = new Set()) {
         const holder = e.closest('[data-proof]');
         return { text: (e.innerText ?? e.textContent ?? '').trim(), visible: visible(e), proof: holder && hero.contains(holder) ? holder.getAttribute('data-proof') : null };
       }),
+      // hero の権威・特典の行の印（data-hero-authority・data-hero-offer）。印の要素が見えるか・文があるか・その要素自身の data-proof（祖先のは数えない）
+      heroMarked: Object.fromEntries(Object.entries(heroMarks).map(([name, attr]) => [name, [...document.querySelectorAll(`[data-section="hero"] [${attr}]`)].map((e) => ({
+        text: (e.innerText ?? e.textContent ?? '').trim(), visible: visible(e), proof: e.getAttribute('data-proof') }))])),
       proposals: [...document.querySelectorAll('[data-proposal]')].map((e) => ({ section: sectionOf(e), text: text(e) })),
       samples: [...document.querySelectorAll('[data-sample]')].map((e) => ({ section: sectionOf(e), text: text(e) })),
     };
-  });
+  }, HERO_MARKS);
   await page.close();
   return { ...dom, external, failedImages, failedFonts, measurementHits };
 }
@@ -225,8 +231,8 @@ async function runCheck(pos, opt) {
   const declaredHosts = new Set(measurementDecl.state === 'declared' ? measurementDecl.hosts : []);
   let wide, narrow;
   try {
-    wide = await measure(browser, url, 1280, 800, declaredHosts);
-    narrow = await measure(browser, url, 375, 700, declaredHosts);
+    wide = await measure(browser, url, VIEWPORT.wide, 800, declaredHosts);
+    narrow = await measure(browser, url, VIEWPORT.narrow, 700, declaredHosts);
   } finally { await browser.close(); }
 
   if (wide.sections.length === 0) throw new InputError('節の印（data-section）が 1 つも無い。印の無いページは検査できない（合格にしない）');
@@ -402,16 +408,18 @@ async function runCheck(pos, opt) {
     record('hero-fields', hd.groups.fields.length === 0, hd.groups.fields.length ? hd.groups.fields.join('／') : 'authority・offer・cta_microcopy・ad_traffic・ad_keywords がそろい、根拠の id がすべて outline にある');
     record('hero-trust-strip', hd.groups.trust_strip.length === 0, hd.groups.trust_strip.length ? hd.groups.trust_strip.join('／')
       : hd.trust_strip.state === 'not-declared' ? 'outline が trust-strip の手がかりを持たないので、hero の権威との重複は見ていない（警告）' : 'trust-strip の手がかりは hero の権威と別（または対象外）');
-    const heroProofs = new Set(wide.proofs.filter((p) => p.section === 'hero').flatMap((p) => proofRefs(p.source)));
-    const onPage = (name, d) => {
-      if (d?.state !== 'ref') return { ok: true, detail: d?.state === 'none' ? `対象外（${d.reason}）` : `outline 側で ${name} が決まっていない（hero-fields が見る）` };
-      const ok = heroProofs.has(d.canonical);
-      return { ok, detail: ok ? `hero の data-proof に ${d.canonical} がある` : `outline の hero.${name}（${d.ref}）が頼る ${d.canonical} を指す data-proof が、hero 節の中に無い（hero に、その手がかりを言う文を置いて印を付ける。置かないなら outline を「対象外：理由」に直す）` };
-    };
-    const auth = onPage('authority', hd.authority);
-    record('hero-authority', auth.ok, auth.detail);
-    const offer = onPage('offer', hd.offer);
-    record('hero-offer', offer.ok, offer.detail);
+    // 権威・特典：outline が根拠を宣言したなら、その行そのものに印（data-hero-authority・data-hero-offer）が要る。印の要素は hero の中で
+    // 1280px・375px の両方に見え、その要素自身の data-proof が宣言した根拠を含む。同じ ref を引く別の行・祖先の data-proof・印の無い行では満たさない
+    for (const name of Object.keys(HERO_MARKS)) {
+      const d = hd[name];
+      if (d?.state !== 'ref') {
+        record(`hero-${name}`, true, d?.state === 'none' ? `対象外（${d.reason}）` : `outline 側で ${name} が決まっていない（hero-fields が見る）`);
+        if (d?.state === 'none' && [...wide.heroMarked[name], ...narrow.heroMarked[name]].length) warnings.push(`hero.${name} は「対象外」なのに、ページの hero に ${HERO_MARKS[name]} の印がある（outline か印のどちらかが古い）`);
+        continue;
+      }
+      const mp = heroMarkProblems({ name, attr: HERO_MARKS[name], declared: d, wide: wide.heroMarked[name], narrow: narrow.heroMarked[name], widths: VIEWPORT, proofRefs });
+      record(`hero-${name}`, mp.length === 0, mp.length ? mp.join('／') : `hero の ${HERO_MARKS[name]} の行が 1280px・375px の両方に見え、その行自身の data-proof に ${d.canonical} がある`);
+    }
 
     // ボタンの隣の 1 行：outline が根拠つきの 1 行を約束したなら、印（data-cta-microcopy）が hero に要る。数を含む文は data-proof で支える（宣言した id の根拠だけ）
     const mc = hd.cta_microcopy;
@@ -437,18 +445,17 @@ async function runCheck(pos, opt) {
       if (mc?.state === 'none' && micro.length) warnings.push('hero.cta_microcopy は「対象外」なのに、ページの hero に data-cta-microcopy の印がある（outline か印のどちらかが古い）');
     }
 
-    // 広告のキーワードと最初の画面の言葉：1 つ以上が、1280px でも 375px でも、hero の見える文に出ている
+    // 広告のキーワードと最初の画面の言葉：宣言したキーワードの全部が、1280px でも 375px でも、hero の見える文に出ている（広告が約束した言葉を 1 つでも欠かさない）
     const heroText = (m) => m.sectionTexts.filter((t) => t.id === 'hero').map((t) => t.text).join('\n');
     let messageMatch = null;
     if (hd.ad_keywords.length) {
-      const w = keywordMatch(hd.ad_keywords, heroText(wide)), n = keywordMatch(hd.ad_keywords, heroText(narrow));
-      const both = w.matched.filter((k) => n.matched.includes(k));
-      messageMatch = { keywords: hd.ad_keywords, matched: both, matched_wide: w.matched, matched_narrow: n.matched };
+      const mm = keywordMatchAcrossWidths(hd.ad_keywords, heroText(wide), heroText(narrow), [VIEWPORT.wide, VIEWPORT.narrow]);
+      messageMatch = { keywords: hd.ad_keywords, matched: mm.matched, missing: mm.missing, matched_wide: mm.matched_wide, matched_narrow: mm.matched_narrow, missing_wide: mm.missing_wide, missing_narrow: mm.missing_narrow };
       const noHero = !wide.sectionTexts.some((t) => t.id === 'hero');
-      const detail = both.length ? `広告のキーワード「${both.join('」「')}」が hero の見える文に出ている（1280px・375px とも）`
+      const detail = mm.ok ? `広告のキーワード ${hd.ad_keywords.length} 件の全部が hero の見える文に出ている（${VIEWPORT.wide}px・${VIEWPORT.narrow}px とも）`
         : noHero ? 'ページに hero 節が無い（sections の検査も見る）'
-        : `広告のキーワードが、hero の見える文のどこにも出ていない（1280px で一致: ${w.matched.join('・') || 'なし'}／375px で一致: ${n.matched.join('・') || 'なし'}。キーワード: ${hd.ad_keywords.join('・')}）。最初の画面の見出し・説明を、広告で約束した言葉に合わせる（別の節にあるだけでは数えない）`;
-      record('message-match', both.length > 0, detail);
+        : `広告のキーワードが hero の見える文に出ていない: ${mm.missing.map((m) => `「${m.keyword}」（${m.widths.map((w) => `${w}px`).join('・')}）`).join('、')}。宣言したキーワードは全部が要る（広告が約束した言葉を、見に来た人が見つけられるように）。最初の画面の見出し・説明を広告の言葉に合わせる（別の節にあるだけでは数えない）。この LP の広告が約束していないキーワードは hero.ad_keywords に書かない`;
+      record('message-match', mm.ok, detail);
     }
     heroLedger = { authority: hd.authority, offer: hd.offer, cta_microcopy: hd.cta_microcopy, ad_traffic: hd.ad_traffic, ad_keywords: hd.ad_keywords,
       trust_strip: hd.trust_strip, message_match: messageMatch,

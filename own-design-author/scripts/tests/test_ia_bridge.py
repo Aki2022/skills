@@ -585,3 +585,29 @@ def test_maintain_design_stage_without_a_design_dir_is_a_clean_skip(tmp_path):
     subprocess.run(['git', 'init', '-q', str(empty)], check=True)
     result = maintain_all(empty)
     assert result['exit_code'] == 0 and result['status'] == 'skipped' and result['ia']['status'] == 'skipped', result
+
+
+def test_a_stale_manifest_after_a_dictionary_change_names_the_file_and_both_hashes_in_both_consumers(project):
+    """The message used to be only 'stale manifest; rerun L0': it now names the changed input and its recorded/current hashes."""
+    import hashlib
+    approve(project)
+    root = attach(project)
+    command = [sys.executable, str(SKILL / 'scripts/design_author.py'), 'check', '--repo', str(root), '--catalog-dir', str(project[1])]
+    assert subprocess.run(command, capture_output=True, text=True).returncode == 0
+    manifest = lp.path(root, 'resolved', 'web.json')
+    path = dictionary_path(root)
+    rel = path.relative_to(root).as_posix()
+    recorded = hashlib.sha256(path.read_bytes()).hexdigest()
+    edit_dictionary_word(root)
+    now = hashlib.sha256(path.read_bytes()).hexdigest()
+    assert recorded != now
+    for consumer in consumers(manifest):
+        stale = subprocess.run(consumer, capture_output=True, text=True)
+        text = stale.stdout + stale.stderr
+        assert stale.returncode != 0 and 'rerun L0' in text, text
+        assert rel in text and recorded[:12] in text and now[:12] in text, text
+    extra = root / 'docs/dictionary/other.json'
+    extra.write_text(json.dumps({'schema_version': 1, 'domain': 'other', 'summary': 's', 'entries': []}), encoding='utf-8')
+    for consumer in consumers(manifest):
+        text = (lambda r: r.stdout + r.stderr)(subprocess.run(consumer, capture_output=True, text=True))
+        assert 'docs/dictionary/other.json' in text and 'added' in text, text

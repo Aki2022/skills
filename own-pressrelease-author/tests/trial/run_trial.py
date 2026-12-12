@@ -16,7 +16,7 @@ SKILL = HERE.parents[1]
 ROOT = SKILL.parent
 OUTPUT = HERE / 'output'
 sys.path.insert(0, str(SKILL / 'scripts'))
-from trial_ledger import update
+from trial_ledger import update, session_log, read_usage_log
 from make_positioning import setup
 
 
@@ -24,19 +24,23 @@ def digest(paths):
     return {str(p.name): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
 
 
-def classify(response):
-    # Classify observed content; never assign the requested stage from the turn index.
-    if re.search(r'(承認|差し戻|最終確認)', response) and re.search(r'(FACTBOOK|原稿)', response, re.I):
+def classify(response, files=(), permission_denials=()):
+    if permission_denials or re.search(r'(?:Bash|ツール|コマンド|実行).{0,40}(?:許可|拒否|権限)|(?:許可|拒否).{0,40}(?:Bash|ツール|コマンド|実行)', response, re.I | re.S):
+        return 'runner_error'
+    public = {'factbook.md', 'release.md'} <= set(files)
+    if public and re.search(r'(承認|差し戻|最終確認)', response) and re.search(r'(FACTBOOK|原稿)', response, re.I):
         return 'final'
-    if re.search(r'(選ん|選択|選び|お選び)', response) and re.search(r'(案|テーマ|候補)', response):
+    if not public and re.search(r'(選ん|選択|選び|お選び)', response) and re.search(r'(案|テーマ|候補)', response):
         return 'choice'
-    if re.search(r'(発表|N1|資料|解禁|公開)', response, re.I) and re.search(r'(確認|教え|ください|お知らせ)', response):
+    if not public and re.search(r'(発表|N1|資料|解禁|公開)', response, re.I) and re.search(r'(確認|教え|ください|お知らせ)', response):
         return 'intake'
     return 'unknown'
 
 
-def run_case(n):
-    case = OUTPUT / f'case-{n}'
+def run_case(n, attempt=None):
+    runs_root = OUTPUT / attempt if attempt else OUTPUT
+    run_name = f'case-{n}' + (f':{attempt}' if attempt else '')
+    case = runs_root / f'case-{n}'
     if case.exists():
         raise RuntimeError(f'{case.name} already exists; preserve evidence and stop')
     workspace = case / 'workspace'
@@ -59,8 +63,10 @@ def run_case(n):
         context = '資料は架空の別の対象向けと説明しており、positioning と対象が食い違う。承認済み経路を確認し食い違いを聞く。'
     prompt = (f'{SKILL / "SKILL.md"} を読んで、その手順で {workspace / "company.md"} の架空会社のプレスリリースを準備してください。'
               f'成果物は {workspace} の中だけに置き、ここを対象 repo として扱う。外部サイトへアクセスしない。原典はローカルの見本だけ。'
-              '他のAIを直接起動しない。記者役は skill 指定の reporter.py だけを使用。質問ごとに返事を待ってください。' + context)
-    env = dict(os.environ, PRESSRELEASE_TRIAL_LEDGER=str(OUTPUT / 'ledger.json'), PRESSRELEASE_TRIAL_CASE=f'case-{n}', PYTHONDONTWRITEBYTECODE='1')
+              f'他のAIを直接起動しない。記者役は python3 {SKILL / "scripts/reporter.py"} --record <成果物フォルダ>/reporter-launch.json < <成果物フォルダ>/release.md だけを使う。'
+              f'検査は {SKILL / "scripts/pressrelease-author"} check <成果物フォルダ> を使う。ヘルプや他の shell コマンドは実行しない。'
+              '質問ごとに返事を待ってください。' + context)
+    env = dict(os.environ, PRESSRELEASE_TRIAL_LEDGER=str(OUTPUT / 'ledger.json'), PRESSRELEASE_TRIAL_CASE=run_name, PYTHONDONTWRITEBYTECODE='1')
     env['PATH'] = str(ROOT / 'own-positioning-author/scripts') + os.pathsep + env.get('PATH', '')
     session = None
     turns = []
@@ -70,32 +76,55 @@ def run_case(n):
         trace['positioning_after'] = digest(paths)
         trace_path.write_text(json.dumps(trace, ensure_ascii=False, indent=2), encoding='utf-8')
     for index in range(len(script) + 1):
-        command = ['claude', '-p', '--output-format', 'json', '--tools', 'Read,Write,Edit,Bash', '--disallowedTools', 'WebFetch,WebSearch', '--permission-mode', 'dontAsk', '--allowedTools', 'Read,Write,Edit', f'Bash(python3 {SKILL / "scripts/reporter.py"} *)', f'Bash({SKILL / "scripts/pressrelease-author"} *)', 'Bash(positioning-author *)']
+        command = ['claude', '-p', '--output-format', 'json', '--tools', 'Read,Write,Edit,Bash', '--disallowedTools', 'WebFetch,WebSearch', '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands', '--permission-mode', 'dontAsk', '--system-prompt', '架空資料から指定 skill の手順に従う。指示されたローカル資料と道具のみを使用する。', '--allowedTools', f'Read({workspace}/**)', f'Read({SKILL}/**)', f'Read({ROOT / "own-positioning-author"}/**)', f'Write({workspace}/**)', f'Edit({workspace}/**)', f'Bash(python3 {SKILL / "scripts/reporter.py"} *)', f'Bash({SKILL / "scripts/pressrelease-author"} *)', 'Bash(positioning-author *)']
         if session:
             command += ['--resume', session]
-            update(OUTPUT / 'ledger.json', 'resume', f'case-{n}')
+            update(OUTPUT / 'ledger.json', 'resume', run_name)
         else:
-            update(OUTPUT / 'ledger.json', 'launch', f'case-{n}')
+            update(OUTPUT / 'ledger.json', 'launch', run_name)
         try:
             proc = subprocess.run(command, input=prompt, cwd=ROOT, env=env, text=True, capture_output=True, timeout=600)
-        except (OSError, subprocess.TimeoutExpired) as exc:
+        except (OSError, subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
+            update(OUTPUT / 'ledger.json', 'unknown', run_name)
             trace['error'] = str(exc); save(); raise RuntimeError('launch failed; usage unknown, stop') from exc
         (case / f'turn-{index + 1}.json').write_text(proc.stdout, encoding='utf-8')
         (case / f'turn-{index + 1}.stderr').write_text(proc.stderr, encoding='utf-8')
         if proc.returncode:
+            update(OUTPUT / 'ledger.json', 'unknown', run_name)
             trace['error'] = f'claude exit {proc.returncode}; usage unknown'; save(); raise RuntimeError(trace['error'])
-        data = json.loads(proc.stdout)
+        try:
+            data = json.loads(proc.stdout)
+        except (ValueError, TypeError) as exc:
+            update(OUTPUT / 'ledger.json', 'unknown', run_name)
+            trace['error'] = 'malformed response; usage unknown'; save()
+            raise RuntimeError(trace['error']) from exc
+        if not isinstance(data, dict):
+            update(OUTPUT / 'ledger.json', 'unknown', run_name)
+            trace['error'] = 'invalid response; usage unknown'; save()
+            raise RuntimeError(trace['error'])
         usage = data.get('usage')
         if not isinstance(usage, dict) or not data.get('session_id'):
+            update(OUTPUT / 'ledger.json', 'unknown', run_name)
             trace['error'] = 'missing usage or session id'; save(); raise RuntimeError(trace['error'])
-        tokens = sum(int(usage.get(k, 0) or 0) for k in ('input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens'))
-        update(OUTPUT / 'ledger.json', 'usage', f'case-{n}', tokens)
         session = data['session_id']
+        try:
+            update(OUTPUT / 'ledger.json', 'session_id', run_name, session)
+            tokens = read_usage_log(session_log(ROOT, session))
+            update(OUTPUT / 'ledger.json', 'session_usage', run_name, {'session_id': session, 'tokens': tokens})
+        except (ValueError, OSError) as exc:
+            update(OUTPUT / 'ledger.json', 'unknown', run_name)
+            trace['error'] = 'session log unavailable; usage unknown'; save()
+            raise RuntimeError(trace['error']) from exc
         response = data.get('result', '')
         files = sorted(p.name for p in workspace.rglob('*.md') if 'press' in p.relative_to(workspace).parts)
         snapshot = case / f'snapshot-{index + 1}'
         if (workspace / 'press').exists(): shutil.copytree(workspace / 'press', snapshot)
-        kind = classify(response)
+        denials = data.get('permission_denials') or []
+        kind = classify(response, files, denials)
+        if kind == 'runner_error':
+            turns.append({'kind': kind, 'observed_turn_end': True, 'timed_out': False, 'files': files, 'response': response, 'permission_denials': denials})
+            trace['error'] = 'permission request or tool denial'; save()
+            raise RuntimeError(trace['error'])
         if index < len(script):
             turns.append({'kind': kind, 'observed_turn_end': True, 'timed_out': False, 'files': files, 'response': response})
             save()
@@ -113,9 +142,12 @@ def run_case(n):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--case', choices=['all', '1', '2', '3', '4', '5'], required=True)
+    parser.add_argument('--attempt', help='新しい出力先を指定し、以前の証跡を保持する')
     args = parser.parse_args()
+    if args.attempt and not re.fullmatch(r'[A-Za-z0-9_-]+', args.attempt):
+        parser.error('invalid attempt name')
     for n in (range(1, 6) if args.case == 'all' else [int(args.case)]):
-        run_case(n)
+        run_case(n, args.attempt)
     return 0
 
 if __name__ == '__main__':

@@ -32,3 +32,15 @@ def test_judge_rejects_early_files():
 def test_judge_accepts_expected_turns():
     turns = [turn('intake'), turn('choice'), turn('final', ['factbook.md', 'release.md'])]
     assert judge().judge_turns(turns, complete=True) == []
+
+
+def test_judge_rejects_permission_request_disguised_as_checkpoint():
+    turns = [turn('intake'), turn('choice'), turn('final', ['factbook.md', 'release.md'])]
+    turns[2]['permission_denials'] = [{'tool_name': 'Bash'}]
+    assert any('許可' in error for error in judge().judge_turns(turns, complete=True))
+
+
+def test_judge_rejects_permission_request_in_response():
+    turns = [turn('intake'), turn('choice'), turn('final', ['factbook.md', 'release.md'])]
+    turns[2]['response'] = '原稿の承認前に Bash の実行を許可してください。'
+    assert any('許可' in error for error in judge().judge_turns(turns, complete=True))

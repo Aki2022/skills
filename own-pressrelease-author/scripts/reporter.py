@@ -24,7 +24,9 @@ def main():
     req = make_request(sys.stdin.read())
     if args.record.exists():
         raise SystemExit('起動記録が既にあります。上書きしません')
-    command = ['claude', '-p', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands', '--no-session-persistence', '--system-prompt', ROLE, '--output-format', 'json']
+    ledger_path = os.environ.get('PRESSRELEASE_TRIAL_LEDGER')
+    command = ['claude', '-p', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands', '--system-prompt', ROLE, '--output-format', 'json']
+    if not ledger_path: command.append('--no-session-persistence')
     with tempfile.TemporaryDirectory(prefix='press-reporter-') as temp:
         if any(Path(temp).iterdir()):
             raise RuntimeError('記者役の作業場所が空ではありません')
@@ -32,14 +34,15 @@ def main():
         req['launch_status'] = 'starting'
         with args.record.open('x', encoding='utf-8') as out:
             json.dump(req, out, ensure_ascii=False, indent=2)
-        ledger_path = os.environ.get('PRESSRELEASE_TRIAL_LEDGER')
         ledger_name = os.environ.get('PRESSRELEASE_TRIAL_CASE', 'case') + ':reporter:' + args.record.name
         if ledger_path:
-            from trial_ledger import update
+            from trial_ledger import update, read_usage_log, session_log
             update(ledger_path, 'launch', ledger_name)
         try:
             result = subprocess.run(command, input=req['release'], text=True, capture_output=True, cwd=temp, timeout=300)
-        except (OSError, subprocess.TimeoutExpired) as exc:
+        except (OSError, subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
+            if ledger_path:
+                update(ledger_path, 'unknown', ledger_name)
             req['launch_status'] = 'failed'
             req['error'] = str(exc)
             args.record.write_text(json.dumps(req, ensure_ascii=False, indent=2), encoding='utf-8')
@@ -50,14 +53,22 @@ def main():
         try:
             response = json.loads(result.stdout)
             req['usage'] = response.get('usage', {})
+            req['session_id'] = response.get('session_id', '')
             req['result'] = response.get('result', '')
         except (ValueError, AttributeError):
             req['result'] = result.stdout
         args.record.write_text(json.dumps(req, ensure_ascii=False, indent=2), encoding='utf-8')
         if ledger_path:
-            usage = req.get('usage', {})
-            tokens = sum(int(usage.get(k, 0) or 0) for k in ('input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens'))
-            update(ledger_path, 'usage', ledger_name, tokens)
+            try:
+                if result.returncode: raise ValueError('reporter failed')
+                session_id = req.get('session_id', '')
+                update(ledger_path, 'session_id', ledger_name, session_id)
+                tokens = read_usage_log(session_log(temp, session_id))
+                update(ledger_path, 'session_usage', ledger_name, {'session_id': session_id, 'tokens': tokens})
+            except (OSError, ValueError) as exc:
+                update(ledger_path, 'unknown', ledger_name)
+                print('記者役の session 使用量を確定できません: ' + str(exc), file=sys.stderr)
+                return 1
         print(req['result'])
         if result.stderr: print(result.stderr, file=sys.stderr)
         return result.returncode

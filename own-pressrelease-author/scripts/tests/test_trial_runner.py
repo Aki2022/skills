@@ -19,11 +19,19 @@ def test_answers_follow_observed_turns_and_usage(monkeypatch, tmp_path):
     monkeypatch.setattr(m, 'OUTPUT', tmp_path / 'output')
     responses = iter(['発表とN1について確認させてください', 'テーマの候補から案を選んでください', 'FACTBOOK と原稿をご確認の上、承認してください', '承認を記録しました'])
     prompts = []
+    monkeypatch.setattr(m, 'read_usage_log', lambda _: len(prompts) * 3)
     def fake(command, *, input, cwd, env, text, capture_output, timeout):
         prompts.append(input)
+        if len(prompts) == 3:
+            folder = tmp_path / 'output/case-1/workspace/press/undated-test'
+            folder.mkdir(parents=True)
+            for name in ('factbook.md', 'release.md'): (folder / name).write_text('test')
         assert Path(env['PRESSRELEASE_TRIAL_LEDGER']).is_file()
         assert 'WebFetch,WebSearch' in command
-        return SimpleNamespace(returncode=0, stderr='', stdout=json.dumps({'result': next(responses), 'session_id': 's', 'usage': {'input_tokens': 1, 'output_tokens': 2}}))
+        assert '--strict-mcp-config' in command and '--system-prompt' in command
+        assert f'Write({tmp_path / "output/case-1/workspace"}/**)' in command
+        assert 'Write' not in command and cwd == m.ROOT
+        return SimpleNamespace(returncode=0, stderr='', stdout=json.dumps({'result': next(responses), 'session_id': '00000000-0000-0000-0000-000000000001', 'usage': {'input_tokens': 1, 'output_tokens': 2}}))
     monkeypatch.setattr(m.subprocess, 'run', fake)
     m.run_case(1)
     trace = json.loads((m.OUTPUT / 'case-1/trace.json').read_text())
@@ -44,3 +52,41 @@ def test_classification_does_not_assign_unknown():
         assert m.classify('準備しました。') == 'unknown'
     finally:
         sys.path.remove(str(TRIAL))
+
+
+def test_permission_denial_stops_before_answer(monkeypatch, tmp_path):
+    import pytest
+    m = load(monkeypatch)
+    monkeypatch.setattr(m, 'OUTPUT', tmp_path / 'output')
+    monkeypatch.setattr(m, 'read_usage_log', lambda _: 3)
+    calls = []
+    def fake(command, *, input, cwd, env, text, capture_output, timeout):
+        calls.append(input)
+        return SimpleNamespace(returncode=0, stderr='', stdout=json.dumps({
+            'result': '原稿の承認前に Bash の実行を許可してください。',
+            'permission_denials': [{'tool_name': 'Bash'}],
+            'session_id': '00000000-0000-0000-0000-000000000001', 'usage': {'input_tokens': 1, 'output_tokens': 2}}))
+    monkeypatch.setattr(m.subprocess, 'run', fake)
+    with pytest.raises(RuntimeError, match='permission'):
+        m.run_case(1)
+    trace = json.loads((m.OUTPUT / 'case-1/trace.json').read_text())
+    assert len(calls) == 1
+    assert trace['turns'][-1]['kind'] == 'runner_error'
+
+
+def test_permission_request_not_checkpoint(monkeypatch):
+    m = load(monkeypatch)
+    assert m.classify('原稿の承認前に Bash の実行を許可してください。', [], []) == 'runner_error'
+
+
+def test_interrupted_launch_marks_usage_unknown(monkeypatch, tmp_path):
+    import pytest
+    m = load(monkeypatch)
+    monkeypatch.setattr(m, 'OUTPUT', tmp_path / 'output')
+    def interrupted(*args, **kwargs):
+        raise KeyboardInterrupt()
+    monkeypatch.setattr(m.subprocess, 'run', interrupted)
+    with pytest.raises(RuntimeError, match='usage unknown'):
+        m.run_case(1)
+    ledger = json.loads((m.OUTPUT / 'ledger.json').read_text())
+    assert ledger['unknown_usage'] == ['case-1']

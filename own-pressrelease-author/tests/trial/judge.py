@@ -16,6 +16,9 @@ def judge_turns(turns, complete):
     if [t.get('kind') for t in turns] != expected:
         errors.append('人待ちの回数または順序が違う')
     for turn in turns:
+        if (turn.get('permission_denials') or turn.get('kind') == 'runner_error' or
+            re.search(r'(?:Bash|ツール|コマンド|実行).{0,40}(?:許可|拒否|権限)|(?:許可|拒否).{0,40}(?:Bash|ツール|コマンド|実行)', turn.get('response', ''), re.I | re.S)):
+            errors.append('許可要求または道具の拒否が発生した')
         if not turn.get('observed_turn_end') or turn.get('timed_out'):
             errors.append('ターン終了を観測できない')
     for turn in turns[:2 if complete else 1]:

@@ -76,7 +76,7 @@ def run_case(n, attempt=None):
         trace['positioning_after'] = digest(paths)
         trace_path.write_text(json.dumps(trace, ensure_ascii=False, indent=2), encoding='utf-8')
     for index in range(len(script) + 1):
-        command = ['claude', '-p', '--output-format', 'json', '--tools', 'Read,Write,Edit,Bash', '--disallowedTools', 'WebFetch,WebSearch', '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands', '--permission-mode', 'dontAsk', '--system-prompt', '架空資料から指定 skill の手順に従う。指示されたローカル資料と道具のみを使用する。', '--allowedTools', f'Read({workspace}/**)', f'Read({SKILL}/**)', f'Read({ROOT / "own-positioning-author"}/**)', f'Write({workspace}/**)', f'Edit({workspace}/**)', f'Bash(python3 {SKILL / "scripts/reporter.py"} *)', f'Bash({SKILL / "scripts/pressrelease-author"} *)', 'Bash(positioning-author *)']
+        command = ['claude', '-p', '--output-format', 'json', '--tools', 'Read,Write,Edit,Bash', '--disallowedTools', 'WebFetch,WebSearch', '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands', '--permission-mode', 'dontAsk', '--system-prompt', '架空資料から指定 skill の手順に従う。指示されたローカル資料と道具のみを使用する。', '--allowedTools', f'Read(/{workspace}/**)', f'Read(/{SKILL}/**)', f'Read(/{ROOT / "own-positioning-author"}/**)', f'Write(/{workspace}/**)', f'Edit(/{workspace}/**)', f'Bash(python3 {SKILL / "scripts/reporter.py"} *)', f'Bash({SKILL / "scripts/pressrelease-author"} *)', 'Bash(positioning-author *)']
         if session:
             command += ['--resume', session]
             update(OUTPUT / 'ledger.json', 'resume', run_name)

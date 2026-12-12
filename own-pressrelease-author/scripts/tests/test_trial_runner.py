@@ -29,7 +29,11 @@ def test_answers_follow_observed_turns_and_usage(monkeypatch, tmp_path):
         assert Path(env['PRESSRELEASE_TRIAL_LEDGER']).is_file()
         assert 'WebFetch,WebSearch' in command
         assert '--strict-mcp-config' in command and '--system-prompt' in command
-        assert f'Write({tmp_path / "output/case-1/workspace"}/**)' in command
+        assert f'Write(/{tmp_path / "output/case-1/workspace"}/**)' in command
+        assert f'Edit(/{tmp_path / "output/case-1/workspace"}/**)' in command
+        assert f'Read(/{tmp_path / "output/case-1/workspace"}/**)' in command
+        assert f'Read(/{m.SKILL}/**)' in command
+        assert f'Read(/{m.ROOT / "own-positioning-author"}/**)' in command
         assert 'Write' not in command and cwd == m.ROOT
         return SimpleNamespace(returncode=0, stderr='', stdout=json.dumps({'result': next(responses), 'session_id': '00000000-0000-0000-0000-000000000001', 'usage': {'input_tokens': 1, 'output_tokens': 2}}))
     monkeypatch.setattr(m.subprocess, 'run', fake)

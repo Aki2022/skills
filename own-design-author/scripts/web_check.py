@@ -188,12 +188,47 @@ def page_of(env,index,measured,spec):
     return {'env':env,'index':index,'runs':runs,'presence':presence,'results':results,'deviations':deviations}
 
 
+SHOWN_PAIRS,SHOWN_PATHS=3,3
+HEX64=re.compile(r'[a-f0-9]{64}')
+
+
+def _plain(value,limit):
+    """A report field as one short printable run: the report is data, so nothing in it may add a line or a long text."""
+    return re.sub(r'[^\x21-\x7e]+','',str(value))[:limit]
+
+
+def repeat_diff_detail(failure):
+    """Which (scheme, width) pair and which key paths differed between the two renders, from a non-deterministic-render
+    failure: the cause the gate line keeps after the per-target report is deleted. Empty for an old bare failure."""
+    parts=[]
+    rows=failure.get('rows')
+    if isinstance(rows,dict) and type(rows.get('first')) is int and type(rows.get('second')) is int:
+        parts.append('rows '+str(rows['first'])+' vs '+str(rows['second']))
+    pairs=[p for p in failure.get('pairs') if isinstance(p,dict)] if isinstance(failure.get('pairs'),list) else []
+    for pair in pairs[:SHOWN_PAIRS]:
+        raw=pair.get('paths') if isinstance(pair.get('paths'),list) else []
+        paths=[x for x in (_plain(p.get('path') if isinstance(p,dict) else None,60) for p in raw) if x]
+        rest=max(0,len(paths)-SHOWN_PATHS)+(pair['more'] if type(pair.get('more')) is int and pair['more']>0 else 0)
+        text=_plain(pair.get('scheme'),12)+'/'+_plain(pair.get('width'),6)+': '+', '.join(paths[:SHOWN_PATHS])+(f', +{rest} more' if rest else '')
+        shots=pair.get('screenshots')
+        if isinstance(shots,list) and len(shots)==2 and all(isinstance(x,str) and HEX64.fullmatch(x) for x in shots):
+            text+='; screenshots '+shots[0][:12]+' vs '+shots[1][:12]
+        parts.append(text)
+    hidden=max(0,len(pairs)-SHOWN_PAIRS)+(failure['more_pairs'] if type(failure.get('more_pairs')) is int and failure['more_pairs']>0 else 0)
+    if hidden:parts.append(f'+{hidden} more pairs')
+    return ' | '.join(parts)
+
+
 def found_checks(env,measured):
-    """The fixed check ids a rendered page failed with, and how many each: the reason a plain L2 failure must show."""
-    found={}
+    """The fixed check ids a rendered page failed with, and how many each: the reason a plain L2 failure must show.
+    A non-deterministic-render also names the differing pair(s), the first paths and both screenshot hashes."""
+    found={};detail={}
     for failure in measured.get('failures',[]):
-        if isinstance(failure,dict) and isinstance(failure.get('id'),str):found[failure['id']]=found.get(failure['id'],0)+1
-    return 'L2 '+env+' found: '+', '.join(f'{k} {v}' for k,v in sorted(found.items()))
+        if isinstance(failure,dict) and isinstance(failure.get('id'),str):
+            found[failure['id']]=found.get(failure['id'],0)+1
+            if failure['id']=='non-deterministic-render' and 'non-deterministic-render' not in detail:
+                detail['non-deterministic-render']=repeat_diff_detail(failure)
+    return 'L2 '+env+' found: '+', '.join(f'{k} {v}'+(f' ({detail[k]})' if detail.get(k) else '') for k,v in sorted(found.items()))
 
 
 def judge_items(manifest,pages):

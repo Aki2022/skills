@@ -1,6 +1,7 @@
 """Visible resource readiness must not wait forever for background fetch streams."""
 import json
 import os
+import re
 import subprocess
 from functools import partial
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
@@ -8,6 +9,7 @@ from threading import Event, Thread
 
 import pytest
 from test_core import SKILL, project, check
+import web_check
 import layer_paths as lp
 from test_ship_integration import browser_project, browser_env
 
@@ -58,3 +60,37 @@ def test_background_stream_does_not_replace_visible_resource_readiness(project):
         assert any(row['id'] == 'render-execution-failed' for row in failed['failures'])
     finally:
         stop.set(); server.shutdown(); server.server_close(); thread.join()
+
+
+@pytest.mark.skipif(os.environ.get('DESIGN_BROWSER_TEST') != '1', reason='explicit real browser run required')
+def test_a_forced_repeat_mismatch_leaves_the_pair_the_paths_and_the_screenshots_in_the_report_and_the_gate_line(project):
+    env = browser_env(); root = browser_project(project, env)
+    page = root / 'index.html'
+    # the paragraph text changes on every load, so the two renders of the one pair cannot be equal
+    page.write_text(page.read_text().replace('</body>', '<script>document.querySelector("p").textContent=crypto.randomUUID()</script></body>'))
+    assert check(project)['exit_code'] != 2
+    class Quiet(SimpleHTTPRequestHandler):
+        def log_message(self, *args): pass
+    server = ThreadingHTTPServer(('127.0.0.1',0),partial(Quiet,directory=str(root)))
+    thread = Thread(target=server.serve_forever,daemon=True); thread.start()
+    output = lp.path(root, 'resolved', 'forced-mismatch.json')
+    try:
+        run = subprocess.run([os.environ.get('DESIGN_TEST_NODE','node'),str(SKILL.parent/'own-web-build/scripts/measure_render.mjs'),
+            'http://127.0.0.1:'+str(server.server_port),'--manifest',str(lp.path(root, 'resolved', 'web.json')),
+            '--environment',str(lp.path(root, 'render_environment')),'--viewports','375','--schemes','light',
+            '--profile','product-ui','--json',str(output)],cwd=root,env=env,capture_output=True,text=True,timeout=RUN_BUDGET_SECONDS)
+    finally:
+        server.shutdown(); server.server_close(); thread.join()
+    assert run.returncode == 1, run.stdout+run.stderr
+    data = json.loads(output.read_text())
+    assert data['environment']['repeat_equal'] is False
+    entry = next(f for f in data['failures'] if f['id'] == 'non-deterministic-render')
+    assert [(p['scheme'],p['width']) for p in entry['pairs']] == [('light',375)] and 'rows' not in entry
+    pair = entry['pairs'][0]
+    assert pair['paths'] and all(set(p) == {'path','first','second'} for p in pair['paths']) and pair['more'] == 0
+    assert len(pair['screenshots']) == 2 and pair['screenshots'][0] != pair['screenshots'][1]
+    assert not re.search(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-',json.dumps(entry)), 'raw page text reached the diff'
+    # the gate line keeps the cause after the per-target report is gone
+    line = web_check.found_checks('ENV',data)
+    assert line.startswith('L2 ENV found: non-deterministic-render 1 (light/375: ')
+    assert pair['screenshots'][0][:12] in line and pair['screenshots'][1][:12] in line

@@ -306,3 +306,100 @@ def test_a_page_without_a_microcopy_mark_is_not_judged_by_these_two(project):
     root = prepare(project)
     result, report = run(root, hero_page())
     assert not rows(report, 'failures', 'fold-microcopy') and not rows(report, 'warnings', 'microcopy-distance')
+
+
+# ---- the summary says which first-view rows passed, how the visual was found, and what was not evaluated ----
+
+def first_view_lines(result, check):
+    """The summary lines of the first-view section that name `check` (stdout only: a pass is not in the JSON failures)."""
+    return [line for line in result.stdout.splitlines() if check in line and line.lstrip().startswith(('✓', '-'))]
+
+
+@browser
+def test_a_passing_visual_found_by_the_mark_is_listed_in_the_summary_as_via_mark(project):
+    root = prepare(project)
+    result, _ = run(root, hero_page())
+    lines = first_view_lines(result, 'fold-visual')
+    assert result.returncode == 0 and len(lines) == 1 and lines[0].lstrip().startswith('✓') and 'via mark' in lines[0], result.stdout
+
+
+@browser
+def test_a_passing_visual_found_without_the_mark_says_it_was_the_largest_image_in_the_hero(project):
+    root = prepare(project)
+    result, _ = run(root, hero_page(visual='<img src="hero.png" alt="" width="240" height="240" style="display:block;margin:0 0 16px">'))
+    lines = first_view_lines(result, 'fold-visual')
+    assert result.returncode == 0 and len(lines) == 1 and 'via largest image in hero' in lines[0], result.stdout
+
+
+@browser
+def test_a_failing_visual_is_not_listed_as_passed(project):
+    root = prepare(project)
+    result, _ = run(root, hero_page(before='<div style="height:1000px"></div>'))
+    assert result.returncode == 1 and not [l for l in first_view_lines(result, 'fold-visual') if l.lstrip().startswith('✓')], result.stdout
+
+
+@browser
+def test_the_summary_lists_each_width_that_passed(project):
+    root = prepare(project)
+    result, _ = run(root, hero_page(), viewport='375,1280')
+    line = first_view_lines(result, 'fold-visual')[0]
+    assert '375px' in line and '1280px' in line, line
+
+
+@browser
+def test_microcopy_rows_that_passed_are_listed(project):
+    root = prepare(project)
+    result, _ = run(root, hero_page(after=MICRO))
+    assert first_view_lines(result, 'fold-microcopy')[0].lstrip().startswith('✓'), result.stdout
+    assert first_view_lines(result, 'microcopy-distance')[0].lstrip().startswith('✓'), result.stdout
+
+
+@browser
+def test_microcopy_distance_is_reported_as_not_evaluated_when_fold_microcopy_fails(project):
+    root = prepare(project)
+    result, report = run(root, hero_page(after='<div style="height:1000px"></div>' + MICRO))
+    assert rows(report, 'failures', 'fold-microcopy') and not rows(report, 'warnings', 'microcopy-distance')
+    line = first_view_lines(result, 'microcopy-distance')
+    assert len(line) == 1 and line[0].lstrip().startswith('-') and 'fold-microcopy' in line[0], result.stdout
+
+
+@browser
+def test_an_unmarked_microcopy_is_reported_as_not_evaluated_not_as_passed(project):
+    root = prepare(project)
+    result, _ = run(root, hero_page())
+    lines = first_view_lines(result, 'fold-microcopy')
+    assert len(lines) == 1 and lines[0].lstrip().startswith('-') and 'data-cta-microcopy' in lines[0], result.stdout
+
+
+@browser
+def test_a_profile_that_skips_the_first_view_checks_prints_no_first_view_rows(project):
+    root = prepare(project)
+    result, _ = run(root, hero_page(), profile='product-ui')
+    assert 'fold-visual' not in result.stdout, result.stdout
+
+
+def test_a_stale_manifest_stops_the_render_tool_and_names_the_changed_input(project):
+    """No browser needed: the tool stops at the manifest. The message used to say only 'rerun L0', not what changed."""
+    import hashlib
+    root = prepare(project)
+    manifest = lp.path(root, 'resolved', 'web.json')
+    recorded = json.loads(manifest.read_text())['input_hashes']
+    key = sorted(recorded)[0]
+    changed = lp.path(root, 'layers') / key
+    changed.write_bytes(changed.read_bytes() + b'\n')
+    now = hashlib.sha256(changed.read_bytes()).hexdigest()
+    page = root / 'index.html'
+    page.write_text(hero_page())
+    result = subprocess.run([NODE, str(TOOL), page.as_uri(), '--manifest', str(manifest), '--viewports', '375', '--schemes', 'light', '--profile', 'lp'],
+                            cwd=root, env=os.environ.copy(), capture_output=True, text=True)
+    assert result.returncode == 2 and 'rerun L0' in result.stderr, result.stderr
+    assert key in result.stderr and recorded[key][:12] in result.stderr and now[:12] in result.stderr, result.stderr
+    assert str(root) not in result.stderr, 'no absolute local path in the message'
+
+
+def test_the_docs_say_microcopy_distance_is_not_evaluated_when_fold_microcopy_fails():
+    base = Path(__file__).resolve().parents[2]
+    row = next(l for l in (base / 'references/measurement-thresholds.md').read_text(encoding='utf-8').splitlines() if l.startswith('| `microcopy-distance`'))
+    assert 'fold-microcopy' in row and '測らない' in row, row
+    doc = (base.parent / 'own-deliverable-route/references/outline-check.md').read_text(encoding='utf-8')
+    assert 'fold-microcopy` が落ちたときは測らない' in doc and 'via mark' in doc and 'via largest image in hero' in doc

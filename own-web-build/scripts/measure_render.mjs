@@ -115,7 +115,12 @@ try {
   if (staleReportError) throw staleReportError;
   manifest = loadManifest(manifestPath);
 }
-catch { console.error('resolved manifest unavailable, invalid or stale; rerun L0'); process.exit(2); }
+catch (e) {
+  // Our own messages name the changed input (repo-relative path and short hashes). A filesystem error carries an absolute path, so it is not echoed.
+  const why = e instanceof Error && !e.code ? ` (${String(e.message).slice(0, 300)})` : '';
+  console.error(`resolved manifest unavailable, invalid or stale; rerun L0${why}`);
+  process.exit(2);
+}
 let viewports = (viewportsFlag ?? profileDef.viewports.join(","))
   .split(",")
   .map((v) => Number(v.trim()))
@@ -1126,6 +1131,12 @@ const fail = (id, detail) => { if (applies.has(id)) report.failures.push({ id, .
 // 「常に赤い検査」になり、本物の欠陥が埋もれる。
 report.warnings = [];
 const warn = (id, detail) => { if (applies.has(id)) report.warnings.push({ id, ...detail }); };
+// 最初の画面の行：通ったもの・評価しなかったもの。失格と警告だけの要約では、通った行と走らなかった行が同じに見える。要約にだけ出す（JSON は変えない）。
+const firstViewPassed = [];
+const firstViewSkipped = [];
+const pass = (id, detail) => { if (applies.has(id)) firstViewPassed.push({ id, ...detail }); };
+const notEvaluated = (id, at, why) => { if (applies.has(id)) firstViewSkipped.push({ id, at, why }); };
+const VISUAL_VIA = { mark: "via mark", "largest-in-hero": "via largest image in hero" };
 // Each (scheme, viewport) pair is judged once: a fixed environment's second render is only compared (compareRepeats).
 for (const r of judgedRuns(report.runs)) {
   const at = `${r.scheme}/${r.width}px`;
@@ -1225,6 +1236,7 @@ for (const r of judgedRuns(report.runs)) {
   if (!hv.found || hv.reason)
     fail("fold-visual", { at, reason: hv.reason, via: hv.via, visibleFraction: hv.visibleFraction, min: T.foldVisualMinVisible,
       ...(hv.note ? { note: hv.note } : {}) });
+  else pass("fold-visual", { at, via: VISUAL_VIA[hv.via] ?? `via ${hv.via}`, visibleFraction: hv.visibleFraction });
   // 主の絵の転送量と形式（警告。閾値は未校正）。ベクターと動画は量らない（url が無い）。測れなかったことは、緑にせず書く。
   const hw = hv.weight;
   if (hw?.unmeasured) warn("hero-image-weight", { at, kind: "unmeasured", reason: hw.unmeasured, src: hv.url?.slice(-60) });
@@ -1233,12 +1245,23 @@ for (const r of judgedRuns(report.runs)) {
   else if (hw && ["png", "jpeg", "gif", "bmp"].includes(hw.format) && hw.bytes >= T.heroImageLegacyMinBytes)
     warn("hero-image-weight", { at, kind: "legacy-format", bytes: hw.bytes, min: T.heroImageLegacyMinBytes, format: hw.format, src: hv.url?.slice(-60),
       note: "WebP か AVIF なら同じ絵がより軽い" });
+  else if (hw) pass("hero-image-weight", { at, via: `${hw.format}・${hw.bytes} バイト` });
   // 主の行動の隣の 1 行（印があるときだけ）。最初の画面の外・隠れは失格、ボタンから遠いだけは警告。
   const mc = r.fold.microcopy;
-  if (mc.marked) {
-    if (mc.hidden) fail("fold-microcopy", { at, reason: "hidden" });
-    else if (!mc.inFold) fail("fold-microcopy", { at, reason: "below-fold" });
-    else if (mc.gap !== null && mc.gap > T.microcopyMaxGapPx) warn("microcopy-distance", { at, gap: mc.gap, max: T.microcopyMaxGapPx });
+  if (!mc.marked) {
+    notEvaluated("fold-microcopy", at, "ページに data-cta-microcopy の印が無い（印を求めるのは outline_check の hero-microcopy）");
+    notEvaluated("microcopy-distance", at, "ページに data-cta-microcopy の印が無い");
+  } else if (mc.hidden) {
+    fail("fold-microcopy", { at, reason: "hidden" });
+    notEvaluated("microcopy-distance", at, "fold-microcopy が落ちたため測っていない");
+  } else if (!mc.inFold) {
+    fail("fold-microcopy", { at, reason: "below-fold" });
+    notEvaluated("microcopy-distance", at, "fold-microcopy が落ちたため測っていない");
+  } else {
+    pass("fold-microcopy", { at });
+    if (mc.gap === null) notEvaluated("microcopy-distance", at, "主の行動のボタンが見つからず、距離を測れない");
+    else if (mc.gap > T.microcopyMaxGapPx) warn("microcopy-distance", { at, gap: mc.gap, max: T.microcopyMaxGapPx });
+    else pass("microcopy-distance", { at, via: `ボタンから ${mc.gap}px` });
   }
   for (const im of r.imageLightness) {
     // 切り取り率は要素の寸法から出るので、画素が測れなくても判定する
@@ -1317,6 +1340,16 @@ if (report.warnings.length) {
   for (const [id, list] of Object.entries(wById)) {
     console.log(`  ! ${id} (${list.length}) ${JSON.stringify(list[0]).slice(0, 150)}`);
   }
+  console.log("");
+}
+// 最初の画面の行：通ったもの（絵の見つけ方つき）と、評価しなかったもの（理由つき）。無言の「失格なし」を、走った証拠に変える
+if (firstViewPassed.length || firstViewSkipped.length) {
+  console.log("  最初の画面の行（通った: ✓ ／ 評価しなかった: -）");
+  const group = (items) => items.reduce((acc, x) => { (acc[x.id] ||= []).push(x); return acc; }, {});
+  for (const [id, list] of Object.entries(group(firstViewPassed)))
+    console.log(`  ✓ ${id}: ${list.map((x) => `${x.at}${x.via ? `（${x.via}${x.visibleFraction !== undefined ? `・見える割合 ${x.visibleFraction}` : ""}）` : ""}`).join("、")}`);
+  for (const [id, list] of Object.entries(group(firstViewSkipped)))
+    console.log(`  - ${id}: ${list.map((x) => `${x.at}（${x.why}）`).join("、")}`);
   console.log("");
 }
 if (report.uncovered.length) console.log(`  未カバー: ${report.uncovered.join(", ")}（準拠合格の対象外）`);

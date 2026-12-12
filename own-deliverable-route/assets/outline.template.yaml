@@ -19,7 +19,8 @@ regulated: {field: <id か none>, why: <当たる理由か、どれにも当た�
 # 最初の画面（型が hero=required のとき。lp）。権威は hero に 1 つだけ置き、ほかの手がかりは trust-strip に置く（同じ物を両方に置かない）。
 # 値は、outline の根拠（message.proofs の ref か、根拠のある facts の id）か「対象外：理由」（理由を 1 行）。文案は書かない。
 #   authority: 権威の根拠 1 つ／offer: 特典（無料体験・初期費用の免除・期間限定など）の根拠。無ければ対象外／cta_microcopy: ボタンの隣の 1 行が頼る事実の id（費用・所要・押した後）
-#   ad_keywords: 広告で約束するキーワード（語は空白で区切る）。ad_traffic が有料のときは 1 つ以上要る。ページの hero の見える文に出ているかを検査する
+#   ad_keywords: 広告で約束するキーワード（語は空白で区切る）。ad_traffic が有料のときは 1 つ以上要る。**書いた全部**が hero の見える文に出ているかを検査する（1 つでも欠ければ落ちる）。この LP の広告が約束していないキーワードは書かない
+#   ページ側の印：authority・offer に根拠を書いたら、その行そのものに data-hero-authority・data-hero-offer を付け、その要素自身に data-proof="<書いた根拠>" を付ける（1280px・375px の両方で見えること。「対象外」なら付けない）
 hero: {authority: <根拠の id か 対象外：理由>, offer: <根拠の id か 対象外：理由>, cta_microcopy: [<事実の id>], ad_keywords: []}
 # 有料の流入（広告）の種類（listing・display・social など）か、「対象外：理由」。黙って省かない
 ad_traffic: <listing などか 対象外：理由>

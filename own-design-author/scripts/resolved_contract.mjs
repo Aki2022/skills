@@ -40,7 +40,19 @@ function checkIaDictionaryCurrent(modules, repoRoot) {
   }
   const keys = Object.keys(actual).sort();
   if (JSON.stringify(keys) !== JSON.stringify(Object.keys(expected).sort()) || keys.some(k => actual[k] !== expected[k]))
-    throw new Error('stale manifest; rerun L0');
+    throw new Error('stale manifest; rerun L0 (' + describeInputChanges(expected, actual) + ')');
+}
+
+// Mirrors design_modules.describe_input_changes: each changed path with its recorded and current hash (first 12 hex digits),
+// then added and removed paths. Paths and hashes only, never contents; at most `limit` rows, the rest counted.
+export function describeInputChanges(expected, actual, limit = 3) {
+  const short = (value) => String(value).slice(0, 12);
+  const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  const rows = [];
+  for (const k of Object.keys(expected).sort()) if (has(actual, k) && actual[k] !== expected[k]) rows.push(`changed input ${k}: ${short(expected[k])} -> ${short(actual[k])}`);
+  for (const k of Object.keys(actual).sort()) if (!has(expected, k)) rows.push(`added input ${k}: not in the recorded manifest`);
+  for (const k of Object.keys(expected).sort()) if (!has(actual, k)) rows.push(`removed input ${k}: recorded in the manifest, gone now`);
+  return rows.slice(0, limit).join('; ') + (rows.length > limit ? `; +${rows.length - limit} more` : '');
 }
 
 function iaDigest(file, full) {
@@ -113,7 +125,7 @@ export function loadManifest(path) {
   walk(layers);
   const keys = Object.keys(actual).sort();
   if (JSON.stringify(keys) !== JSON.stringify(Object.keys(data.input_hashes || {}).sort()) ||
-      keys.some(k => actual[k] !== data.input_hashes[k])) throw new Error('stale manifest; rerun L0');
+      keys.some(k => actual[k] !== data.input_hashes[k])) throw new Error('stale manifest; rerun L0 (' + describeInputChanges(data.input_hashes || {}, actual) + ')');
   for (const key of ['text_contrast','large_text_contrast','ui_contrast','target_size_px','focus_width_px','focus_contrast'])
     if (!Number.isFinite(data.minimums?.[key]) || data.minimums[key] <= 0)
       throw new Error('invalid manifest minimums');

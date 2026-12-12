@@ -55,7 +55,18 @@ def check_ia_dictionary_current(modules, root):
             if path.is_file():
                 actual[path.relative_to(root).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
     if actual != expected:
-        raise ValueError('stale manifest; rerun L0')
+        raise ValueError('stale manifest; rerun L0 (' + describe_input_changes(expected, actual) + ')')
+
+
+def describe_input_changes(expected, actual, limit=3):
+    """Name what made a recorded input set stale: each changed path with its recorded and current hash (first 12 hex digits),
+    then added and removed paths. Paths and hashes only, never contents; at most `limit` rows, the rest counted.
+    Returns '' when nothing differs. (The same wording is built by describeInputChanges in resolved_contract.mjs.)"""
+    short = lambda value: str(value)[:12]
+    rows = [f'changed input {k}: {short(expected[k])} -> {short(actual[k])}' for k in sorted(expected.keys() & actual.keys()) if expected[k] != actual[k]]
+    rows += [f'added input {k}: not in the recorded manifest' for k in sorted(actual.keys() - expected.keys())]
+    rows += [f'removed input {k}: recorded in the manifest, gone now' for k in sorted(expected.keys() - actual.keys())]
+    return '; '.join(rows[:limit]) + (f'; +{len(rows) - limit} more' if len(rows) > limit else '')
 
 
 def _digest(path, full=False):

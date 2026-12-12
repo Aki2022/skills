@@ -20,7 +20,7 @@ from test_claim_judge import claim_set, item, key, repo, run, source, stub, usag
 
 
 def page_of(n):
-    """n claims, each with its own source and number: 3 judgments each (one per claim kind)."""
+    """n claims, each with its own source and number: 2 judgments each (one per claim kind)."""
     return claim_set(*[item(f'{k} 件の事例があります', f'c-{k}', [source(f'事例は {k} 件あります。', f'docs/s{k}.md')]) for k in range(1, n + 1)])
 
 
@@ -35,30 +35,30 @@ def asked(calls):
 
 
 def test_a_run_over_the_ceiling_judges_up_to_it_records_and_stops_as_partial(repo, tmp_path, monkeypatch):
-    ceiling(monkeypatch, max_judgments_per_run=5)
+    ceiling(monkeypatch, max_judgments_per_run=3)
     calls = []
-    r = run(repo, tmp_path, page_of(4), transport=stub(calls=calls))        # 12 judgments, 5 per run
+    r = run(repo, tmp_path, page_of(4), transport=stub(calls=calls))        # 8 judgments, 3 per run
     assert r['exit_code'] == 2 and r['status'] == 'not-run' and r['flags'] == []
-    assert 'partial: 5 of 12 judged' in r['reason'] and '走らせ直す' in r['reason']
-    assert r['progress'] == {'judged': 5, 'total': 12, 'asked_now': 5, 'remaining': 7}
-    assert len(asked(calls)) == 5 and len(judge.read_ledger(repo)['rows']) == 5
+    assert 'partial: 3 of 8 judged' in r['reason'] and '走らせ直す' in r['reason']
+    assert r['progress'] == {'judged': 3, 'total': 8, 'asked_now': 3, 'remaining': 5}
+    assert len(asked(calls)) == 3 and len(judge.read_ledger(repo)['rows']) == 3
 
 
 def test_each_rerun_asks_only_what_is_left_and_the_last_one_passes(repo, tmp_path, monkeypatch):
-    ceiling(monkeypatch, max_judgments_per_run=5)
+    ceiling(monkeypatch, max_judgments_per_run=3)
     calls, cs = [], page_of(4)
     steps = [run(repo, tmp_path, cs, transport=stub(calls=calls)) for _ in range(3)]
     assert [s['exit_code'] for s in steps] == [2, 2, 0]
-    assert [s.get('progress', {}).get('judged') for s in steps[:2]] == [5, 10]
+    assert [s.get('progress', {}).get('judged') for s in steps[:2]] == [3, 6]
     assert steps[2]['status'] == 'clean' and steps[2]['budget']['pending'] == 2
     q = asked(calls)
-    assert len(q) == 12 and len(set(q)) == 12, 'every judgment asked exactly once across the reruns'
+    assert len(q) == 8 and len(set(q)) == 8, 'every judgment asked exactly once across the reruns'
     again = run(repo, tmp_path, cs, transport=lambda *a: pytest.fail('a finished page asked again'))
     assert again['exit_code'] == 0 and again['budget']['pending'] == 0
 
 
 def test_a_partial_result_is_never_a_pass_even_when_everything_judged_so_far_is_low(repo, tmp_path, monkeypatch):
-    ceiling(monkeypatch, max_judgments_per_run=5)
+    ceiling(monkeypatch, max_judgments_per_run=3)
     r = run(repo, tmp_path, page_of(4), transport=stub(default=0.0))
     assert r['exit_code'] != 0 and r['status'] != 'clean'
 
@@ -68,7 +68,7 @@ def test_the_ceiling_is_never_exceeded_in_a_step_judgments_or_tokens(repo, tmp_p
     jl = judge._jl()
     rows = [c for c, _ in cj.candidates(cs['items'], cs['scope'], jl, jl.load_policy(), cfg)]
     per_row = cj._estimate(rows[:1], cfg)
-    limit = int(per_row * 4.5)                                          # about 4 judgments fit in a step
+    limit = int(per_row * 3.5)                                          # about 3 judgments fit in a step
     ceiling(monkeypatch, max_input_tokens_per_run=limit)
     calls, steps = [], []
     for _ in range(6):                                                  # bounded: a step that makes no progress must fail the test, not hang it
@@ -78,13 +78,13 @@ def test_the_ceiling_is_never_exceeded_in_a_step_judgments_or_tokens(repo, tmp_p
             break
     assert steps[-1]['exit_code'] == 0 and len(steps) >= 3
     assert all(r['budget']['est_input_tokens_this_run'] <= limit for r in steps if 'budget' in r)
-    assert max(len(b) for b in calls) <= 4 and len(asked(calls)) == 12
+    assert max(len(b) for b in calls) <= 3 and len(asked(calls)) == 8
 
 
 def test_without_execute_nothing_is_asked_and_the_message_says_how_the_steps_work(repo, tmp_path, monkeypatch):
-    ceiling(monkeypatch, max_judgments_per_run=5)
+    ceiling(monkeypatch, max_judgments_per_run=3)
     r = run(repo, tmp_path, page_of(4), execute=False, transport=lambda *a: pytest.fail('asked without --execute'))
-    assert r['exit_code'] == 2 and '--execute' in r['reason'] and '12 件' in r['reason'] and '5 件' in r['reason']
+    assert r['exit_code'] == 2 and '--execute' in r['reason'] and '8 件' in r['reason'] and '3 件' in r['reason']
     assert 'progress' not in r
 
 
@@ -95,15 +95,15 @@ def test_one_judgment_that_alone_exceeds_the_token_ceiling_is_refused_not_split(
 
 
 def test_a_step_that_judges_everything_left_is_not_partial(repo, tmp_path, monkeypatch):
-    ceiling(monkeypatch, max_judgments_per_run=12)
+    ceiling(monkeypatch, max_judgments_per_run=8)
     r = run(repo, tmp_path, page_of(4), transport=stub())
     assert r['exit_code'] == 0 and r['status'] == 'clean' and 'progress' not in r
 
 
 def test_an_edit_between_steps_asks_the_edited_claim_again_and_nothing_else_already_judged(repo, tmp_path, monkeypatch):
-    ceiling(monkeypatch, max_judgments_per_run=6)
+    ceiling(monkeypatch, max_judgments_per_run=4)
     calls, cs = [], page_of(4)
-    run(repo, tmp_path, cs, transport=stub(calls=calls))                                         # c-1, c-2 judged (6 of 12)
+    run(repo, tmp_path, cs, transport=stub(calls=calls))                                         # c-1, c-2 judged (4 of 8)
     cs['items'][0] = item('1 件の事例が載っています', 'c-1', [source('事例は 1 件あります。', 'docs/s1.md')])    # c-1 edited
     calls.clear()
     r = run(repo, tmp_path, cs, transport=stub(calls=calls))
@@ -114,5 +114,5 @@ def test_an_edit_between_steps_asks_the_edited_claim_again_and_nothing_else_alre
 def test_a_failure_in_a_step_still_keeps_the_paid_answers(repo, tmp_path, monkeypatch):
     ceiling(monkeypatch, max_judgments_per_run=12)
     calls = []
-    r = run(repo, tmp_path, page_of(4), transport=stub(calls=calls, fail_after=1))
+    r = run(repo, tmp_path, page_of(6), transport=stub(calls=calls, fail_after=1))
     assert r['exit_code'] == 2 and 'partial' not in r['reason'] and len(judge.read_ledger(repo)['rows']) == len(asked(calls))

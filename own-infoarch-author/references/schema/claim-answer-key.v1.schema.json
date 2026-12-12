@@ -45,9 +45,23 @@
               "says_nothing",
               "overclaim"
             ]
+          },
+          "labeled_by": {
+            "enum": [
+              "person",
+              "ai"
+            ],
+            "description": "Who gave this pair's label: a person, or an AI (provisional: never a reason to promote a kind)."
           }
         }
       }
+    },
+    "labeled_by": {
+      "enum": [
+        "person",
+        "ai"
+      ],
+      "description": "Who gave the labels, as a default for every pair. A pair's own labeled_by wins. Absent everywhere means unspecified: the measurement is provisional. Only an answer key whose every pair is labelled by a person can back promoting a kind."
     }
   },
   "examples": [
@@ -66,7 +80,8 @@
           "span": "プランAの利用料は月額 500 円です。",
           "label": "overclaim"
         }
-      ]
+      ],
+      "labeled_by": "person"
     }
   ]
 }

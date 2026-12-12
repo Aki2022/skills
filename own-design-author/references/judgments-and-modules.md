@@ -23,8 +23,12 @@ model_digestはproviderと版付きmodel idの識別情報のdigestであり、�
 ## 保存形式と読み取り
 
 ux/judgments.jsonのschema3は、記録した時点のpolicy、rows、holdoutを持つ。共有の値（schema_version・model・theta・prompt_version）は今のpolicyと一致しなければならない。各行は記録した時点のpolicyで再計算して照合し、合わなければ改ざんとして拒否する。その種類のプロンプトが今のpolicyと違う行は、失効した行として何も覆わない（拒否はしない）。schema2は今のpolicy全体と一致する時だけ読む。
-rowsは`{"candidate": <check --include-candidatesの候補全体>, "score": <実回答>}`の配列。
-candidateの入力・文脈・全hashを再計算し、policyとの一致を確認する。scoreはNoulのYes確率で、説明不足を確定する値ではない。
+rowsは`{"candidate": <候補>, "score": <実回答>}`の配列。ledgerはリポジトリにコミットするので、**書き込む行は文面を持たない**（ページ・原文・文書の本文、節の本文、文脈の中身は保存しない）。
+保存する候補は`id`・`judgment_hash`・`span_hash`（本文のhash）・`context_hash`（文脈のhash）・`model_digest`・`prompt_version`・`prompt_digest`・`theta`と、`input: {kind, catalog_id, input_hash}`だけ。`input_hash`は入力全体（kind・id・本文・文脈）のhashで、migrate/refreshが「同じ入力を判定した」ことを確かめるのに使う。
+読む側は、文面なしの行を「今の入力から作った候補のjudgment_hash」で引く（本文は今のページ・原文から作り直す）ので、再利用・carry-over・precisionの測定・報告に本文は要らない。人が読む抜粋が要る時は、ページか原文から、そのhashに合う箇所を取り直す（台帳からは出せない）。ページの隣に書く報告（`jev-report.json`）はコミットしない前提なので、文の先頭を載せてよい。
+文面つきの行（以前の版が書いたもの）もそのまま読める。recorder（record・refresh・migrate）が次に書く時に、全行と、migration/refreshの証拠が持つ`previous_rows`から文面を落とす。判定（score）は落とさない。
+文面なしの行も、記録した時点のpolicyで再計算できる全部（hash・model・prompt・theta・id）を照合し、合わなければ改ざんとして拒否する。文面を持つフィールドが戻った行は受け付けない。
+文面ありの行は、候補の入力・文脈・全hashを再計算し、policyとの一致を確認する。scoreはNoulのYes確率で、説明不足を確定する値ではない。
 ラベルが無い場合は`"holdout": {"source": "unmeasured"}`を明示し、recall・誤検出率を作らない。
 実際の人間ラベルがある場合はsource: ownerとcases（id・positive・実score）を持ち、recall等を再計算する。
 旧schema1のhash/score行と正規のowner holdoutも読める。旧形式をラベルなしへ黙って変更しない。

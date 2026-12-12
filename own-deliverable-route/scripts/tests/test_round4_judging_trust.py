@@ -34,6 +34,13 @@ SOURCE_QUOTE = '確認時間は平均 40% 短くなった'
 
 # ---------------------------------------------------------------- fixture builders (no browser)
 
+
+def vf_echo(vf, nonce):
+    """The echo a verifier writes: its nonce, and the sha256 of its prompt.md (candidates records it in jobs.json; a verifier reads it off the file)."""
+    jobs = json.loads((Path(vf) / 'jobs.json').read_text(encoding='utf-8')) if (Path(vf) / 'jobs.json').exists() else []
+    return {'nonce': nonce, **({'prompt_sha256': jobs[0]['prompt_sha256']} if jobs and jobs[0].get('prompt_sha256') else {})}
+
+
 class Run:
     """One judging run on disk: base/pack (coordinator files) and base/judging (judge files), plus a tiny repo."""
 
@@ -118,7 +125,7 @@ class Run:
         cands = json.loads((vf / 'vf-1' / 'candidates.json').read_text(encoding='utf-8'))['candidates']
         rulings = [dict({'id': c['id'], 'ruling': ruling, 'rule': 'stronger', 'reason': 'x'}, **({'source_quote': c['source_quote']} if c['source_quote'] else {})) for c in cands]
         (vf / 'answers').mkdir(parents=True, exist_ok=True)
-        (vf / 'answers' / 'vf-1.json').write_text(json.dumps({'role': 'vf', 'echo': {'nonce': key['roles']['vf']['nonce']}, 'rulings': rulings}, ensure_ascii=False), encoding='utf-8')
+        (vf / 'answers' / 'vf-1.json').write_text(json.dumps({'role': 'vf', 'echo': vf_echo(vf, key['roles']['vf']['nonce']), 'rulings': rulings}, ensure_ascii=False), encoding='utf-8')
         return vf
 
     def decide(self, *extra, check=None):
@@ -931,7 +938,7 @@ def test_a_real_render_with_one_claim_wider_than_its_source_decides_not_ready_wi
     assert rc == 0, so + se
     nonce = json.loads((run.pack / 'echo-key.json').read_text(encoding='utf-8'))['roles']['vf']['nonce']
     (vf / 'answers').mkdir(exist_ok=True)
-    (vf / 'answers' / 'vf-1.json').write_text(json.dumps({'role': 'vf', 'echo': {'nonce': nonce}, 'rulings': [{'id': 'c-001', 'ruling': 'upheld', 'rule': 'wider', 'reason': 'x', 'source_quote': SOURCE_QUOTE}]}, ensure_ascii=False), encoding='utf-8')
+    (vf / 'answers' / 'vf-1.json').write_text(json.dumps({'role': 'vf', 'echo': vf_echo(vf, nonce), 'rulings': [{'id': 'c-001', 'ruling': 'upheld', 'rule': 'wider', 'reason': 'x', 'source_quote': SOURCE_QUOTE}]}, ensure_ascii=False), encoding='utf-8')
     rc, d, text = run.decide('--verify', vf)
     assert rc == 1 and d['verdict'] == 'not-ready' and d['confirmed_findings'][0]['basis'] == ['verified'], text
     assert d['confirmed_findings'][0]['quote'] == '見出し a-top 仮の文' and d['confirmed_findings'][0]['source'] == 'p-001'

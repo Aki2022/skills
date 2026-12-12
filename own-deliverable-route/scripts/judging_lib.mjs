@@ -383,6 +383,16 @@ function echoProblem(doc, role, key, { detail = true, images = [] } = {}) {
   return imagesProblem(e, key, images);
 }
 
+// 頼む文（prompt.md）を読んだ証拠。brief が書いた prompt.md の sha256（名簿・jobs.json）と、返事の echo.prompt_sha256 が同じか。
+// 記録が無い名簿・仕事の一覧（この確かめより前の brief）には、比べるものが無いので確かめない。
+function promptProblem(doc, expected) {
+  if (!expected) return null;
+  const got = doc?.echo?.prompt_sha256;
+  if (!isStr(got)) return 'echo.prompt_sha256 が無い（prompt.md の sha256 を写していない。頼む文を読んだ証拠が無い）';
+  if (got.trim().toLowerCase() !== expected) return 'echo.prompt_sha256 が違う（brief が書いた prompt.md と別の文を読んでいる。貼り間違い・書き換え・読んでいない）';
+  return null;
+}
+
 // ------------------------------------------------------------------ scoring files
 
 const ALLOWED_FIELDS = new Set(['role', 'echo', 'scores', 'sections', 'questions', 'findings', 'advisories']);
@@ -478,7 +488,7 @@ export function loadRoster(dir, rosterPath = null) {
       throw new InputError(`名簿（roster.json）の項目が読めない（role・slot・file が要る。file は重複しない .json の名前）: ${JSON.stringify(e).slice(0, 80)}`);
     }
     files.add(e.file);
-    return { id: isStr(e.id) ? e.id : `${e.role}-${e.slot}`, role: e.role, slot: e.slot, file: e.file };
+    return { id: isStr(e.id) ? e.id : `${e.role}-${e.slot}`, role: e.role, slot: e.slot, file: e.file, prompt_sha256: isStr(e.prompt_sha256) ? e.prompt_sha256.trim().toLowerCase() : null };
   });
   return { recorded: true, expected };
 }
@@ -509,12 +519,25 @@ export function findMisplaced(root, skipDir) {
   return { found, capped };
 }
 
+// A file in the judging folder is read as a judge's reply when it is a slot of the roster, its name is a reply's (`<role>-<n>.json`) or its
+// content has a reply's fields. The kit's own files (jobs.json, roster.json, candidates-key.json) are none of these: they are not replies,
+// so a bad role is not asked of them. A file that is one of the three and has a bad role is still reported (loadScorings).
+const REPLY_NAME = new RegExp(`^(?:${[...ROLE_IDS, 'vf'].join('|')})-\\d+\\.json$`);
+const hasReplyFields = (doc) => !!doc && typeof doc === 'object' && !Array.isArray(doc) && Object.keys(doc).some((k) => ALLOWED_FIELDS.has(k));
+function isNotReply(dir, file) {
+  if (REPLY_NAME.test(file)) return false;
+  let doc;
+  try { doc = JSON.parse(readFileSync(join(dir, file), 'utf8')); } catch { return false; }   // unreadable stays reported, whatever its name
+  return !hasReplyFields(doc);
+}
+
 function loadScorings(dir, key, ident, ctx, notes, roster = null) {
   if (!existsSync(dir) || !statSync(dir).isDirectory()) throw new InputError(`審査員の返事のフォルダが無い: ${basename(dir)}`);
   const files = readdirSync(dir).filter((f) => f.endsWith('.json')).sort();
   const slots = roster?.recorded ? new Map(roster.expected.map((e) => [e.file, e])) : null;
-  const scorings = [], unexpected = [], wrongRole = [], unreadable = [];
+  const scorings = [], unexpected = [], wrongRole = [], unreadable = [], notReplies = [];
   for (const file of files) {
+    if (!slots?.has(file) && isNotReply(dir, file)) { notReplies.push(file); continue; }
     if (slots && !slots.has(file)) { unexpected.push(file); notes.push(`${file}: 名簿（roster.json）に無い返事（数えていない）`); continue; }
     let doc;
     try { doc = JSON.parse(readFileSync(join(dir, file), 'utf8')); } catch { unreadable.push(file); notes.push(`${file}: JSON として読めない（数えていない）`); continue; }
@@ -522,12 +545,12 @@ function loadScorings(dir, key, ident, ctx, notes, roster = null) {
     if (!POLICY.roles[role]) { notes.push(`${file}: role が ${ROLE_IDS.join('・')} のどれでもない（数えていない）`); if (slots) wrongRole.push({ file, expected_role: slots.get(file).role, role: role ?? null }); continue; }
     if (slots && slots.get(file).role !== role) { wrongRole.push({ file, expected_role: slots.get(file).role, role }); notes.push(`${file}: 名簿では ${slots.get(file).role} の返事の名前だが、中の role は ${role}（数えていない）`); continue; }
     const sc = { file, role, doc, ignored: Object.keys(doc).filter((k) => !ALLOWED_FIELDS.has(k)) };
-    const echo = echoProblem(doc, role, key, { images: ident.images ?? [] });
+    const echo = echoProblem(doc, role, key, { images: ident.images ?? [] }) ?? promptProblem(doc, slots?.get(file)?.prompt_sha256);
     if (echo) sc.void = echo;
     else sc.invalid = scaleProblems(doc, role, ident);
     scorings.push(sc);
   }
-  return { scorings, unexpected, wrongRole, unreadable };
+  return { scorings, unexpected, wrongRole, unreadable, notReplies };
 }
 
 // 名簿と、実際にあった返事を突き合わせる。無い返事は役と回で名指しし、別の場所にある返事は報告だけする（使わない）。
@@ -541,7 +564,7 @@ function rosterReport(roster, ls, dir, workdir) {
   const misplaced = scan.found.map((m) => { const slot = open.find((x) => x.role === m.role); if (slot) open.splice(open.indexOf(slot), 1); return { ...m, may_fill: slot?.file ?? null }; });
   return {
     recorded: roster.recorded, expected: roster.expected.length, present: roster.recorded ? roster.expected.length - missing.length : present.size,
-    missing, misplaced, unexpected: ls.unexpected, wrong_role: ls.wrongRole,
+    missing, misplaced, unexpected: ls.unexpected, wrong_role: ls.wrongRole, not_replies: ls.notReplies,
     incomplete_roles: [...new Set(missing.map((m) => m.role))].sort(), scan_capped: scan.capped,
   };
 }
@@ -706,11 +729,16 @@ function judgeCandidates(cands, verifyDir, key, ctx, notes) {
   const idByKey = new Map(Object.entries(readJson(join(verifyDir, 'candidates-key.json'), '候補の対応表（candidates-key.json）')).map(([id, k]) => [k, id]));
   const folders = vfFolders(verifyDir);
   const answersDir = join(verifyDir, 'answers');
+  const vfPrompts = new Map();    // 確かめ役の返事の名前 -> candidates が書いた prompt.md の sha256（jobs.json に無ければ確かめない）
+  try {
+    const jobs = JSON.parse(readFileSync(join(verifyDir, 'jobs.json'), 'utf8'));
+    for (const j of Array.isArray(jobs) ? jobs : []) if (isStr(j?.answer) && isStr(j?.prompt_sha256)) vfPrompts.set(basename(j.answer), j.prompt_sha256.trim().toLowerCase());
+  } catch { /* jobs.json が無い・読めない確かめ役の置き場には、比べるものが無い */ }
   const answers = [];
   for (const file of existsSync(answersDir) ? readdirSync(answersDir).filter((f) => /^vf-.*\.json$/.test(f)).sort() : []) {
     let doc;
     try { doc = JSON.parse(readFileSync(join(answersDir, file), 'utf8')); } catch { notes.push(`${file}: JSON として読めない（確かめ役の返事として数えていない）`); continue; }
-    const bad = doc?.role !== 'vf' ? 'role が vf でない' : (echoProblem(doc, 'vf', key, { detail: false }) ?? (Array.isArray(doc.rulings) ? null : 'rulings が無い'));
+    const bad = doc?.role !== 'vf' ? 'role が vf でない' : (echoProblem(doc, 'vf', key, { detail: false }) ?? promptProblem(doc, vfPrompts.get(file)) ?? (Array.isArray(doc.rulings) ? null : 'rulings が無い'));
     if (bad) { notes.push(`${file}: ${bad}（確かめ役の返事として数えていない。この返事の候補は未解決）`); continue; }
     answers.push({ file, rulings: doc.rulings });
   }

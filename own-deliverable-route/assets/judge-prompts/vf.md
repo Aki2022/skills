@@ -17,11 +17,12 @@
 返事は JSON 1 つだけを `{{answer_path}}` に書く：
 
 ```json
-{ "role": "vf", "echo": { "nonce": "…" }, "rulings": [
+{ "role": "vf", "echo": { "nonce": "…", "prompt_sha256": "…" }, "rulings": [
   { "id": "c-001", "ruling": "upheld|refuted|cannot-tell", "rule": "…", "reason": "1〜2 文",
     "source_quote": "…", "support_source": "p-0NN", "support_quote": "…" } ] }
 ```
 
+- `echo.prompt_sha256`：この `prompt.md` の sha256。`shasum -a 256 {{folder}}/prompt.md`（無ければ `sha256sum`）を実行し、出た 64 桁を写す。無い・違う返事は数えない（この文を読んだ証拠）。
 - `echo.nonce`：`nonce/vf.png` に写っている 8 文字。
 - 候補は**すべて**返す。読んでよいのは、このフォルダ `{{folder}}` の中だけ。
 - あなたは AI の確かめ役で、人ではない。

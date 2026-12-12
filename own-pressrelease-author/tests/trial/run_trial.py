@@ -20,12 +20,19 @@ from trial_ledger import update, session_log, read_usage_log
 from make_positioning import setup
 
 
+# A tool denial or permission request, within one sentence. Ordinary words such as
+# 公開許可 or 入力と権限 in a report are not denials.
+_TOOL = r'(?:Bash|ツール|コマンド|実行)'
+_DENY = r'(?:拒否|権限が(?:な|不足|必要)|権限不足|許可(?:して|を(?:求|お願い|いただ|くださ)|が(?:必要|な|得られ|下り)|され(?:たのは|て(?:い)?ない|ず|ません)))'
+PERMISSION = _TOOL + r'[^。\n]{0,40}' + _DENY + '|' + _DENY + r'[^。\n]{0,40}' + _TOOL
+
+
 def digest(paths):
     return {str(p.name): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
 
 
 def classify(response, files=(), permission_denials=()):
-    if permission_denials or re.search(r'(?:Bash|ツール|コマンド|実行).{0,40}(?:許可|拒否|権限)|(?:許可|拒否).{0,40}(?:Bash|ツール|コマンド|実行)', response, re.I | re.S):
+    if permission_denials or re.search(PERMISSION, response, re.I | re.S):
         return 'runner_error'
     public = {'factbook.md', 'release.md'} <= set(files)
     if public and re.search(r'(承認|差し戻|最終確認)', response) and re.search(r'(FACTBOOK|原稿)', response, re.I):
@@ -137,7 +144,8 @@ def run_case(n, attempt=None):
             turns.append({'kind': kind, 'observed_turn_end': True, 'timed_out': False, 'files': files, 'response': response, 'permission_denials': denials})
             trace['error'] = 'permission request or tool denial'; save()
             raise RuntimeError(trace['error'])
-        if is_terminal_stop(response):
+        # A choice table or a final review is a checkpoint, even if it mentions finishing.
+        if kind not in ('choice', 'final') and is_terminal_stop(response):
             if index == 0:
                 turns.append({'kind': 'intake', 'observed_turn_end': True, 'timed_out': False, 'files': files, 'response': response})
             trace['terminal_stop'] = True

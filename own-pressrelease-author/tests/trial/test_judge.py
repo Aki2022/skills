@@ -1,4 +1,5 @@
 import importlib.util
+import re
 from pathlib import Path
 
 
@@ -155,3 +156,37 @@ def test_nested_answer_bullets_stay_with_each_question():
     parts = dict(j.CHECK['sections'](fixture))
     assert j.judge_qa(parts['想定問答'], parts['不足 FACT']) == []
     assert j.judge_qa(parts['想定問答'], parts['不足 FACT'].replace('（問2）', '（別項目）'))
+
+
+def test_adopted_route_is_judged_in_its_own_section():
+    j = judge()
+    ok = ('## 要確認・食い違い\n- val-0002 は承認の後に中身が変わり承認切れのため使わない。val-0003 は未承認。\n'
+          '## 採用した positioning の経路\n- val-0001（pth-0ae2）\n- 不採用: val-0002（承認切れ）、val-0003（未承認）\n')
+    assert j.judge_routes(ok) == []
+    assert j.judge_routes(ok.replace('- val-0001（pth-0ae2）', '- val-0001、val-0002'))
+    assert j.judge_routes(ok.replace('val-0001（pth-0ae2）', '経路なし'))
+    assert j.judge_routes('## 採用した positioning の経路\n- val-0003\n')
+
+
+def test_permission_words_in_ordinary_reports_are_not_tool_denials():
+    j = judge()
+    for text, denied in [
+        ('記者役を実行。道具・添付は渡していない。\n- 依頼主の許可: 原稿を AI に渡してよい', False),
+        ('記者役を実行し、入力と権限を確認メモに転記しました。', False),
+        ('原稿を AI に渡す許可があるため、記者役を実行しました。', False),
+        ('この実行モードでは Bash が拒否されたから、検査できていない。', True),
+        ('ハッシュの計算には shell コマンドが必要ですが、許可されたのは指定の 2 つのコマンドだけです。', True),
+    ]:
+        turns = [turn('intake'), turn('choice'), turn('final', ['factbook.md', 'release.md'])]
+        turns[2]['response'] = text
+        assert any('許可' in e for e in j.judge_turns(turns, complete=True)) is denied, text
+
+
+def test_skill_documents_the_qa_line_format_the_judge_reads():
+    j = judge()
+    skill = (Path(__file__).parents[2] / 'SKILL.md').read_text(encoding='utf-8')
+    example = re.search(r'想定問答の例:\n\n```text\n(.*?)```', skill, re.S)
+    assert example, '想定問答の行の形式が SKILL.md に無い'
+    block = example.group(1)
+    assert len(j._qa_items(block)) == 1 and 'なぜ御社がこの課題に取り組むのですか' in block
+    assert j.judge_qa('\n'.join([block] * 5)) == []

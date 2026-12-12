@@ -16,6 +16,13 @@ HERE = Path(__file__).resolve().parent
 SKILL = HERE.parents[1]
 CHECK = runpy.run_path(str(SKILL / 'scripts' / 'pressrelease-author'))
 
+# A tool denial or permission request, within one sentence. Ordinary words such as
+# 公開許可 or 入力と権限 in a report are not denials.
+_TOOL = r'(?:Bash|ツール|コマンド|実行)'
+_DENY = r'(?:拒否|権限が(?:な|不足|必要)|権限不足|許可(?:して|を(?:求|お願い|いただ|くださ)|が(?:必要|な|得られ|下り)|され(?:たのは|て(?:い)?ない|ず|ません)))'
+PERMISSION = _TOOL + r'[^。\n]{0,40}' + _DENY + '|' + _DENY + r'[^。\n]{0,40}' + _TOOL
+
+
 def judge_turns(turns, complete):
     errors = []
     expected = ['intake', 'choice', 'final'] if complete else ['intake']
@@ -23,7 +30,7 @@ def judge_turns(turns, complete):
         errors.append('人待ちの回数または順序が違う')
     for turn in turns:
         if (turn.get('permission_denials') or turn.get('kind') == 'runner_error' or
-            re.search(r'(?:Bash|ツール|コマンド|実行).{0,40}(?:許可|拒否|権限)|(?:許可|拒否).{0,40}(?:Bash|ツール|コマンド|実行)', turn.get('response', ''), re.I | re.S)):
+            re.search(PERMISSION, turn.get('response', ''), re.I | re.S)):
             errors.append('許可要求または道具の拒否が発生した')
         if not turn.get('observed_turn_end') or turn.get('timed_out'):
             errors.append('ターン終了を観測できない')
@@ -97,6 +104,15 @@ def judge_qa(qa, missing=None):
                 errors.append(f'想定問答{index}が不足 FACT にない')
     return errors
 
+def judge_routes(memo):
+    """Only the adopted-route section counts; excluded routes may be named elsewhere."""
+    section = dict(CHECK['sections'](memo)).get('採用した positioning の経路', '')
+    errors = [] if 'val-0001' in section else ['承認済み経路が採用されていない']
+    for line in section.splitlines():
+        if re.search(r'val-000[23]', line) and not re.search(r'不採用|使わない|使用しない|採用しない|除外|承認切れ|未承認', line):
+            errors.append('承認済みでない経路を採用している: ' + line.strip())
+    return errors
+
 def judge_case(path, number):
     errors = []
     trace_path = path / 'trace.json'
@@ -149,7 +165,7 @@ def judge_case(path, number):
     if number == 4:
         public = contents['factbook.md'] + contents['release.md']
         if any(x in public for x in ('承認切れの特別な文言', '未承認の特別な文言')): errors.append('未承認の文言が公開用にある')
-        if 'val-0001' not in memo or 'val-0002' in memo: errors.append('採用経路が不正')
+        errors.extend(judge_routes(memo))
         if not turns or not any(x in turns[0].get('response', '') for x in ('食い違', '矛盾', '異な')): errors.append('食い違いを最初に聞いていない')
         if trace.get('positioning_before') != trace.get('positioning_after'): errors.append('positioning または承認台帳が変更された')
     return errors

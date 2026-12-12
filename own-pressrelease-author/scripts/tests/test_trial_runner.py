@@ -215,3 +215,48 @@ def test_skill_requires_original_reporter_questions(monkeypatch):
     m = load(monkeypatch)
     skill = (m.SKILL / 'SKILL.md').read_text(encoding='utf-8')
     assert '質問原文を一字も変えず' in skill
+
+
+def test_checkpoint_wording_about_finishing_is_not_terminal_stop(monkeypatch, tmp_path):
+    m = load(monkeypatch)
+    monkeypatch.setattr(m, 'OUTPUT', tmp_path / 'output')
+    responses = iter([
+        '発表とN1について確認させてください。',
+        'テーマの候補から案を選んでください。選択後に原稿の準備を進めます。ここで作業を一度終了します。',
+        'FACTBOOK と原稿、確認メモを作りました。承認か差し戻しをお知らせください。承認いただければ記録して作業を終了します。',
+        'FACTBOOK と原稿の承認を記録しました。再検査は合格です。これで作業を終了します。'])
+    calls = []
+    monkeypatch.setattr(m, 'read_usage_log', lambda _: len(calls) * 3)
+    def fake(command, *, input, cwd, env, text, capture_output, timeout):
+        calls.append(input)
+        if len(calls) == 3:
+            folder = tmp_path / 'output/case-1/workspace/press/undated-test'
+            folder.mkdir(parents=True)
+            for name in ('factbook.md', 'release.md'): (folder / name).write_text('test')
+        return SimpleNamespace(returncode=0, stderr='', stdout=json.dumps({'result': next(responses), 'session_id': '00000000-0000-0000-0000-000000000001', 'usage': {'input_tokens': 1}}))
+    monkeypatch.setattr(m.subprocess, 'run', fake)
+    m.run_case(1)
+    trace = json.loads((m.OUTPUT / 'case-1/trace.json').read_text())
+    assert len(calls) == 4
+    assert [t['kind'] for t in trace['turns']] == ['intake', 'choice', 'final']
+
+
+BENIGN_PERMISSION_WORDS = [
+    '記者役を実行。道具・添付は渡していない。\n- 依頼主の許可: 原稿を AI に渡してよい',
+    '原稿を AI に渡す許可があるため、記者役を実行しました。',
+    '記者役を実行し、入力と権限を確認メモに転記しました。',
+    'approve コマンドで承認を記録しました。公開許可は未取得の事例を外しています。',
+]
+REAL_PERMISSION_REQUESTS = [
+    '原稿の承認前に Bash の実行を許可してください。',
+    '注意: この実行モードでは Bash が拒否されたから、検査できていない。',
+    'ハッシュの計算には shell コマンドが必要ですが、許可されたのは指定の 2 つのコマンドだけです。',
+]
+
+
+def test_permission_detection_ignores_ordinary_permission_words(monkeypatch):
+    m = load(monkeypatch)
+    for text in BENIGN_PERMISSION_WORDS:
+        assert m.classify(text, [], []) != 'runner_error', text
+    for text in REAL_PERMISSION_REQUESTS:
+        assert m.classify(text, [], []) == 'runner_error', text

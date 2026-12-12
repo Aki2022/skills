@@ -11,6 +11,9 @@
 //       2＝走っていない（報告が無い・見出し「Website Audit Report」か、このページの page_sha256 か、Mode: route が無い・所見の欄が足りない・矛盾している）。
 //       止めない所見（Blocks-ship: no）は止めず、記録も要らない。記録（既定は報告と同じフォルダの audit-dispositions.json）は、所見の rule + quote（内容の鍵）で照らす。
 //       再監査は前回の報告とページを渡す：止めるのは、前回から続く開いた所見と、変わった本文の新しい止める所見だけ。
+//       前回の報告が古い形式（Rule・Quote などの欄が無い）なら、内容の鍵が取れないので引き継ぎは適用しない（今回の止める所見はすべて開いている扱い）と注意を出し、終了コード 2 にはしない。今回の報告の形の不備は 2 のまま。
+//   node required_runs.mjs audit-dispositions-migrate --report <今の報告.md> --dispositions <古い audit-dispositions.json> --out <新しい .json>
+//       rule・quote の無い古い記録に、今の報告の所見（id と題で照らす）から rule・quote を足した新しいファイルを書く（上書きしない。state・reason はそのまま）。照らせなかった記録は一覧に出し（終了コード 1）、ゲートの記録には入れない。ゲートの検査は緩めない。
 // outline_check.mjs は --receipts でこの受け取り証を読み、必須の検査の受け取り証が無い・走れなかった（終了コード 2）・
 // 古いものは「未測定」として控え（ledger）の machine_gate に名前つきで書く。未測定のまま「合格」にしない。
 import { readFileSync, writeFileSync, existsSync, realpathSync } from 'node:fs';
@@ -188,13 +191,43 @@ export function loadDispositions(path) {
   return doc.dispositions;
 }
 
+// 古い記録（rule・quote が無い）を、今の報告の所見に結んで rule・quote を足す。state・reason はそのまま。足すのは、結び先が 1 つに決まるときだけ（当てずっぽうで所見を隠さない）。
+//   1 id が同じ所見が 1 つ：記録に題があって今の題と違うなら、id の使い回しかもしれないので id だけでは結ばず、題で探す／2 題（内容の鍵と同じ正規化）が同じ所見が 1 つ：結ぶ／3 複数・0 件：結ばない（unmatched）。
+//   rule と quote がすでにある記録は、そのまま（matched_by: kept）。-> { records, unmatched, notes }
+export function migrateDispositions(findings, entries) {
+  const records = [], unmatched = [], notes = [];
+  const idOf = (x) => (typeof x === 'string' ? x.trim().toLowerCase() : '');
+  const claimed = new Map();
+  entries.forEach((d, i) => {
+    const label = `${i + 1} 件目${d && typeof d.id === 'string' && d.id.trim() ? `（${d.id}）` : ''}`;
+    if (!d || typeof d !== 'object' || Array.isArray(d)) { unmatched.push({ record: d, why: `${label}が項目（object）になっていない` }); return; }
+    if (!DISPOSITION_STATES.includes(d.state)) notes.push(`${label}の state が「${d.state}」。ゲートは ${DISPOSITION_STATES.join(' か ')} だけを数える（そのまま写した。人が直す）`);
+    if (typeof d.reason !== 'string' || !d.reason.trim()) notes.push(`${label}の reason が空。ゲートは理由の無い記録を数えない（そのまま写した。人が書く）`);
+    if (normKey(d.rule) && normKey(d.quote)) { records.push({ ...d, matched_by: 'kept' }); return; }
+    const byId = idOf(d.id) ? findings.filter((f) => idOf(f.id) === idOf(d.id)) : [];
+    const titleKey = typeof d.title === 'string' ? normKey(d.title) : '';
+    const byTitle = titleKey ? findings.filter((f) => normKey(f.title) === titleKey) : [];
+    let found = null, by = null, why = null;
+    if (byId.length === 1 && (!titleKey || normKey(byId[0].title) === titleKey)) { found = byId[0]; by = 'id'; }
+    else if (byTitle.length === 1) { found = byTitle[0]; by = 'title'; }
+    else if (byTitle.length > 1) why = `題が同じ所見が今の報告に複数ある（${byTitle.map((f) => f.id).join('・')}）。どれの記録か決められない`;
+    else if (byId.length === 1) why = `id ${d.id} は今の報告で別の題の所見（「${byId[0].title.slice(0, 40)}」）を指していて、記録の題に合う所見が無い。id の使い回しかもしれないので結ばない`;
+    else why = '今の報告に、id も題も合う所見が無い（直された所見か、題が変わった）';
+    if (!found) { unmatched.push({ ...d, why }); return; }
+    if (claimed.has(found.id)) notes.push(`${label}は、${claimed.get(found.id)}と同じ所見（${found.id}）に結ばれた。重なる記録は 1 つに絞る`);
+    else claimed.set(found.id, label);
+    records.push({ ...d, rule: found.rule, quote: found.quote, matched_by: by });
+  });
+  return { records, unmatched, notes };
+}
+
 // 本文の正規化（タグを除く）。quote が変わっていない本文にあるかを見るために使う。
 const textOf = (html) => normKey(String(html ?? '').replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, '').replace(/<[^>]*>/g, '').replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&quot;/gi, '"').replace(/&#39;/gi, "'"));
 export const MIN_QUOTE_FOR_UNCHANGED = 8;    // これより短い引用は、別の所にも出うるので「変わっていない」の証拠にしない（止める側に倒す）
 
 // 止めるもの・止めないものを分ける。open＝止める（記録が無い・理由が無い・前回から続く・変わった本文の新しい所見）。recorded＝記録で通る。
 // late＝前回の監査に無く、変わっていない本文に新しく見つかった止める所見（再監査の規則で止めない。黙らず名指しする）。ただし P0・P1 は遅れて見つかっても open（前回の見落としで重い所見を出さない）。nonBlocking＝止めない所見（記録は要らない）。
-export function classify(findings, dispositions, { prev = null } = {}) {
+export function classify(findings, dispositions, { prev = null, legacyPrev = false } = {}) {
   const records = new Map();
   for (const d of dispositions) { const k = contentKey(d); if (!records.has(k)) records.set(k, d); }
   const prevBlocking = prev ? new Set(prev.findings.filter(isBlocking).map(contentKey)) : null;
@@ -218,7 +251,7 @@ export function classify(findings, dispositions, { prev = null } = {}) {
       out.open.push({ ...f, why: '変わった本文の新しい所見（前回の報告に無く、引用が前のページにも無い）' });
       continue;
     }
-    out.open.push({ ...f, why: prev ? '前回の報告から続いている（記録が無い）' : '記録が無い' });
+    out.open.push({ ...f, why: prev ? '前回の報告から続いている（記録が無い）' : legacyPrev ? '記録が無い（前回の報告が古い形式で引き継ぎなし）' : '記録が無い' });
   }
   return out;
 }
@@ -227,7 +260,7 @@ const SEV = { P0: 'P0', P1: 'P1', P2: 'P2', P3: 'P3' };
 const group = (list) => Object.fromEntries(FIX_IN.map((k) => [k, list.filter((f) => f.fixIn === k)]));
 
 // オーナーに見せる形（references/ship-report.md）。止めるものだけを聞く。どの項目も 1 行目が「出荷を止めるか・重大度」。止めないものは 1 つの塊にして、直す場所ごと。誰にも聞かない。
-export function renderOwnerBlock(c, impacts = {}) {
+export function renderOwnerBlock(c, impacts = {}, notes = []) {
   const L = [];
   const one = (f, flag) => [`### ${f.id} ${f.title}`, `出荷を止める: はい／重大度: ${SEV[f.priority]}／直さずに出すと: ${impacts[f.id] || '（所見の Impact を見る）'}${flag ? `／${flag}` : ''}`, `直す場所: ${f.fixIn}／根拠: ${f.rule}／引用: ${f.quote}`, ''];
   L.push('## 出荷を止めるもの（オーナーに聞くのはこれだけ）', '');
@@ -248,6 +281,7 @@ export function renderOwnerBlock(c, impacts = {}) {
     for (const f of g[k]) L.push(`- ${f.id} [${f.priority}] ${f.title}`);
     L.push('');
   }
+  if (notes.length) L.push('## 注記', '', ...notes.map((n) => `- ${n}`), '');
   return L.join('\n').replace(/\n+$/, '\n');
 }
 
@@ -291,22 +325,27 @@ function auditReport(argv) {
     const status = text.normalize('NFKC').match(/^\s*[-*]\s*\**\s*Overall status\s*\**\s*:\s*\**\s*(Ready with fixes|Ready|Not ready)\b/im);
     if (!status) throw new Error('Summary に「- Overall status: Ready / Ready with fixes / Not ready」が要る（無い・知らない値）');
     const dispositions = loadDispositions(dispArg ?? join(dirname(resolve(report)), 'audit-dispositions.json'));
-    let prev = null;
+    let prev = null, legacyPrev = null;
     if (prevReport) {
       if (!existsSync(prevReport)) throw new Error(`前回の報告が無い: ${prevReport.split('/').pop()}`);
       if (!existsSync(prevPage)) throw new Error(`前回のページが無い: ${prevPage.split('/').pop()}`);
       const prevText = readFileSync(prevReport, 'utf8');
       if (!/^#\s+Website Audit Report\b/m.test(prevText)) throw new Error('前回の報告が監査の報告ではない（見出し「# Website Audit Report」が無い）');
-      prev = { findings: parseFindings(prevText), pageHtml: readFileSync(prevPage, 'utf8'), curHtml: readFileSync(page, 'utf8') };
+      // 今の形（Id・Blocks-ship・Fix-in・Rule・Quote）で読めない前回の報告は、内容の鍵が取れない。入力エラーにせず、引き継ぎなしで進める（今回の止める所見はすべて開いている＝安全側）。今の報告の不備は上で 2 のまま
+      let prevFindings = null;
+      try { prevFindings = parseFindings(prevText); } catch (e) { legacyPrev = String(e.message).replace(/\s+/g, ' ').slice(0, 240); }
+      if (prevFindings) prev = { findings: prevFindings, pageHtml: readFileSync(prevPage, 'utf8'), curHtml: readFileSync(page, 'utf8') };
     }
-    c = classify(findings, dispositions, { prev });
+    const legacyNote = legacyPrev ? `前回の報告（${prevReport.split('/').pop()}）は古い形式（今の形の欄が足りない）で、内容の鍵（Rule・Quote）が取れない。前回からの引き継ぎ（続いている所見の判定・遅れて見つかった所見の扱い）は適用しない。今回の止める所見はすべて開いている扱い（安全側）。記録（audit-dispositions.json）は内容の鍵で今の報告と照らすので、そのまま効く` : null;
+    if (legacyNote) console.error(`注意: ${legacyNote}。読めなかった理由: ${legacyPrev}`);
+    c = classify(findings, dispositions, { prev, legacyPrev: !!legacyPrev });
     const used = new Set(findings.map(contentKey));
     for (const d of dispositions) if (!used.has(contentKey(d))) console.error(`注意: 記録 ${d.id ?? ''}「${String(d.quote).slice(0, 30)}」は、この報告のどの所見とも内容が合わない（直された所見か、文言か根拠が変わった）。数えない`);
     const anyBlocking = findings.some(isBlocking);
     if (status[1].toLowerCase() === 'not ready' && !anyBlocking) throw new Error('Overall status が Not ready なのに、止める所見（Blocks-ship: yes か P0・P1）が 1 つも無い。何が出荷を止めるのかを所見に書く（書かずに Not ready のままにしない）');
     if (status[1].toLowerCase() === 'ready' && (c.open.length || c.late.length)) console.error(`注意: Overall status が Ready なのに止める所見がある（報告が自分と矛盾している。所見を採る）: ${[...c.open, ...c.late].map((f) => f.id).join(', ')}`);
-    if (jsonOut) writeFileSync(jsonOut, JSON.stringify({ open: c.open, recorded: c.recorded, late: c.late, non_blocking: c.nonBlocking, non_blocking_by_fix_in: group(c.nonBlocking) }, null, 2) + '\n');
-    if (mdOut) writeFileSync(mdOut, renderOwnerBlock(c, impactsOf(text)));
+    if (jsonOut) writeFileSync(jsonOut, JSON.stringify({ open: c.open, recorded: c.recorded, late: c.late, non_blocking: c.nonBlocking, non_blocking_by_fix_in: group(c.nonBlocking), previous_report: legacyPrev ? { status: 'legacy-no-carry-over', reason: legacyPrev } : prev ? { status: 'carried-over' } : null }, null, 2) + '\n');
+    if (mdOut) writeFileSync(mdOut, renderOwnerBlock(c, impactsOf(text), legacyNote ? [`${legacyNote}。`] : []));
   } catch (e) { console.error(`監査の報告か記録の形が悪い: ${e.message}`); return 2; }
   if (c.late.length) console.error(`遅れて見つかった止める所見 ${c.late.length} 件（再監査の規則で止めない。前回の監査が見落とした、変わっていない本文の所見。オーナーに見せる）: ${c.late.map((f) => `${f.id} [${f.priority}] ${f.title}`).join(' ／ ')}`);
   if (c.open.length) {
@@ -317,11 +356,41 @@ function auditReport(argv) {
   return 0;
 }
 
+function migrateCli(argv) {
+  const usage = '使い方: node required_runs.mjs audit-dispositions-migrate --report <今の報告.md> --dispositions <古い audit-dispositions.json> --out <新しいファイル.json>（--out は新しく作る。上書きしない）';
+  const flags = ['--report', '--dispositions', '--out'], val = {};
+  for (let i = 0; i < argv.length; i += 2) { if (!flags.includes(argv[i]) || argv[i + 1] === undefined) { console.error(usage); return 2; } val[argv[i]] = argv[i + 1]; }
+  const [reportArg, oldArg, outArg] = flags.map((f) => val[f]);
+  if (!reportArg || !oldArg || !outArg) { console.error(usage); return 2; }
+  if (!existsSync(reportArg)) { console.error(`今の報告が無い: ${reportArg.split('/').pop()}`); return 2; }
+  if (!existsSync(oldArg)) { console.error(`古い記録のファイルが無い: ${oldArg.split('/').pop()}`); return 2; }
+  if (existsSync(outArg)) { console.error(`--out のファイルが既にある: ${outArg.split('/').pop()}。上書きしない（新しい名前を渡す）`); return 2; }
+  const text = readFileSync(reportArg, 'utf8');
+  if (!/^#\s+Website Audit Report\b/m.test(text)) { console.error('今の報告が監査の報告ではない：見出し「# Website Audit Report」が無い'); return 2; }
+  let findings, old;
+  try { findings = parseFindings(text); } catch (e) { console.error(`今の報告の形が悪い（rule・quote の元になる所見を読めない）: ${e.message}`); return 2; }
+  try { old = JSON.parse(readFileSync(oldArg, 'utf8')); } catch (e) { console.error(`${oldArg.split('/').pop()} を JSON として読めない: ${e.message}`); return 2; }
+  const entries = Array.isArray(old) ? old : old && typeof old === 'object' ? old.dispositions : null;
+  if (!Array.isArray(entries)) { console.error(`${oldArg.split('/').pop()} に記録の配列（dispositions）が無い`); return 2; }
+  const { records, unmatched, notes } = migrateDispositions(findings, entries);
+  const doc = { schema: 1, dispositions: records, migration: { source: oldArg.split('/').pop(), note: '人が確認してから audit-dispositions.json として使う。rule・quote は今の報告の Rule・Quote（全角を半角に正規化した形。ゲートの内容の鍵は同じ）。結べなかった記録（unmatched）はゲートに渡していない。state・reason は古い記録のまま', unmatched } };
+  try { writeFileSync(outArg, JSON.stringify(doc, null, 2) + '\n', { flag: 'wx' }); } catch (e) { console.error(`${outArg.split('/').pop()} を書けない: ${String(e.message).split('\n')[0]}`); return 2; }
+  const by = (k) => records.filter((r) => r.matched_by === k).length;
+  console.error(`audit-dispositions-migrate: ${entries.length} 件のうち ${records.length} 件に rule・quote を足した（id で ${by('id')}・題で ${by('title')}・もとからあった ${by('kept')}）→ ${outArg.split('/').pop()}。人が確かめてから使う`);
+  for (const n of notes) console.error(`注意: ${n}`);
+  if (unmatched.length) {
+    console.error(`結べなかった記録 ${unmatched.length} 件（ゲートの記録には入れていない。rule・quote を人が書くか、所見が直されたなら記録は要らない）:`);
+    for (const u of unmatched) console.error(`  - ${u.id ?? '（id なし）'}「${String(u.title ?? '').slice(0, 40)}」: ${u.why}`);
+    return 1;
+  }
+  return 0;
+}
+
 // Node gives import.meta.url as the real path but argv[1] as typed; through a skill link (an account's skills/ links to
 // the canon) they differ, and comparing them raw ran nothing and exited 0. Compare real paths.
 const startedDirectly = (() => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
 if (startedDirectly) {
   const [sub, ...rest] = process.argv.slice(2);
-  process.exitCode = sub === 'record' ? record(rest) : sub === 'audit-report' ? auditReport(rest)
-    : (console.error('使い方: node required_runs.mjs record <receipts.json> <name> [--page <html>] -- <command> [args...]／audit-report <report.md> --page <html>'), 2);
+  process.exitCode = sub === 'record' ? record(rest) : sub === 'audit-report' ? auditReport(rest) : sub === 'audit-dispositions-migrate' ? migrateCli(rest)
+    : (console.error('使い方: node required_runs.mjs record <receipts.json> <name> [--page <html>] -- <command> [args...]／audit-report <report.md> --page <html>／audit-dispositions-migrate --report <報告.md> --dispositions <古い記録.json> --out <新しい.json>'), 2);
 }

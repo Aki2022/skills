@@ -3,13 +3,15 @@
 //   walkReferences    同じものを、参照元つきで
 //   checkDeployLayout 出力の中に、ページ・参照するファイルがあるか／自前のフォントが固定環境の pin と同じ中身か。さらに（出荷の前に機械で見られるもの）：
 //                     links＝手元の `<a href>` の行き先が出力にあるか／head-meta＝canonical と OGP がそろい、サイトの中を指し、og:image のファイルが出力にあるか／
-//                     csp-hosts＝宣言した CSP（ページの meta か出力の `_headers`）が、宣言した計測ホストを許すか／tracked＝参照するファイルが git の index にあるか（ディスクにあるだけを通さない）
+//                     csp-hosts＝宣言した CSP（ページの meta・出力の `_headers`・project root の firebase.json の hosting headers）が、宣言した計測ホストを許すか。
+//                     読まない配信設定（vercel.json・netlify.toml など）が CSP を宣言しうるなら未確認（合格にしない）／tracked＝参照するファイルが git の index にあるか（ディスクにあるだけを通さない）
 // 規則（references/outline-check.md の「配信ビルドの出力を確かめる」）：確かめるのはソースの木ではなく配信される形。
 // ファイルでない参照（外のホスト・data:・#片・mailto: などのスキーム・`<a>` の行き先）は数えない。根からの絶対パス（/x）は出力の根に解く。
+// `<a href>` だけは例外：このサイト自身の origin（canonical か --site-origin）の絶対 URL は、手元のリンクとして行き先を確かめる。
 import { readFileSync, realpathSync, statSync, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { resolve, relative, isAbsolute, sep, posix } from 'node:path';
+import { resolve, relative, isAbsolute, sep, posix, dirname, join } from 'node:path';
 
 export class DeployInputError extends Error {}
 
@@ -133,15 +135,33 @@ export function pinnedFontShas(environmentPath) {
 
 // ---------------------------------------------------------------- links：手元の <a href> の行き先が出力にあるか
 // 行き先は、ファイル・`dir/`（その中の index.html）・クリーン URL（`name` → `name.html` か `name/index.html`）のどれかで解ける。外のホスト・スキーム（mailto: tel: javascript:）・#片だけは数えない。
-export function linkTargets(html, pageRel) {
-  const out = [];
+// ただしこのサイト自身の origin（origins＝canonical の origin と --site-origin）の絶対 URL（`https://<site>/privacy.html`・`//<site>/x`）は手元のリンク：外のホストとして数えると、
+// 自分のページへのリンクを 1 つも確かめないまま「0 件で合格」になる。external＝origins の外の http(s) のリンク（数えない。0 件の警告・origin 不明の判定に使う）。
+export function classifyLinks(html, pageRel, origins = []) {
+  const local = [], external = [];
   for (const m of stripComments(html).matchAll(/<(?:a|area)\b[^>]*>/gi)) {
     const href = attrs(m[0]).href;
-    if (href === undefined || !isLocal(href)) continue;
-    const path = resolveRef(href, pageRel);
-    if (path) out.push({ path, href: href.trim(), from: pageRel });
+    if (href === undefined) continue;
+    const h = href.trim();
+    if (isLocal(h)) { const path = resolveRef(h, pageRel); if (path) local.push({ path, href: h, from: pageRel }); continue; }
+    if (!/^(?:https?:)?\/\//i.test(h)) continue;                 // mailto: tel: javascript: data: …（行き先のファイルが無い）
+    let own = null;
+    for (const o of origins) { try { if (new URL(h, o).origin === o) { own = new URL(h, o); break; } } catch { /* 読めない URL は外のものとして数える */ } }
+    if (!own) { external.push(h); continue; }
+    const path = resolveRef(own.pathname, pageRel);
+    if (path) local.push({ path, href: h, from: pageRel });
   }
-  return out;
+  return { local, external };
+}
+
+export const linkTargets = (html, pageRel, origins = []) => classifyLinks(html, pageRel, origins).local;
+
+// --site-origin の値：http(s) の origin だけ（path・query・fragment・user 情報は書かない。末尾の / だけ許す）。書き方が悪ければ DeployInputError
+export function normalizeSiteOrigin(value) {
+  let u;
+  try { u = new URL(value); } catch { throw new DeployInputError(`--site-origin「${String(value).slice(0, 60)}」が URL でない（https://site.example の形）`); }
+  if (!/^https?:$/.test(u.protocol) || u.username || u.password || u.search || u.hash || !['', '/'].includes(u.pathname)) throw new DeployInputError(`--site-origin「${String(value).slice(0, 60)}」は origin（https://site.example）だけを書く（path・query・fragment は要らない）`);
+  return u.origin;
 }
 
 export function linkState(outDir, rel) {
@@ -193,31 +213,132 @@ export function headMeta(html, outDir) {
 }
 
 // ---------------------------------------------------------------- csp-hosts：宣言した CSP が、宣言した計測ホストを許すか
-// CSP は、ページの <meta http-equiv="Content-Security-Policy"> と、出力の `_headers`（Cloudflare Pages・Netlify の形。このページの道に当たる区画の Content-Security-Policy）から集める。
+// CSP の宣言元（すべて見たあとでだけ「CSP は宣言されていない」と言える）：
+//   ページの <meta http-equiv="Content-Security-Policy">／出力の `_headers`（Cloudflare Pages・Netlify の形。このページの道に当たる区画）／
+//   project root（配信設定のある folder）の firebase.json の hosting headers（`hosting` は 1 つの object でも配列でもよい。headers の source は glob で、ページの道に当たるものだけ）。
+// 読まない配信設定（UNPARSED_HOSTING_CONFIGS）が project root にあり、CSP の語を含むなら、その中身は分からない：blind（未確認。合格にしない）。CSP の語を含まなければ宣言していないことが分かる。
 const headerPatternMatches = (pattern, paths) => {
   const re = new RegExp('^' + pattern.split('*').map((p) => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$');
   return paths.some((p) => re.test(p));
 };
 
-export function cspPolicies(html, outDir, pageRel) {
-  const found = [];
+// このページが配信される道（ファイル名の道・ディレクトリの index・クリーン URL）。どれかに当たれば、その区画はこのページに掛かる
+const pagePaths = (pageRel) => {
+  const dir = posix.dirname(pageRel), base = posix.basename(pageRel);
+  const paths = ['/' + pageRel];
+  if (base === 'index.html') paths.push(dir === '.' ? '/' : `/${dir}/`, dir === '.' ? '/' : `/${dir}`);
+  else if (/\.html$/i.test(base)) paths.push('/' + pageRel.replace(/\.html$/i, ''));
+  return paths;
+};
+
+export const HOSTING_CONFIG = 'firebase.json';
+// 読まない配信設定。名前だけで知る（増やすときはここ）。project root にあれば、CSP の語を含むか文字列で見る
+export const UNPARSED_HOSTING_CONFIGS = ['vercel.json', 'netlify.toml', 'staticwebapp.config.json', 'customHttp.yml', '.htaccess'];
+
+// firebase.json の headers の source（glob）を正規表現に。`**`・`*`・`?`・`{a,b}`・`@(a|b)` `+(…)` `*(…)` `?(…)`・`[…]` を読む。`!(…)` など読めない書き方は null（当てずっぽうにしない）。
+// firebase は glob の先頭に `/` を足して請求の道（`/index.html`）と照らす
+export function firebaseGlob(source) {
+  let p = String(source).trim();
+  if (!p || /!\(/.test(p)) return null;
+  if (!p.startsWith('/')) p = '/' + p;
+  const esc = (c) => c.replace(/[.+?^${}()|[\]\\*]/g, '\\$&');
+  const closers = [];
+  let re = '';
+  for (let i = 0; i < p.length; i++) {
+    const c = p[i], n = p[i + 1];
+    if ('@+*?'.includes(c) && n === '(') { closers.push({ '@': ')', '+': ')+', '*': ')*', '?': ')?' }[c]); re += '(?:'; i++; continue; }
+    if (c === '*' && n === '*') { if (p[i + 2] === '/') { re += '(?:.*/)?'; i += 2; } else { re += '.*'; i++; } continue; }
+    if (c === '*') { re += '[^/]*'; continue; }
+    if (c === '?') { re += '[^/]'; continue; }
+    if (c === '{') { closers.push(')'); re += '(?:'; continue; }
+    if (c === '}' && closers.length) { re += closers.pop(); continue; }
+    if (c === ')' && closers.length) { re += closers.pop(); continue; }
+    if (c === '|' && closers.length) { re += '|'; continue; }
+    if (c === ',' && closers.length) { re += '|'; continue; }
+    if (c === '[') { const end = p.indexOf(']', i + 1); if (end > i + 1) { re += p.slice(i, end + 1); i = end; continue; } }
+    re += esc(c);
+  }
+  if (closers.length) return null;
+  try { return new RegExp('^' + re + '$'); } catch { return null; }
+}
+
+const samePath = (a, b) => { const real = (x) => { try { return realpathSync(x); } catch { return resolve(x); } }; return real(a) === real(b); };
+
+// firebase.json から、このページ・この出力に掛かる CSP。-> { policies, blind: [理由…] }
+function firebasePolicies(file, outDir, paths) {
+  const policies = [], blind = [];
+  let cfg;
+  try { cfg = JSON.parse(readFileSync(file, 'utf8')); } catch { return { policies, blind: [`${HOSTING_CONFIG} を JSON として読めない`] }; }
+  let targets = cfg?.hosting ?? [];
+  if (!Array.isArray(targets)) targets = [targets];
+  targets = targets.filter((t) => t && typeof t === 'object');
+  const mine = targets.filter((t) => typeof t.public === 'string' && samePath(resolve(dirname(file), t.public), outDir));
+  for (const t of mine.length ? mine : targets) {                // この出力を public にする target が 1 つも無ければ、全 target を掛ける（安全側）
+    for (const h of Array.isArray(t.headers) ? t.headers : []) {
+      const csp = (Array.isArray(h?.headers) ? h.headers : []).filter((x) => typeof x?.key === 'string' && x.key.trim().toLowerCase() === 'content-security-policy' && typeof x.value === 'string' && x.value.trim());
+      if (!csp.length) continue;
+      const re = typeof h.source === 'string' ? firebaseGlob(h.source) : null;
+      if (!re) { blind.push(`${HOSTING_CONFIG} の headers の source「${String(h.source).slice(0, 40)}」の書き方を読めない（CSP が掛かるか分からない）`); continue; }
+      if (paths.some((p) => re.test(p))) for (const x of csp) policies.push({ source: HOSTING_CONFIG, policy: x.value.trim() });
+    }
+  }
+  return { policies, blind };
+}
+
+// project root：--project-root があればそれ。無ければ出力 folder から上へ、配信設定を持つ最初の folder（repo の root まで。repo の外なら出力と 1 つ上だけ）。無ければ null
+export function findProjectRoot(outDir, explicit = null) {
+  if (explicit) {
+    try { if (!statSync(explicit).isDirectory()) throw 0; } catch { throw new DeployInputError(`--project-root が folder でない: ${explicit}`); }
+    return resolve(explicit);
+  }
+  const start = realpathSync(outDir), chain = [];
+  let repoRoot = null;
+  for (let d = start; ; d = dirname(d)) {
+    chain.push(d);
+    if (existsSync(join(d, '.git'))) { repoRoot = d; break; }
+    if (dirname(d) === d) break;
+  }
+  const dirs = repoRoot ? chain : chain.slice(0, 2);
+  return dirs.find((d) => [HOSTING_CONFIG, ...UNPARSED_HOSTING_CONFIGS].some((f) => existsSync(join(d, f)))) ?? null;
+}
+
+// 全部の宣言元を見る。-> { policies: [{source, policy}], looked: [見たものの名前], blind: [読めなかった理由], projectRoot }
+export function collectCsp({ html, outDir, pageRel, projectRoot = null }) {
+  const policies = [], looked = ['ページの meta', '出力の _headers'], blind = [];
   for (const m of stripComments(html).matchAll(/<meta\b[^>]*>/gi)) {
     const a = attrs(m[0]);
-    if ((a['http-equiv'] ?? '').toLowerCase() === 'content-security-policy' && (a.content ?? '').trim()) found.push({ source: 'ページの meta', policy: a.content.trim() });
+    if ((a['http-equiv'] ?? '').toLowerCase() === 'content-security-policy' && (a.content ?? '').trim()) policies.push({ source: 'ページの meta', policy: a.content.trim() });
   }
+  const paths = pagePaths(pageRel);
   if (fileState(outDir, '_headers') === 'ok') {
-    const dir = posix.dirname(pageRel), base = posix.basename(pageRel);
-    const paths = ['/' + pageRel, ...(base === 'index.html' ? [dir === '.' ? '/' : `/${dir}/`, dir === '.' ? '/' : `/${dir}`] : [])];
     let applies = false;
     for (const raw of readFileSync(resolve(outDir, '_headers'), 'utf8').split('\n')) {
       if (!raw.trim() || raw.trim().startsWith('#')) continue;
       if (!/^\s/.test(raw)) { applies = headerPatternMatches(raw.trim(), paths); continue; }
       const m = raw.trim().match(/^content-security-policy\s*:\s*(.+)$/i);
-      if (applies && m) found.push({ source: '_headers', policy: m[1].trim() });
+      if (applies && m) policies.push({ source: '_headers', policy: m[1].trim() });
     }
   }
-  return found;
+  const root = findProjectRoot(outDir, projectRoot);
+  if (root && existsSync(join(root, HOSTING_CONFIG))) {
+    looked.push(HOSTING_CONFIG);
+    const r = firebasePolicies(join(root, HOSTING_CONFIG), realpathSync(outDir), paths);
+    policies.push(...r.policies);
+    blind.push(...r.blind);
+  }
+  for (const name of UNPARSED_HOSTING_CONFIGS) {
+    if (!root || !existsSync(join(root, name))) continue;
+    let text = null;
+    try { text = readFileSync(join(root, name), 'utf8'); } catch { /* 読めない配信設定は、宣言していないとは言えない */ }
+    if (text === null) blind.push(`${name} を読めない（CSP を宣言しているか分からない）`);
+    else if (/content-security-policy/i.test(text)) blind.push(`${name} が CSP の宣言を含む（この検査はこの形式を読まない）`);
+    else looked.push(`${name}（CSP の語なし）`);
+  }
+  return { policies, looked, blind, projectRoot: root };
 }
+
+// 互換：ページの meta と出力の _headers だけ
+export const cspPolicies = (html, outDir, pageRel) => collectCsp({ html, outDir, pageRel, projectRoot: outDir }).policies.filter((p) => p.source === 'ページの meta' || p.source === '_headers');
 
 const parsePolicy = (policy) => Object.fromEntries(policy.split(';').map((d) => d.trim().split(/\s+/)).filter((t) => t[0]).map((t) => [t[0].toLowerCase(), t.slice(1)]));
 const KIND_CHAINS = { script: ['script-src-elem', 'script-src', 'default-src'], connect: ['connect-src', 'default-src'], img: ['img-src', 'default-src'] };
@@ -264,16 +385,18 @@ export function checkTracked(outDir, paths, pageRel) {
 }
 
 // measurementHosts: outline の measurement.hosts（宣言なしは []）。null＝渡していない（CSP が宣言されているのに渡さなければ未確認）
-export function checkDeployLayout({ outDir, pagePath, environmentPath = null, measurementHosts = null }) {
+// projectRoot: 配信設定（firebase.json など）のある folder。null＝出力 folder から探す。siteOrigin: このサイト自身の origin（null＝canonical の origin だけ）
+export function checkDeployLayout({ outDir, pagePath, environmentPath = null, measurementHosts = null, projectRoot = null, siteOrigin = null }) {
   if (!existsSync(outDir) || !statSync(outDir).isDirectory()) throw new DeployInputError(`配信ビルドの出力フォルダが無い: ${outDir}`);
+  if (projectRoot) findProjectRoot(outDir, projectRoot);          // 指した folder が無ければ、ページが無くても入力エラー
   const pageRel = posix.normalize(pagePath.split(sep).join('/')).replace(/^\.\//, '');
   const checks = {};
   const pageState = fileState(outDir, pageRel);
   checks.page = { ok: pageState === 'ok', detail: pageState === 'ok' ? `ページ ${pageRel} が出力にある` : `ページ ${pageRel} が出力に無い（${pageState}）。配信されるのは出力の中だけ` };
   const references = { total: 0, missing: [] };
   const fonts = { checked: 0, mismatched: [], pinned: 0 };
-  const unchecked = [], uncheckedWhy = {};
-  const extra = { links: { total: 0, missing: [] }, headMeta: null, tracked: { untracked: [], not_applicable: false } };
+  const unchecked = [], uncheckedWhy = {}, warnings = [];
+  const extra = { links: { total: 0, missing: [], origins: [] }, headMeta: null, tracked: { untracked: [], not_applicable: false } };
   if (pageState === 'ok') {
     const html = readFileSync(resolve(outDir, pageRel), 'utf8');
     const { refs, fontRefs } = walkReferences(html, pageRel, outDir);
@@ -302,35 +425,44 @@ export function checkDeployLayout({ outDir, pagePath, environmentPath = null, me
         : `自前のフォント ${fonts.checked} 件が、固定環境の pin（${pins.size} 件）と同じ中身` };
     } else { unchecked.push('fonts-bytes'); uncheckedWhy['fonts-bytes'] = '固定環境（--repo か --environment）が無く、フォントの中身を pin と照らしていない。確かめていない（合格にしない）'; }
 
-    // links：手元の <a href> の行き先
-    const seenLink = new Map();
-    for (const l of linkTargets(html, pageRel)) if (!seenLink.has(l.path)) seenLink.set(l.path, l);
-    extra.links.total = seenLink.size;
-    for (const l of seenLink.values()) if (linkState(outDir, l.path) !== 'ok') extra.links.missing.push({ path: l.path, href: l.href, from: l.from });
-    extra.links.missing.sort((a, b) => a.path.localeCompare(b.path));
-    checks.links = { ok: extra.links.missing.length === 0, detail: extra.links.missing.length
-      ? `出力に無い内部リンク ${extra.links.missing.length} 件: ${extra.links.missing.slice(0, 5).map((m) => `${m.path}（${m.from} の「${m.href}」）`).join(', ')}${extra.links.missing.length > 5 ? ' …' : ''}（行き先を作るか、リンクを外す。クリックして 404 になる）`
-      : `手元のリンク ${extra.links.total} 件の行き先が、すべて出力にある` };
-
-    // head-meta：canonical と OGP
+    // head-meta：canonical と OGP（links が canonical の origin を使うので先に）
     const hm = headMeta(html, resolve(outDir));
     extra.headMeta = { site: hm.site, problems: hm.problems };
     checks['head-meta'] = { ok: hm.problems.length === 0, detail: hm.problems.length
       ? `canonical・OGP の問題 ${hm.problems.length} 件: ${hm.problems.join('／')}`
       : `canonical と OGP（og:title・og:url・og:image）がそろい、${hm.site} の中を指す${hm.imagePaths.length ? `。共有画像のファイル ${[...new Set(hm.imagePaths)].join(', ')} が出力にある` : ''}` };
 
-    // csp-hosts：宣言した CSP が、宣言した計測ホストを許すか
-    const policies = cspPolicies(html, outDir, pageRel);
-    if (policies.length === 0) checks['csp-hosts'] = { ok: true, detail: 'CSP はこのページに宣言されていない（ページの meta にも出力の _headers にも無い）。許すホストを照らす対象が無い' };
-    else if (measurementHosts === null) { unchecked.push('csp-hosts'); uncheckedWhy['csp-hosts'] = `CSP が宣言されている（${[...new Set(policies.map((p) => p.source))].join('・')}）が、計測ホストの宣言を渡していない。--measurement-hosts <outline の measurement.hosts をカンマ区切り。無ければ none> を足す。確かめていない（合格にしない）`; }
-    else if (measurementHosts.length === 0) checks['csp-hosts'] = { ok: true, detail: `CSP は宣言されているが、計測ホストの宣言が無い（none）。許すホストを照らす対象が無い` };
-    else {
-      const blocked = [];
-      for (const host of measurementHosts) for (const p of policies) { const r = policyAllowsHost(p.policy, host); if (!r.allowed) blocked.push(`${host}（${p.source}: ${r.checked.join('・')}）`); }
-      checks['csp-hosts'] = { ok: blocked.length === 0, detail: blocked.length
-        ? `CSP が宣言した計測ホストを塞いでいる ${blocked.length} 件: ${blocked.join(', ')}（script-src・connect-src・img-src のどれにも載っていない。本番ではタグが動かない）`
-        : `宣言した計測ホスト ${measurementHosts.length} 件を、CSP（${[...new Set(policies.map((p) => p.source))].join('・')}）が塞いでいない（script-src・connect-src・img-src のどれかで許す。どの種類に使うかまでは見ていない）` };
-    }
+    // links：手元の <a href> の行き先。このサイト自身の origin（canonical・--site-origin）の絶対 URL も手元のリンク
+    const own = [...new Set([siteOrigin, hm.site].filter(Boolean))];
+    extra.links.origins = own;
+    const cl = classifyLinks(html, pageRel, own);
+    const seenLink = new Map();
+    for (const l of cl.local) if (!seenLink.has(l.path)) seenLink.set(l.path, l);
+    extra.links.total = seenLink.size;
+    extra.links.external = cl.external.length;
+    for (const l of seenLink.values()) if (linkState(outDir, l.path) !== 'ok') extra.links.missing.push({ path: l.path, href: l.href, from: l.from });
+    extra.links.missing.sort((a, b) => a.path.localeCompare(b.path));
+    const blindLinks = own.length === 0 && cl.external.length > 0;     // origin が分からず、絶対 URL が自分のページか外かを分けられない
+    if (extra.links.missing.length) checks.links = { ok: false, detail: `出力に無い内部リンク ${extra.links.missing.length} 件: ${extra.links.missing.slice(0, 5).map((m) => `${m.path}（${m.from} の「${m.href}」）`).join(', ')}${extra.links.missing.length > 5 ? ' …' : ''}（行き先を作るか、リンクを外す。クリックして 404 になる）${blindLinks ? `。なお絶対 URL ${cl.external.length} 件は、サイトの origin が分からず内部か外かを分けていない` : ''}` };
+    else if (blindLinks) { unchecked.push('links'); uncheckedWhy.links = `ページに絶対 URL のリンクが ${cl.external.length} 件あるが、サイト自身の origin が分からない（canonical が無い・絶対 URL でない）ので、自分のページへのリンクか外のリンクかを分けられない。--site-origin <https://サイトの origin> を足す（か canonical を直す）。確かめていない（合格にしない）`; }
+    else if (seenLink.size === 0 && cl.external.length > 0) {
+      warnings.push(`links: 手元のリンクが 0 件で、外のリンクが ${cl.external.length} 件ある。自分のページ（プライバシー・規約など）への絶対 URL が origin（${own.join(', ')}）と違う書き方なら、確かめていない。意図したものか見る`);
+      checks.links = { ok: true, detail: `手元のリンク 0 件（警告：ページには外のリンクが ${cl.external.length} 件ある。origin ${own.join(', ')} の外として数えた。自分のページへのリンクを取りこぼしていないか見る）` };
+    } else checks.links = { ok: true, detail: `手元のリンク ${extra.links.total} 件の行き先が、すべて出力にある${own.length ? `（origin ${own.join(', ')} の絶対 URL も手元として数えた）` : ''}` };
+
+    // csp-hosts：宣言した CSP（ページの meta・_headers・firebase.json）が、宣言した計測ホストを許すか。「宣言されていない」は、既知の宣言元をすべて見たあとでだけ
+    const csp = collectCsp({ html, outDir, pageRel, projectRoot });
+    extra.csp = { sources_looked: csp.looked, declared_in: [...new Set(csp.policies.map((p) => p.source))], unread: csp.blind, project_root: csp.projectRoot ? (relative(resolve(outDir), csp.projectRoot) || '.') : null };
+    const declaredIn = [...new Set(csp.policies.map((p) => p.source))].join('・');
+    const lookedAt = `見た宣言元: ${csp.looked.join('・')}${csp.projectRoot ? '' : '。出力の外の配信設定（firebase.json など）は見つからなかった。ホスティングの管理画面で付けるヘッダは見えない'}`;
+    const blocked = [];
+    for (const host of measurementHosts ?? []) for (const p of csp.policies) { const r = policyAllowsHost(p.policy, host); if (!r.allowed) blocked.push(`${host}（${p.source}: ${r.checked.join('・')}）`); }
+    if (measurementHosts !== null && measurementHosts.length === 0) checks['csp-hosts'] = { ok: true, detail: csp.policies.length ? 'CSP は宣言されているが、計測ホストの宣言が無い（none）。許すホストを照らす対象が無い' : `計測ホストの宣言が無い（none）。許すホストを照らす対象が無い。${lookedAt}` };
+    else if (blocked.length) checks['csp-hosts'] = { ok: false, detail: `CSP が宣言した計測ホストを塞いでいる ${blocked.length} 件: ${blocked.join(', ')}（script-src・connect-src・img-src のどれにも載っていない。本番ではタグが動かない）` };
+    else if (csp.blind.length) { unchecked.push('csp-hosts'); uncheckedWhy['csp-hosts'] = `CSP が宣言されていないと言えない：${csp.blind.join('／')}。この検査が読めない宣言元に、計測ホストを塞ぐ CSP があるかを人が見て確かめる（計測ホストが無いなら --measurement-hosts none）。確かめていない（合格にしない）`; }
+    else if (csp.policies.length === 0) checks['csp-hosts'] = { ok: true, detail: `CSP はこのページに宣言されていない。許すホストを照らす対象が無い。${lookedAt}` };
+    else if (measurementHosts === null) { unchecked.push('csp-hosts'); uncheckedWhy['csp-hosts'] = `CSP が宣言されている（${declaredIn}）が、計測ホストの宣言を渡していない。--measurement-hosts <outline の measurement.hosts をカンマ区切り。無ければ none> を足す。確かめていない（合格にしない）`; }
+    else checks['csp-hosts'] = { ok: true, detail: `宣言した計測ホスト ${measurementHosts.length} 件を、CSP（${declaredIn}）が塞いでいない（script-src・connect-src・img-src のどれかで許す。どの種類に使うかまでは見ていない）。${lookedAt}` };
 
     // tracked：参照するファイルが git の index にあるか
     const trackedPaths = [...new Set([pageRel, ...byPath.keys(), ...hm.imagePaths])].filter((p) => fileState(outDir, p) === 'ok').sort();
@@ -347,5 +479,5 @@ export function checkDeployLayout({ outDir, pagePath, environmentPath = null, me
     checks.references = { ok: false, detail: 'ページが出力に無いので、参照を歩けない' };
   }
   const ok = Object.values(checks).every((c) => c.ok) && unchecked.length === 0;
-  return { page: pageRel, checks, references, fonts, links: extra.links, head_meta: extra.headMeta, tracked: extra.tracked, unchecked, unchecked_why: uncheckedWhy, ok };
+  return { page: pageRel, checks, references, fonts, links: extra.links, head_meta: extra.headMeta, csp: extra.csp ?? null, tracked: extra.tracked, warnings, unchecked, unchecked_why: uncheckedWhy, ok };
 }

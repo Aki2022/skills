@@ -217,12 +217,15 @@ repo が自分の CI の必須 check を写して書き、commit する。**必�
 ### 流す（`repo_checks.mjs run`）
 
 ```
-node scripts/repo_checks.mjs run --repo <repo の root> --receipts receipts.json [--contexts contexts.json] [--logs <dir>] [--keep]
+node scripts/repo_checks.mjs run --repo <repo の root> --receipts receipts.json [--contexts contexts.json] [--logs <dir>] [--heartbeat <秒>] [--keep]
 ```
 
 - **木の選び方（`git commit` が記録する木＝HEAD に add 済みの変更を足したもの。index の木）**。commit は要らない（承認の前に流せる）。流すのは `git worktree add --detach` の一時 checkout に、その木を重ねたもの：追跡されていないファイル・無視されているファイル（手元のビルド出力）は入らず、CI の checkout と同じ形になる。commit 済みの木だけにしなかったのは、路が「出荷の承認の前」に走らせる必要があるため。作業ツリーのまま流さないのは、今回の事故の元だから。
 - 一時 checkout は終わりに消す（`--keep` で残す）。repo の index・作業ツリーは変えない。宣言も、その木の中のものを読む（作業ツリーにだけある宣言は宣言ではない。`git add`）。
 - コマンドは `CI=true` で、一時 checkout を cwd に流す。1 件が赤でも、残りは流す（全部の結果を 1 回で見せる）。`timeout_seconds`（既定 1800）を超えたら止めて赤。起動できないコマンドも赤（飛ばさない）。
+- **進捗（標準エラーだけ）**：check が 15 分かかっても黙っていると、固まったように見えて止められてしまう。そこで標準エラーに、check ごとに「開始」の行（その check の log のパスつき）と「終了」の行（終了コードと経過秒。時間切れなら「時間切れ」）を出す。走っている間は `--heartbeat <秒>`（既定 60。小数可。`0` で出さない）ごとに「実行中 <id>（run・5分0秒経過）」の行を出す。`run` か `setup` のどちらを流しているかも書く。
+  - check 自身の出力は、今までどおり log に書くだけで、端末には流さない。長い check は、開始の行の log を `tail -f` で見られる（log は流れながら書かれる）。log に進捗の行は入らない。
+  - 標準出力と受け取り証には何も足さない。受け取り証の形も、木のハッシュとの結びつきも、これまでと同じ。
 - **受け取り証**（`--receipts` の `repo-checks`）：`tree`（木のハッシュ）・`head`・`declaration_sha256`・`mode`（`checks`／`none`）・各 check の `exit_code`・`stage`（`setup`／`run`）・`log`（log のパス。既定は receipts のフォルダの `repo-checks-logs/<木の先頭 12 桁>/<id>.log`）。`record` ではなくこのコマンドが書く（木に結ぶため）。走れなかったとき（exit 2）も書き、前の緑を置き換える。
 - 終了コード：0 全部緑（か理由つきの none）／1 赤の check がある・必須 status check に対応する宣言が無い／2 走れなかった（宣言が無い・壊れている・git の作業ツリーでない・commit が無い）。
 

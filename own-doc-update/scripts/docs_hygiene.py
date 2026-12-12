@@ -450,6 +450,13 @@ def split_index_narrative(content: str, log_name: str, today: date) -> tuple[str
             cells = bare.count("|") - 1 if bare.strip().startswith("|") and bare.strip().endswith("|") else bare.count("|") + 1
             out.append("|" + "|".join([" --- "] * max(cells, 1)) + "|")
             continue
+        if len(bare) > INDEX_MAX_LINE_CHARS and "…（全文: " in bare:
+            # Already cut by an earlier --fix: its full text is in the log. Cutting it again
+            # kept half of the old marker and added a second one (measured 2026-12-06), so leave
+            # it as it is and count nothing; the validator's line check still reports its length.
+            flush_run()
+            out.append(line)
+            continue
         if len(bare) > INDEX_MAX_LINE_CHARS:
             flush_run()
             section_moved.append(bare)
@@ -1428,11 +1435,16 @@ def write_review(root: Path, today: Optional[date] = None) -> Path:
     base_name = f"review-{day}.md"
     generated = "\n".join(lines)
 
-    def compose(name: str, text: str, sections: list[str]) -> str:
+    def compose(name: str, text: str, sections: list[str], stamps: tuple[str, ...] = ()) -> str:
         # the apply-sweep hint names the file it lives in
         text = text.replace(base_name, name, 1)
         if sections:
             text = text.rstrip("\n") + "\n\n" + "\n\n".join(sections) + "\n"
+        # apply_sweep appends its stamp after the last generated section, so regenerating
+        # that section dropped it (measured 2026-12-03, twice). The stamp is the only record
+        # of what was applied: carry it over, once, at the end.
+        if stamps:
+            text = text.rstrip("\n") + "\n\n---\n" + "\n".join(stamps)
         return text
 
     existing = _same_day_reviews(log_dir, day)
@@ -1443,10 +1455,11 @@ def write_review(root: Path, today: Optional[date] = None) -> Path:
     latest = existing[-1]  # the newest version of today's review is the live one
     old_text = latest.read_text()
     sections = hand_written_review_sections(latest)
+    stamps = tuple(re.findall(r"(?m)^applied \d{4}-\d{2}-\d{2}: .*$", old_text))
     judgments = review_judgments(old_text)
     carried = carry_review_judgments(generated, judgments)
     if carried is not None:
-        body = compose(latest.name, carried, sections)
+        body = compose(latest.name, carried, sections, stamps)
         if body != old_text:
             latest.write_text(body)
         return latest

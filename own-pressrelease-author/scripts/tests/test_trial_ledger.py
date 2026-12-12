@@ -6,17 +6,17 @@ spec = importlib.util.spec_from_file_location('ledger', Path(__file__).parents[2
 ledger = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ledger)
 
-def test_budget_rejects_thirteenth_and_counts_resumes(tmp_path):
+def test_budget_rejects_seventeenth_and_counts_resumes(tmp_path):
     path = tmp_path / 'ledger.json'
-    for n in range(12):
+    for n in range(16):
         ledger.update(path, 'launch', str(n))
         ledger.update(path, 'usage', str(n), 0)
     ledger.update(path, 'resume', '0')
     ledger.update(path, 'usage', '0', 123)
-    with pytest.raises(RuntimeError): ledger.update(path, 'launch', '13')
+    with pytest.raises(RuntimeError): ledger.update(path, 'launch', '17')
     import json
     value = json.loads(path.read_text())
-    assert value['runs'] == 12 and value['tokens'] == 123
+    assert value['runs'] == 16 and value['tokens'] == 123
 
 
 def test_unknown_usage_prevents_future_launches(tmp_path):

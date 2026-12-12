@@ -5,7 +5,7 @@ import os
 import re
 from pathlib import Path
 
-LIMIT = 12
+LIMIT = 16
 TOKEN_LIMIT = 10_000_000
 TOKEN_RESERVE = 1_300_000
 
@@ -54,7 +54,7 @@ def _update_locked(path, action, name, usage):
                 raise RuntimeError('次の起動がトークン上限を超えるおそれがあります')
         if action == 'launch':
             if name in state['sessions']: raise ValueError('同じ起動名が既に記録されています')
-            if state['runs'] >= LIMIT: raise RuntimeError('AI 起動の上限 12 回を超えます')
+            if state['runs'] >= LIMIT: raise RuntimeError(f'AI 起動の上限 {LIMIT} 回を超えます')
             state['runs'] += 1
             state['sessions'].append(name)
             state['pending'][name] = TOKEN_RESERVE

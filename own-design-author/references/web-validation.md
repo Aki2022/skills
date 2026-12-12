@@ -24,7 +24,7 @@ axe-coreは `AXE_CORE_PATH`、無ければ対象repo、無ければPlaywrightを
 
 既定ではL0が `.resolved/tailwind.config.cjs` を生成する。プロジェクトごとの設定は
 `ux/design/tailwind.json` に `schema_version: 1` と `configs` を置く。各行は repo 相対の
-`target`（tailwind.config.js/cjs）・`content`・`theme`・`plugins` を持つ。
+`target`（tailwind.config.js/cjs）・`content`・`theme`・`plugins` と、任意の `exclude`・`exclude_conventional`（下の「contentがビルド出力を読まない」）を持つ。
 L1（audit_html.py）は、宣言した `configs` と `--tailwind` で渡した config を照らす。どちらも無いときは、
 検査するページのフォルダから repo の根までの各フォルダにある `tailwind.config.*` だけを照らす
 （そのページのビルドが使える config。別のアプリの config は照らさない）。兄弟のフォルダなど、
@@ -34,6 +34,17 @@ L1（audit_html.py）は、宣言した `configs` と `--tailwind` で渡した 
 `theme` の末端は `{"$token":"color.primary"}`。構造上のCSS文字列は
 `{"$format":[{"$token":"duration.fast"}," ease"]}` のように組み立てる。
 数値・色の直書きは禁止。fontFamily/number/fontWeightは値、他はCSS表現を出力する。
+
+### contentがビルド出力を読まない
+
+ビルドの出力フォルダ（`dist`・`build` など）が content の根の中にあると、ローカルでCSSを作り直した時にビルド済みHTMLのclassまで拾い、きれいなcheckoutから作るCIのCSSと食い違う（コミット済みCSSが古くなる）。configは生成物で手では直せないので、生成側が防ぐ。
+
+- 生成する `content` の末尾に、出力フォルダの否定glob（`!./**/dist/**` の形）を足す。Tailwind 3 は `content` を fast-glob に渡し、`!` で始まるglobを除外として扱う（Tailwind 3.4.19 の `lib/lib/content.js` が `generateTasks` の negative を除外へ回す。公式の content 設定ページはglobをfast-globに任せると述べるが、`!` の例は載せていない。fast-glob の仕様が根拠で、実Tailwind 3.4.19 でも確かめた）。否定は宣言したglobに勝つ。
+- 固定の出力フォルダ名は `build`・`dist`・`node_modules`・`out`。どの深さでも除外する。根に固定せず深さを問わないのは、monorepo の `apps/web/dist` のような入れ子の出力を取りこぼすと、元の食い違いが黙って残るため。`.next` は入れない。fast-glob は `*`・`**` でドット始まりのフォルダへ入らないので、広いglobは元から読まない。
+- 固定の名前以外の出力フォルダ（repoが宣言する配信ビルドの出力など）は、configの行に任意の `exclude`（content の根からの相対フォルダパスの配列。`./site/_out`・`site/_out/` は同じ。globと `..`・絶対パスは使えない）で宣言する。出力フォルダを宣言する場所はほかに無い。ship channel の `artifacts` は出荷物であって、ビルド出力とは限らない（出荷するHTMLのソースそのものの場合がある）ので使わない。
+- ソースが固定の名前のフォルダにある repo は、その行に `exclude_conventional: false` を置くと固定の名前の除外を外せる（`exclude` の宣言は残る）。
+- 出力フォルダを名指しするcontent globは生成時に失格（exit 2、`output folder` を名指す）。否定がそのglobを何も読まないglobに変えてしまうので、黙らせない。`./dist/**/*.html`・`./{src,dist}/**/*.html` が当たる。`./**/*.html` のように名指ししないglobは、否定で除外される。
+- 既存repoは、生成器を更新した後の最初の L0 で期待する config の中身が変わる。`design-author sync` で配置し直すまで、L1 は古いconfigを `differs from generated contract` で止める（意図した動き）。
 
 pluginsは `{"module":"@tailwindcss/forms","options":{"strategy":"class"}}` のような宣言だけ。
 L0はpluginを実行せずCommonJSのrequireを生成する。任意の関数や手書きコードは扱わない。

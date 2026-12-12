@@ -9,18 +9,26 @@
 #   bash ~/.agents/skills/own-gcp-provision/re-auth.sh
 #
 # 何が起きるか:
-#   1. gcloud ユーザー認証 + ADC 更新 (browser 1回を想定)
+#   1. ふだんの gcloud 設定のログイン（CLI）とグローバル ADC がまだ使えるかを調べる（browser なし）。
+#      どちらかが切れていれば、ふだんの設定へ `gcloud auth login --update-adc`（browser 1 回）。
+#      ふだんの設定に SA のなりすましが永続設定されているときは、ADC になりすましが混ざるので、
+#      ふだんの設定へ `auth login`（CLI 用）と一時設定へ `auth login --update-adc`（ADC 用）に分ける（browser 2 回）。
 #   2. 全リポジトリの per-repo ADC を一括再生成 (refresh_adc.sh)
 #   3. Google Ads refresh_token 更新 (browser, --ads オプション時のみ)
+#
+#   以前は一時設定にだけログインして ADC を取り出し、設定ごと消していた。ふだんの gcloud の
+#   ログインは古いまま残り、CLI の `Reauthentication failed` が直らなかった（2026-12-12）。
 #
 # オプション:
 #   --ads     Google Ads の OAuth も更新する（通常は不要）
 #   --gcp     GCP のみ更新する（デフォルト動作と同じ）
+#   --force   ログインがまだ使えるときもログインし直す
 #
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 UPDATE_ADS=false
+FORCE_LOGIN=false
 TMP_GCLOUD_CONFIG="$(mktemp -d)"
 trap 'rm -rf "$TMP_GCLOUD_CONFIG"' EXIT
 
@@ -53,6 +61,7 @@ for arg in "$@"; do
   case "$arg" in
     --ads) UPDATE_ADS=true ;;
     --gcp) ;;  # デフォルト
+    --force) FORCE_LOGIN=true ;;
     *) echo "不明なオプション: $arg" >&2; exit 1 ;;
   esac
 done
@@ -62,36 +71,52 @@ echo " 統合再認証スクリプト"
 echo "==================================================="
 echo ""
 
-# --- Step 1: gcloud ユーザー認証 + ADC 更新 ---
-echo "【Step 1/3】 gcloud ユーザー認証 + ADC 更新..."
-echo "  次にブラウザ承認待ちへ入ります。CLI はここで待機するので、そのまま承認を完了してください。"
-echo "  承認画面が見えない場合は、gcloud が表示する URL を確認してください。"
-env -u GOOGLE_APPLICATION_CREDENTIALS -u CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT \
-  CLOUDSDK_CONFIG="$TMP_GCLOUD_CONFIG" \
-  "$GCLOUD_BIN" auth login --update-adc
+# --- Step 1: gcloud ユーザー認証 + ADC 更新（切れているときだけ） ---
+REAL_GCLOUD_CONFIG="${CLOUDSDK_CONFIG:-$HOME/.config/gcloud}"
+real_gcloud() {
+  env -u GOOGLE_APPLICATION_CREDENTIALS -u CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT \
+    CLOUDSDK_CONFIG="$REAL_GCLOUD_CONFIG" "$GCLOUD_BIN" "$@"
+}
+
+echo "【Step 1/3】 gcloud ユーザー認証 + ADC..."
+if [ "$FORCE_LOGIN" != true ] \
+   && real_gcloud auth print-access-token >/dev/null 2>&1 \
+   && real_gcloud auth application-default print-access-token >/dev/null 2>&1; then
+  echo "  ✅ CLI のログインとグローバル ADC はまだ使える。ログインは省略（やり直すなら --force）"
+  SOURCE_ADC_PATH="${REAL_GCLOUD_CONFIG}/application_default_credentials.json"
+else
+  IMP_PROP="$(real_gcloud config get-value auth/impersonate_service_account 2>/dev/null | tr -d '[:space:]' || true)"
+  echo "  次にブラウザ承認待ちへ入ります。CLI はここで待機するので、そのまま承認を完了してください。"
+  echo "  承認画面が見えない場合は、gcloud が表示する URL を確認してください。"
+  if [ -z "$IMP_PROP" ]; then
+    # ふだんの設定へ 1 回で CLI と ADC の両方を更新する
+    real_gcloud auth login --update-adc
+    SOURCE_ADC_PATH="${REAL_GCLOUD_CONFIG}/application_default_credentials.json"
+  else
+    echo "  ふだんの gcloud 設定に SA のなりすまし（${IMP_PROP}）が永続設定されているため、"
+    echo "  CLI 用と ADC 用でブラウザ承認を 2 回行います。"
+    real_gcloud auth login
+    env -u GOOGLE_APPLICATION_CREDENTIALS -u CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT \
+      CLOUDSDK_CONFIG="$TMP_GCLOUD_CONFIG" \
+      "$GCLOUD_BIN" auth login --update-adc
+    SOURCE_ADC_PATH="${TMP_GCLOUD_CONFIG}/application_default_credentials.json"
+  fi
+fi
 
 echo ""
-echo "  browser 承認が完了したので、一時 ADC の内容を確認します..."
-SOURCE_ADC_PATH="${TMP_GCLOUD_CONFIG}/application_default_credentials.json"
+echo "  ADC の内容を確認します..."
 if [ ! -f "$SOURCE_ADC_PATH" ]; then
-  echo "❌ 一時 ADC が生成されませんでした: $SOURCE_ADC_PATH"
-  echo "   active gcloud config に impersonation が混入していないか確認し、再実行してください。"
+  echo "❌ ADC がありません: $SOURCE_ADC_PATH"
+  echo "   --force を付けて再実行してください。"
   exit 1
 fi
 
-ADC_TYPE="$(python3 - "$SOURCE_ADC_PATH" <<'PY'
-import json, sys
-with open(sys.argv[1]) as f:
-    print(json.load(f).get("type", ""))
-PY
-)"
-if [ "$ADC_TYPE" != "authorized_user" ]; then
-  echo "❌ 一時 ADC は authorized_user ではありませんでした: $ADC_TYPE"
-  echo "   active gcloud config の impersonation 混入を避けるため、一時 CLOUDSDK_CONFIG を使っています。"
-  echo "   別シェルの gcloud 設定を確認してから再実行してください。"
+ADC_TYPE="$(python3 -B "${SCRIPT_DIR}/scripts/adc_type.py" "$SOURCE_ADC_PATH")"
+if [ "$ADC_TYPE" != "authorized_user" ] && [ "$ADC_TYPE" != "impersonated_service_account" ]; then
+  echo "❌ ADC の type が想定外でした: $ADC_TYPE"
   exit 1
 fi
-echo "  ✅ 一時 ADC = authorized_user"
+echo "  ✅ ADC = ${ADC_TYPE}（refresh_adc.sh が素のユーザー認証を取り出す）"
 
 # --- Step 3: per-repo ADC を一括再生成 ---
 echo ""

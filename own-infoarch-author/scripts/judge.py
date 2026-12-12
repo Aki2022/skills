@@ -227,8 +227,15 @@ def replacement(ledger, rows, answers, policy, jl, outlines=None):
     return out, summary
 
 
-def run(root, date, answers=None, replacement_out=None):
-    """-> (report, candidates, replacement summary or None)."""
+def ledger_text_finding(jl, ledger, ship):
+    """-> (level, message) when `ledger` still holds the text it judged, else None. The ledger is committed, so a ship stops on it (fail); any other
+    reader reports it (info: it does not change an exit code, but it is never silent). The message names the command that ends it."""
+    count = jl.stored_text_rows(ledger) if ledger is not None else 0
+    return None if not count else ('fail' if ship else 'info', jl.stored_text_message(count))
+
+
+def run(root, date, answers=None, replacement_out=None, ship=False):
+    """-> (report, candidates, replacement summary or None). `ship`: a ledger that still holds page text fails the report."""
     base, m = check.check(root, date)
     if m.ssot is None or base.exit_code == 2:
         rep = Report(level='judge', evaluated_on=date)
@@ -251,6 +258,9 @@ def run(root, date, answers=None, replacement_out=None):
     try:
         ledger = read_ledger(root)
         report = evaluate(rows, ledger, policy=policy, jl=jl, accepted=accepted)
+        stored = ledger_text_finding(jl, ledger, ship)
+        if stored:
+            pre.add(stored[0], 'IA_JUDGE_LEDGER_TEXT', stored[1], LEDGER)
     except layer_paths.LayerLayoutError:
         raise
     except (ValueError, KeyError, TypeError) as exc:

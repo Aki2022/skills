@@ -54,6 +54,13 @@ def emit(tmp_path, mode, *args):
     return json.loads(out.read_text(encoding='utf-8'))
 
 
+def report_of(repo, page, mode='page'):
+    """Where the run keeps its report of `page`: under the repository's build entry, never beside the page."""
+    import hashlib
+    key = hashlib.sha256(str(Path(page).resolve()).encode()).hexdigest()[:16]
+    return Path(repo) / 'ux/build/jev-reports' / f'{mode}-{key}.json'
+
+
 def write_page(tmp_path, html=PAGE):
     p = tmp_path / 'index.html'
     p.write_text(html, encoding='utf-8')
@@ -350,14 +357,14 @@ def test_the_interactive_tags_come_from_the_policy(tmp_path, repo, monkeypatch):
     assert not re.search(r"""['"]button['"]\s*,\s*['"]a['"]|\[\s*['"]a['"]\s*,\s*['"]button""", src.replace('"button",\n  "br"', '')), 'the tag list must not be a literal in the collector'
 
 
-def test_the_run_writes_a_report_beside_the_page_that_names_the_page_it_judged(tmp_path, repo):
+def test_the_run_writes_a_report_in_the_build_entry_that_names_the_page_it_judged(tmp_path, repo):
     import hashlib
     page = write_page(tmp_path)
     cs = tmp_path / 'set.json'
     gate('page', page, '--repo', repo, '--emit-set', cs)
     prefill(cs, repo, scores={'page-absolute-wording': 0.9})
     rc, out, err = gate('page', page, '--repo', repo)
-    report = json.loads((tmp_path / 'jev-report.json').read_text(encoding='utf-8'))
+    report = json.loads(report_of(repo, page).read_text(encoding='utf-8'))
     assert rc == 0 and report['page_sha256'] == hashlib.sha256(page.read_bytes()).hexdigest() and report['mode'] == 'page'
     assert report['status'] == 'advisory' and report['exit_code'] == 0
     assert report['findings'] and all(f['code'] == 'page-absolute-wording' and f['state'] == 'open' and f['blocking'] is False for f in report['findings'])
@@ -367,23 +374,27 @@ def test_the_run_writes_a_report_beside_the_page_that_names_the_page_it_judged(t
 def test_a_run_that_did_not_run_still_writes_a_report_that_says_why(tmp_path, repo):
     page = write_page(tmp_path)
     rc, out, err = gate('page', page, '--repo', repo)            # nothing cached, no --execute
-    report = json.loads((tmp_path / 'jev-report.json').read_text(encoding='utf-8'))
+    report = json.loads(report_of(repo, page).read_text(encoding='utf-8'))
     assert rc == 2 and report['status'] == 'not-run' and report['exit_code'] == 2 and report['reason'] and report['findings'] == []
 
 
 def test_the_report_goes_where_report_says(tmp_path, repo):
-    page = write_page(tmp_path)
+    site = tmp_path / 'site'
+    site.mkdir()
+    page = write_page(site)
     where = tmp_path / 'elsewhere' / 'r.json'
     where.parent.mkdir()
     gate('page', page, '--repo', repo, '--report', where)
-    assert where.exists() and not (tmp_path / 'jev-report.json').exists()
+    assert where.exists() and not (site / 'jev-report.json').exists() and not report_of(repo, page).exists()
 
 
 def test_an_input_error_still_leaves_a_not_run_report_not_a_stale_one(tmp_path, repo):
     page = write_page(tmp_path)
-    (tmp_path / 'jev-report.json').write_text(json.dumps({'schema': 1, 'status': 'clean', 'exit_code': 0}), encoding='utf-8')
-    rc, _, _ = gate('page', page, '--repo', tmp_path / 'no-such-repo')
-    report = json.loads((tmp_path / 'jev-report.json').read_text(encoding='utf-8'))
+    old = report_of(repo, page)
+    old.parent.mkdir(parents=True)
+    old.write_text(json.dumps({'schema': 1, 'status': 'clean', 'exit_code': 0}), encoding='utf-8')
+    rc, _, _ = gate('page', page, '--repo', repo, '--spans', tmp_path / 'no-such-spans.json')    # an input error, after the report's place is known
+    report = json.loads(old.read_text(encoding='utf-8'))
     assert rc == 2 and report['status'] == 'not-run'
 
 
@@ -395,7 +406,7 @@ def test_the_report_names_what_was_left_out_of_jev(tmp_path, repo):
     rc, out, err = gate('page', page, '--repo', repo)
     data = json.loads(out)
     assert rc == 0 and data['jev_skipped']['interactive_label'] == 3 and data['jev_skipped']['no_offer_or_claim'] == 1    # the link in the paragraph is a label too: its policy word 料金 was the defect
-    assert 'Jev に送らなかった' in err and 'jev_skipped' in json.loads((tmp_path / 'jev-report.json').read_text(encoding='utf-8'))
+    assert 'Jev に送らなかった' in err and 'jev_skipped' in json.loads(report_of(repo, page).read_text(encoding='utf-8'))
 
 
 def test_a_claim_that_cites_code_is_reported_as_skipped_and_still_checked_mechanically(tmp_path, repo):
@@ -426,3 +437,48 @@ def test_an_unresolved_url_cleared_by_a_co_cited_source_is_named_not_hidden(tmp_
     rc, out, err = gate('page', page, '--repo', repo)
     data = json.loads(out)
     assert rc == 0 and data['cleared_unresolved'][0]['refs'] == ['https://example.test/terms'] and 'https://example.test/terms' in err
+
+
+# ---- the report never lands beside the page: a page in a deploy source folder would ship it (and it carries sentence excerpts) ----
+
+def snapshot(folder):
+    return sorted(str(p.relative_to(folder)) for p in Path(folder).rglob('*'))
+
+
+def test_a_page_in_a_nested_folder_leaves_no_file_in_that_folder(tmp_path, repo):
+    nested = tmp_path / 'site' / 'public' / 'lp'
+    nested.mkdir(parents=True)
+    page = nested / 'index.html'
+    page.write_text(PAGE, encoding='utf-8')
+    before = snapshot(tmp_path / 'site')
+    rc, out, err = gate('page', page, '--repo', repo)
+    assert rc == 2                                                  # nothing cached, no --execute: the report says so, and is still written
+    assert snapshot(tmp_path / 'site') == before, 'the run wrote a file into the page\'s folder'
+    assert json.loads(report_of(repo, page).read_text(encoding='utf-8'))['status'] == 'not-run'
+
+
+def test_the_default_report_folder_ignores_itself_so_it_is_never_committed(tmp_path, repo):
+    page = write_page(tmp_path)
+    gate('page', page, '--repo', repo)
+    folder = report_of(repo, page).parent
+    assert (folder / '.gitignore').read_text(encoding='utf-8').strip() == '*'
+    subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+    ignored = subprocess.run(['git', '-C', str(repo), 'check-ignore', '-q', str(report_of(repo, page).relative_to(repo))])
+    assert ignored.returncode == 0, 'the report would be committed'
+
+
+def test_report_may_not_name_a_place_inside_the_pages_folder(tmp_path, repo):
+    page = write_page(tmp_path)
+    for target in (tmp_path / 'jev-report.json', tmp_path / 'sub' / 'r.json'):
+        rc, out, err = gate('page', page, '--repo', repo, '--report', target)
+        assert rc == 2 and '--report' in err and not target.exists(), err
+
+
+def test_the_outline_report_does_not_sit_beside_the_claims_file_either(tmp_path, repo):
+    claims = tmp_path / 'claims' / 'claims.json'
+    claims.parent.mkdir()
+    claims.write_text(json.dumps({'scope': 'lp-demo', 'claims': [{'id': 'c-1', 'text': '14日間は無料で試せます', 'proofs': ['docs/trial.md#terms']}]}), encoding='utf-8')
+    before = snapshot(claims.parent)
+    gate('outline', '--claims', claims, '--repo', repo)
+    assert snapshot(claims.parent) == before
+    assert report_of(repo, claims, mode='outline').exists()

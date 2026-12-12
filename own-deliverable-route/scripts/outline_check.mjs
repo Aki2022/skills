@@ -482,6 +482,8 @@ async function runCheck(pos, opt) {
     gate = gateOf(requiredRuns, receiptRuns, sha256File(resolve(pagePath)));
     // Jev の段は参考（止めない）。走っていないときは、止めずに、名前つきで警告する（黙って通さない）。
     for (const n of gate.advisory_not_run) warnings.push(`${gate.detail[n]}。この段は参考で出荷は止めないが、Jev に突き合わせていない（引き渡しの先頭にそう書く。審査員には Jev の「見る場所」が付かない）`);
+    // 検査が受け取り証に残した注意（例: 判定台帳に本文が残っている）は、黙らせず警告に出す。止めるのは台帳の ship の門（design・infoarch）
+    for (const n of gate.notes ?? []) warnings.push(`必須の検査の注意（${n}）。この ledger はコミットする。注意の中の対処を済ませてから出す`);
     record('required-runs', gate.status === 'passed', gate.status === 'passed' ? `必須の検査 ${gate.required.length - gate.advisory_not_run.length} 件が走った: ${gate.passed.join(', ')}${gate.passed_with_warnings.length ? `（警告つき: ${gate.passed_with_warnings.join(', ')}）` : ''}${gate.advisory_not_run.length ? `。走っていない（止めない）: ${advisoryNotes(gate).join('、')}` : ''}`
       : `${gate.status === 'failed' ? '赤' : '未測定'}の必須の検査: ${[...gate.failed, ...gate.unmeasured].map((n) => `${n}（${gate.detail[n]}）`).join('／')}。`
         + `${gate.unmeasured.length ? '走っていない検査は「確かめていない」で、合格にしない。理由を ledger に残し、引き渡しの先頭にそう書き、審査員を立てない（playbooks/persuade.md の 8）。' : ''}`

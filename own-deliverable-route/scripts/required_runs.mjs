@@ -20,7 +20,8 @@
 // ただし advisory の検査（Jev の段: jev-text・jev-outline）は、精度が証明されるまで出荷を止めない（オーナーの決定 2026-12-12）。受け取り証が無い・走れなかった（終了コード 2）・
 // 古い・知らない終了コードは「未測定」ではなく「Jev 未実行」として machine_gate.advisory_not_run に名前つきで書き、警告と ship の行に出す（黙って通さない）。
 // 赤（終了コード 1）は止める：claim_gate が 1 で終わるのは、止める所見（機械の検査の所見と、昇格した種類の所見）があるときだけで、Jev の参考の所見は 0。
-import { readFileSync, writeFileSync, existsSync, realpathSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, realpathSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -78,7 +79,9 @@ export function gateOf(required, runs, pageSha) {
     else notRun(`終了コード ${r.exit_code}（走れなかった）`);
   }
   const status = failed.length ? 'failed' : unmeasured.length ? 'unmeasured' : 'passed';
-  return { required, passed, passed_with_warnings: passedWithWarnings, failed, unmeasured, advisory_not_run: advisoryNotRun, status, detail };
+  // 検査が受け取り証に残した注意（record の REQUIRED_RUNS_NOTE_FILE 経由。例: 判定台帳に本文が残っている）。無ければ notes は付けない。
+  const notes = required.flatMap((name) => (Array.isArray(runs?.[name]?.notes) ? runs[name].notes.filter((n) => typeof n === 'string' && n).map((n) => `${name}: ${n}`) : []));
+  return { required, passed, passed_with_warnings: passedWithWarnings, failed, unmeasured, advisory_not_run: advisoryNotRun, status, detail, ...(notes.length ? { notes } : {}) };
 }
 
 // ship の行・警告に出す、advisory の検査の「未実行」の名前つきの一覧。-> ['Jev 未実行（jev-text）', …]
@@ -103,9 +106,14 @@ function record(argv) {
   const pi = head.indexOf('--page');
   const page = pi >= 0 ? head[pi + 1] : null;
   if (pi >= 0 && (!page || !existsSync(page))) { console.error(`--page のファイルが無い: ${page}`); return 2; }
-  const run = spawnSync(cmd[0], cmd.slice(1), { stdio: 'inherit' });
+  // 検査が注意を残せる置き場（REQUIRED_RUNS_NOTE_FILE に 1 行ずつ追記する）。出力の流れは変えない。
+  const noteDir = mkdtempSync(join(tmpdir(), 'required-runs-')), noteFile = join(noteDir, 'notes.txt');
+  const run = spawnSync(cmd[0], cmd.slice(1), { stdio: 'inherit', env: { ...process.env, REQUIRED_RUNS_NOTE_FILE: noteFile } });
   const code = run.error || run.status === null ? 2 : run.status;
-  writeReceipt(file, name, { exit_code: code, command: cmd.map((c) => c.split('/').pop()).slice(0, 3).join(' '), at: new Date().toISOString(), ...(page ? { page_sha256: sha256File(page) } : {}) });
+  let notes = [];
+  try { notes = [...new Set(readFileSync(noteFile, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean))]; } catch { /* 注意が無ければファイルも無い */ }
+  rmSync(noteDir, { recursive: true, force: true });
+  writeReceipt(file, name, { exit_code: code, command: cmd.map((c) => c.split('/').pop()).slice(0, 3).join(' '), at: new Date().toISOString(), ...(page ? { page_sha256: sha256File(page) } : {}), ...(notes.length ? { notes } : {}) });
   if (run.error) console.error(`走らせられなかった: ${String(run.error.message).split('\n')[0]}`);
   return code;
 }

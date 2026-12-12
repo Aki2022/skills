@@ -8,7 +8,7 @@
 //       段 2（機械の門のあと・審査員の前）。組んだページの文（data-proof のかたまりは 1 件）を、同じ道で確かめる。
 //       data-proof の引き先に加えて、文ごとに「見本の印の無い見本」「読み手に不利な条件の欠け」「禁じた断定」を Jev に問う。
 //   --emit-set <file>   主張の一覧（claim set）を書くだけで止まる（Jev は呼ばない。終了コード 0）。収集の確認用。
-//   --report <file>     結果の報告（jev-report.json）の置き場。既定は入力と同じフォルダ。走れなかったときも書く。judging_kit render が拾い、brief が審査員へ「見る場所」として渡す。
+//   --report <file>     結果の報告（jev-report.json）の置き場。既定は repo の build の置き場の下（既定 ux/build/jev-reports/。自分を git の対象から外す）。入力（ページ・claims.json）のフォルダの中は断る。走れなかったときも書く。judging_kit render が拾い、brief が審査員へ「見る場所」として渡す。
 //
 // 道具の本体は own-infoarch-author/scripts/claim_judge.py（Jev は own-design-author の既存の道具・policy・台帳を使う）。
 // ここは、ページと引き先を読んで claim set にするところだけを持つ。引き先の読み方は judging_lib.mjs の readSource の 1 つ。
@@ -17,6 +17,7 @@
 // 終了コード：0 止める所見が無い（か、全部が理由つきで記録されている。参考の所見は残っていてよい）／1 止める所見が open／2 走れなかった（鍵が無い・サービスが落ちている・
 //   対象 0 件・台帳に無い判定があるのに --execute が無い・入力が悪い・途中（partial: N of M judged。上限までを問って台帳に残し、走らせ直すと残りだけを問う））。2 は合格ではない（required_runs.mjs は未測定にする）。
 import {
+  appendFileSync,
   readFileSync,
   writeFileSync,
   existsSync,
@@ -25,12 +26,12 @@ import {
   rmSync,
   realpathSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, isAbsolute } from "node:path";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { readSource, proofKind } from "./judging_lib.mjs";
+import { readSource, proofKind, jevReportPath } from "./judging_lib.mjs";
 import { proofRefs } from "./gate_lib.mjs";
 import { InputError, loadOutline } from "./outline_lib.mjs";
 
@@ -67,7 +68,7 @@ export const HELP = `claim_gate.mjs — 段階の審査（機械 → Jev → LLM
   --usage-ledger <file>   使用量の台帳。既定は skills の外の、この machine 専用の置き場（XDG_STATE_HOME（無ければ ~/.local/state）の下の own-design-author/jev-usage.json。環境変数 JEV_USAGE_LEDGER で変える）。上限は暦月（UTC）ごとの判定件数で、execution-policy.json の jev_usage が決める。越えるなら呼ぶ前に止まる（budget-exceeded は not-run・exit 2）
   --work <dir>            作業フォルダ（claim-set.json を残す）。既定は一時フォルダで、終わると消す
   --emit-set <file>       主張の一覧（claim set）を書くだけで止まる（Jev は呼ばない。終了コード 0）。収集の確認用
-  --report <file>         結果の報告（jev-report.json）の置き場。既定は入力と同じフォルダ。走れなかったときも書く（古い報告を残さない）
+  --report <file>         結果の報告（jev-report.json）の置き場。既定は repo の build の置き場（layer の規則が決める）の下の jev-reports/（ページの隣には書かない: 配信するフォルダの中だと、報告が配信・commit される）。入力のフォルダの中は断る。走れなかったときも書く（古い報告を残さない）
   --help, -h              この説明
 
 page の対象: 見える文。data-proof="<ref> <ref>…" のかたまりは 1 件で、引き先の中に数が 1 つでもあれば通る（丸めは、ページの桁で四捨五入）。
@@ -569,6 +570,7 @@ export function reportOf(out, { mode, pageSha = null }) {
     counts: out.counts ?? null,
     jev_skipped: out.jev_skipped ?? null,
     cleared_unresolved: out.cleared_unresolved ?? [],
+    ledger: out.ledger ?? null,
     findings: (out.flags ?? []).map((f) => ({
       id: f.id,
       kind: f.kind,
@@ -583,17 +585,33 @@ export function reportOf(out, { mode, pageSha = null }) {
 }
 
 // 報告の置き場と、判定するページの sha256。入力が読める所まで来ていれば、走れなかったときにも書けるように、parse の直後に決める。
+// 既定は repo の build の置き場の下（judging_lib.mjs の jevReportPath。ページの隣ではない）。--report で場所を変えられるが、入力（ページ・claims.json）の
+// フォルダの中は断る（配信するフォルダの中に置くと、報告が配信・commit される）。
 function reportTarget(mode, pos, opt) {
   const input = mode === "page" ? pos[0] : mode === "outline" ? opt.claims : null;
-  const path = opt.report
-    ? resolve(opt.report)
-    : input
-      ? join(dirname(resolve(input)), "jev-report.json")
-      : null;
+  let path = null,
+    managed = false;
+  if (opt.report) {
+    path = resolve(opt.report);
+    if (input) {
+      const rel = relative(dirname(resolve(input)), path);
+      if (rel !== "" && !rel.startsWith("..") && !isAbsolute(rel))
+        throw new InputError(
+          "--report が入力（ページ・claims.json）のフォルダの中。報告は文の抜粋を持つので、配信・commit されうる所には置かない（--report を外すと repo の build の置き場の下に書く）",
+        );
+    }
+  } else if (input && opt.repo && existsSync(opt.repo)) {
+    try {
+      path = jevReportPath(opt.repo, mode, input);
+    } catch (e) {
+      throw new InputError(`報告の置き場を決められない: ${String(e.message).slice(0, 160)}`);
+    }
+    managed = true;
+  }
   let pageSha = null;
   if (mode === "page" && pos[0] && existsSync(pos[0]))
     pageSha = createHash("sha256").update(readFileSync(pos[0])).digest("hex");
-  return { path, pageSha };
+  return { path, pageSha, managed };
 }
 
 const skippedLine = (sk) => {
@@ -623,6 +641,12 @@ export function main(argv) {
   const report = (out) => {
     if (!target.path) return;
     try {
+      if (target.managed) {
+        // 既定の置き場は、自分で作り、自分を git の対象から外す（中身は文の抜粋。commit しない）。
+        mkdirSync(dirname(target.path), { recursive: true });
+        const ignore = join(dirname(target.path), ".gitignore");
+        if (!existsSync(ignore)) writeFileSync(ignore, "*\n");
+      }
       writeFileSync(
         target.path,
         JSON.stringify(reportOf(out, { mode, pageSha: target.pageSha }), null, 2) + "\n",
@@ -679,6 +703,18 @@ export function main(argv) {
     }
     process.stdout.write(JSON.stringify(out, null, 2) + "\n");
     report(out);
+    // 判定台帳はコミットするので、本文を持つ行が残っていれば黙らない。残っていれば、止める門（design・infoarch の ship）が止める前に、ここで言う。
+    // required_runs.mjs record が付ける REQUIRED_RUNS_NOTE_FILE があれば、受け取り証にも同じ 1 行が残る。
+    const L = out.ledger;
+    if (L?.rows_with_text > 0) {
+      const line = `ledger has ${L.rows_with_text} rows with stored text（コミットする台帳に本文が残っている。judgment_ledger.py redact --repo <repo> --write を 1 度流す。判定と score は変わらない）`;
+      say(line);
+      if (process.env.REQUIRED_RUNS_NOTE_FILE) {
+        try { appendFileSync(process.env.REQUIRED_RUNS_NOTE_FILE, line + "\n"); } catch { /* 受け取り証に残せなくても、上の 1 行は出た */ }
+      }
+    } else if (L?.redacted_rows > 0) {
+      say(`${L.redacted_rows} rows rewritten without stored text（--execute が台帳から本文を落とした。判定と score は変わらない）`);
+    }
     const open = (out.flags ?? []).filter((f) => f.state === "open");
     const blocking = open.filter((f) => f.blocking);
     const advisory = open.filter((f) => !f.blocking);

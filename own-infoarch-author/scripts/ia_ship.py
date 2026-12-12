@@ -282,13 +282,18 @@ def _evaluate(root, commit, tree, date, source, predicted):
     if worst == 2:
         return finish('IA rendered DOM check failed')
     # ia-value-fit is advisory until the owner's answer key has measured it (requirement 11): reported, never blocking.
-    report, _, _ = judge.run(root, date)
+    report, _, _ = judge_stage_report(root, date)
     result['stages'].append(_stage('judge', report, uncovered=report.uncovered, screened=len(report.screened)))
     fit = [r for r in report.screened if r['id'].startswith('ia-value-fit:') and _outline_of(r['id']) in shipped]
     uncovered_fit = [u for u in report.uncovered if u['id'].startswith('ia-value-fit:') and _outline_of(u['id']) in shipped]
     if fit and not uncovered_fit:
         result['positioning']['semantic_fit'] = 'needs-review' if any(r['flagged_advisory'] for r in fit) else 'judged'
     return finish('IA judgment gate failed' if report.exit_code == 2 else None)
+
+
+def judge_stage_report(root, date):
+    """The one judge call a ship makes: strict, so that a ledger that still holds stored page text (not committable) fails the stage."""
+    return judge.run(root, date, ship=True)
 
 
 def ship_channel(root, name, date):

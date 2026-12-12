@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { InputError } from './outline_lib.mjs';
 import { topLevelProblems, nameOf, problemsMessage } from './dispositions_shape.mjs';
 import { PROOF_ID_RE, proofRefs } from './gate_lib.mjs';
-import { layerRel } from '../../own-design-author/scripts/layer_paths.mjs';
+import { layerRel, layerPath } from '../../own-design-author/scripts/layer_paths.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ASSETS = join(HERE, '..', 'assets');
@@ -1102,4 +1102,13 @@ export function calibrateRefs({ setPath, calDir, repo = null }) {
   const state = failed ? 'failed' : 'calibrated';
   const lbl = failed ? `uncalibrated: ${reasons[0]}` : `calibrated (${refs.length} reference${refs.length > 1 ? 's' : ''}: ${a} accepted, ${r} rejected${coverage === 'both' ? '' : `; ${coverage}`})`;
   return { state, label: lbl, coverage, rubric_sha: sha, reasons, notes, references: results };
+}
+
+// claim_gate の報告（jev-report.json）の置き場。repo の build の置き場（layer の規則が決める。既定 ux/build）の下の jev-reports/。
+// ページや claims.json の隣には置かない（配信するフォルダの中のページの隣に置くと、報告が配信・commit される。報告は文の抜粋を持つ）。
+// ファイル名は、入力のパスから決める（同じページは同じ場所に上書きされ、走れなかったときに古い結果を残さない）。どの版の報告かは、中の page_sha256 が決める。
+export const JEV_REPORTS_DIR = 'jev-reports';
+export function jevReportPath(repo, mode, input) {
+  const real = existsSync(input) ? realpathSync(input) : resolve(input);
+  return layerPath(resolve(repo), 'build', JEV_REPORTS_DIR, `${mode}-${sha256(Buffer.from(real)).slice(0, 16)}.json`);
 }

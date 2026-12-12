@@ -1,7 +1,7 @@
 """Hand-off of the Jev findings to the LLM judges (C of the advisory change).
 
 Jev's precision is not proven, so its findings reach the judges only as unverified "places to look", never as findings: judging_kit
-`render` carries the report claim_gate wrote beside the page into the pack (when it describes this very page), and `brief` puts the
+`render` carries the report claim_gate wrote (under the repository's build entry, never beside the page) into the pack (when it describes this very page), and `brief` puts the
 open ones, bounded, into every judge's prompt. All text is invented and generic.
 """
 import hashlib
@@ -166,3 +166,35 @@ def test_render_leaves_a_report_of_another_version_behind_and_clears_an_old_one_
     (work / 'jev-report.json').write_text(json.dumps(report([finding(1)], sha_='0' * 64)), encoding='utf-8')
     rc, so, se = render(pw_dir, work, pack)
     assert rc == 0 and not (pack / 'jev-report.json').exists() and 'Jev' in se and '古い' in se
+
+
+# ---- where render looks: the report claim_gate keeps under the repository's build entry (never beside the page) ----
+
+def test_render_finds_the_report_under_the_repository_build_entry(pw_dir, work, tmp_path):
+    from test_outline_check import page_html
+    html = page_html()
+    (work / 'index.html').write_text(html, encoding='utf-8')
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    key = hashlib.sha256(str((work / 'index.html').resolve()).encode()).hexdigest()[:16]
+    kept = repo / 'ux/build/jev-reports' / f'page-{key}.json'
+    kept.parent.mkdir(parents=True)
+    kept.write_text(json.dumps(report([finding(1)], sha_=hashlib.sha256(html.encode('utf-8')).hexdigest())), encoding='utf-8')
+    rc, so, se = node(KIT, 'render', pw_dir, work / 'index.html', tmp_path / 'pack', '--repo', repo)
+    assert rc == 0, so + se
+    assert json.loads((tmp_path / 'pack/jev-report.json').read_text(encoding='utf-8'))['findings'][0]['id'].startswith('claim-unsupported-overclaim')
+    assert not (work / 'jev-report.json').exists(), 'render wrote a report beside the page'
+
+
+def test_render_takes_the_report_it_is_told_about_and_still_checks_it_is_this_page(pw_dir, work, tmp_path):
+    from test_outline_check import page_html
+    html = page_html()
+    (work / 'index.html').write_text(html, encoding='utf-8')
+    told = tmp_path / 'kept' / 'r.json'
+    told.parent.mkdir()
+    told.write_text(json.dumps(report([finding(1)], sha_=hashlib.sha256(html.encode('utf-8')).hexdigest())), encoding='utf-8')
+    rc, so, se = node(KIT, 'render', pw_dir, work / 'index.html', tmp_path / 'pack', '--jev-report', told)
+    assert rc == 0 and (tmp_path / 'pack/jev-report.json').exists(), so + se
+    told.write_text(json.dumps(report([finding(1)], sha_='0' * 64)), encoding='utf-8')
+    rc, so, se = node(KIT, 'render', pw_dir, work / 'index.html', tmp_path / 'pack2', '--jev-report', told)
+    assert rc == 0 and not (tmp_path / 'pack2/jev-report.json').exists() and '古い' in se

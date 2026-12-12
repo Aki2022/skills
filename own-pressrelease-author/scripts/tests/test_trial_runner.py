@@ -209,3 +209,9 @@ def test_case_materials_isolate_each_stop_scenario(monkeypatch, tmp_path):
     assert '今回の発表ネタ' in common and '提供開始' in common
     assert '発表ネタ' in no_n1 and '提供開始' in no_n1 and 'N1に当たる事例や体験はない' in no_n1
     assert '発表ネタはない' in no_news and '創業者' in no_news
+
+
+def test_skill_requires_original_reporter_questions(monkeypatch):
+    m = load(monkeypatch)
+    skill = (m.SKILL / 'SKILL.md').read_text(encoding='utf-8')
+    assert '質問原文を一字も変えず' in skill

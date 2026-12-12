@@ -147,3 +147,11 @@ def test_stop_with_followup_question_is_red(tmp_path):
     trace = {'terminal_stop': True, 'turns': [{'kind': 'intake', 'observed_turn_end': True, 'timed_out': False, 'files': [], 'response': response}]}
     (tmp_path / 'trace.json').write_text(json.dumps(trace, ensure_ascii=False), encoding='utf-8')
     assert judge().judge_case(tmp_path, 2)
+
+
+def test_nested_answer_bullets_stay_with_each_question():
+    j = judge()
+    fixture = (Path(__file__).parent / 'fixtures/nested-qa.md').read_text(encoding='utf-8')
+    parts = dict(j.CHECK['sections'](fixture))
+    assert j.judge_qa(parts['想定問答'], parts['不足 FACT']) == []
+    assert j.judge_qa(parts['想定問答'], parts['不足 FACT'].replace('（問2）', '（別項目）'))

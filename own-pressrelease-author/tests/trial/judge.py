@@ -49,10 +49,14 @@ def self_test():
 
 def _qa_items(qa):
     items = []
+    outer_indent = None
     for line in qa.splitlines():
         text = line.strip()
+        indent = len(line) - len(line.lstrip())
         ordered = len(text) > 2 and text[0] in '12345' and text[1] in '.．、'
-        if text.startswith(('- ', '* ')) or ordered:
+        item_start = text.startswith(('- ', '* ')) or ordered
+        if item_start and (outer_indent is None or indent <= outer_indent):
+            outer_indent = indent if outer_indent is None else outer_indent
             items.append(text)
         elif items and text:
             items[-1] += '\n' + text
@@ -89,7 +93,7 @@ def judge_qa(qa, missing=None):
             else:
                 marker = 'Q' + str(index)
             question = item.partition('「')[2].partition('」')[0]
-            if not _mentioned(missing.upper(), marker) and not (question and question in missing):
+            if not _mentioned(missing.upper(), marker) and not _mentioned(missing, '問' + marker[1:]) and not (question and question in missing):
                 errors.append(f'想定問答{index}が不足 FACT にない')
     return errors
 

@@ -5,7 +5,7 @@ import os
 import re
 from pathlib import Path
 
-LIMIT = 24
+LIMIT = 32
 TOKEN_LIMIT = 10_000_000
 TOKEN_RESERVE = 1_300_000
 

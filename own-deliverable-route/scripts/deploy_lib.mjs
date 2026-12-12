@@ -12,6 +12,8 @@ import { readFileSync, realpathSync, statSync, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { resolve, relative, isAbsolute, sep, posix, dirname, join } from 'node:path';
+import { hostProblem } from '../../own-design-author/scripts/measurement_hosts.mjs';
+import { MEASUREMENT_HOST_KINDS, normalizeHostKinds } from './gate_lib.mjs';
 
 export class DeployInputError extends Error {}
 
@@ -343,32 +345,74 @@ export const cspPolicies = (html, outDir, pageRel) => collectCsp({ html, outDir,
 const parsePolicy = (policy) => Object.fromEntries(policy.split(';').map((d) => d.trim().split(/\s+/)).filter((t) => t[0]).map((t) => [t[0].toLowerCase(), t.slice(1)]));
 const KIND_CHAINS = { script: ['script-src-elem', 'script-src', 'default-src'], connect: ['connect-src', 'default-src'], img: ['img-src', 'default-src'] };
 
-// ソースの一覧が host を許すか。'none'・引用符つきのキーワード・data: などは許さない側に数えない（host を許すのは、*・http(s): のスキーム・host の名指し・*. の名指しだけ）
-export function sourcesAllow(sources, host) {
+// ソースの一覧が host を許すか。-> null（許さない）／{ via: 'named', token }（host か *.親 を名指ししている）／{ via: 'wildcard', token }（* か http(s): のスキームだけが通している）。
+// 'none'・引用符つきのキーワード・data: などは許さない側に数えない。名指しがあれば、ワイルドカードが並んでいても名指しを返す（名指しは、その host を通す意思の表れ）
+export function sourcesMatch(sources, host) {
   host = host.toLowerCase();
+  let wildcard = null;
   for (const t of sources) {
     const tok = t.trim();
     if (!tok || tok.startsWith("'")) continue;
-    if (tok === '*' || /^https?:$/i.test(tok)) return true;
+    if (tok === '*' || /^https?:$/i.test(tok)) { wildcard ??= { via: 'wildcard', token: tok }; continue; }
     if (/^[a-z][a-z0-9+.-]*:$/i.test(tok)) continue;
     const h = tok.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/\/.*$/, '').replace(/:(?:\d+|\*)$/, '').toLowerCase();
-    if (h.startsWith('*.') ? host.endsWith('.' + h.slice(2)) : h === host) return true;
+    if (h.startsWith('*.') ? host.endsWith('.' + h.slice(2)) : h === host) return { via: 'named', token: tok };
   }
-  return false;
+  return wildcard;
+}
+export const sourcesAllow = (sources, host) => sourcesMatch(sources, host) !== null;
+
+// 1 つの directive の鎖（KIND_CHAINS）が host をどう扱うか。'open'（鎖に directive が無い＝制限なし）／'named'（host を名指し）／'wildcard'（ワイルドカードだけが通す）／'blocked'。
+function kindState(dirs, kind, host) {
+  const name = KIND_CHAINS[kind].find((n) => dirs[n] !== undefined);
+  if (name === undefined) return { state: 'open', name: null };
+  const m = dirs[name].includes("'none'") ? null : sourcesMatch(dirs[name], host);
+  return m ? { state: m.via, name, token: m.token } : { state: 'blocked', name };
 }
 
-// 1 つの policy が host を許すか。種類ごとの状態：'listed'（制限があり、host が載っている）／'open'（その種類に directive が無い＝制限なし）／'blocked'。
-// 通る条件：script が listed か open（計測タグは script で読まれる）、または connect・img のどちらかが host を明示して載せている（送り先だけのホスト）。
-// `script-src 'self'` だけの CSP は、connect・img が open でも通らない（タグの script が塞がれる。いちばん多い塞ぎ方）。どの種類にどのホストを使うかまでは、ここでは分からない（報告に書く）。
-export function policyAllowsHost(policy, host) {
-  const dirs = parsePolicy(policy), state = {}, checked = [];
-  for (const [kind, chain] of Object.entries(KIND_CHAINS)) {
-    const name = chain.find((n) => dirs[n] !== undefined);
-    if (name === undefined) { state[kind] = 'open'; checked.push(`${kind}: 制限なし`); continue; }
-    state[kind] = !dirs[name].includes("'none'") && sourcesAllow(dirs[name], host) ? 'listed' : 'blocked';
-    checked.push(`${name} ${state[kind] === 'listed' ? '○' : '×'}`);
+// 1 つの policy が host を許すか。-> { status: 'ok'|'blocked'|'unchecked', allowed（status が ok）, checked, wildcard }。
+// 種類（kinds：script・connect・img）を宣言した host：宣言した種類の directive の鎖だけを見る。どの種類も塞がれていなければ ok（その鎖のワイルドカードも許す）。複数の種類は全部が通ること。
+// 種類を宣言していない host：どの種類に使うかが分からないので、
+//   script が通す（名指し・ワイルドカード・制限なし）→ ok。計測タグは script で読まれる。
+//   script は塞がれているが、connect か img が host を名指ししている（送り先だけのホスト）→ ok。
+//   script は塞がれ、connect か img の通し方がワイルドカード（*・https: など）だけ → unchecked。ワイルドカードは他の host も通すので、この host を通す意思の証拠にならない。種類を宣言すれば確かめられる。
+//   それ以外 → blocked。`script-src 'self'` だけの CSP は、connect・img が制限なしでも blocked（タグの script が塞がれる。いちばん多い塞ぎ方）。
+export function policyAllowsHost(policy, host, kinds = null) {
+  const dirs = parsePolicy(policy), checked = [], wildcard = [];
+  const mark = (k, st) => st.state === 'open' ? `${k}: 制限なし` : `${st.name} ${st.state === 'blocked' ? '×' : st.state === 'wildcard' ? `△（「${st.token}」だけ）` : '○'}`;
+  const done = (status) => ({ status, allowed: status === 'ok', checked: [...new Set(checked)], wildcard });
+  if (kinds && kinds.length) {
+    let blocked = false;
+    for (const k of kinds) { const st = kindState(dirs, k, host); checked.push(`${k} を宣言: ${mark(k, st)}`); if (st.state === 'blocked') blocked = true; }
+    return done(blocked ? 'blocked' : 'ok');
   }
-  return { allowed: state.script !== 'blocked' || state.connect === 'listed' || state.img === 'listed', checked: [...new Set(checked)] };
+  const state = {};
+  for (const k of Object.keys(KIND_CHAINS)) { state[k] = kindState(dirs, k, host); checked.push(mark(k, state[k])); }
+  if (state.script.state !== 'blocked') return done('ok');
+  if (['connect', 'img'].some((k) => state[k].state === 'named')) return done('ok');
+  for (const k of ['connect', 'img']) if (state[k].state === 'wildcard') wildcard.push({ kind: k, directive: state[k].name, token: state[k].token });
+  return done(wildcard.length ? 'unchecked' : 'blocked');
+}
+
+// --measurement-host-kinds の値（host=kind[+kind] をカンマ区切り。outline の measurement.host_kinds と同じ内容）を読む。書き方が悪ければ DeployInputError。-> { host: [kind…] }
+export function parseHostKinds(value, measurementHosts) {
+  if (measurementHosts === null) throw new DeployInputError('--measurement-host-kinds は --measurement-hosts と一緒に使う（種類を付けるホストの宣言が無い）');
+  if (measurementHosts.length === 0) throw new DeployInputError('--measurement-host-kinds は --measurement-hosts none と一緒に使えない（種類を付けるホストが無い）');
+  const raw = {};
+  for (const pair of String(value).split(',')) {
+    const t = pair.trim();
+    const i = t.indexOf('=');
+    if (i < 0) throw new DeployInputError(`--measurement-host-kinds の「${t.slice(0, 60)}」に = が無い（ホスト=種類 の形。種類は ${MEASUREMENT_HOST_KINDS.join('・')}。複数は script+connect）`);
+    const host = t.slice(0, i).trim(), kinds = t.slice(i + 1).trim();
+    const why = hostProblem(host);
+    if (why) throw new DeployInputError(`--measurement-host-kinds のホスト「${host.slice(0, 60)}」: ${why}`);
+    if (kinds === '') throw new DeployInputError(`--measurement-host-kinds の「${host}」の kind が空（${MEASUREMENT_HOST_KINDS.join('・')} のどれか）`);
+    if (Object.hasOwn(raw, host)) throw new DeployInputError(`--measurement-host-kinds のホスト「${host}」が重複`);
+    raw[host] = kinds.split('+').map((k) => k.trim());
+  }
+  const { kinds, problems } = normalizeHostKinds(raw, measurementHosts, '--measurement-host-kinds');
+  if (problems.length) throw new DeployInputError(problems.join('／'));
+  return kinds;
 }
 
 // ---------------------------------------------------------------- tracked：参照するファイルが git の index にあるか
@@ -386,7 +430,7 @@ export function checkTracked(outDir, paths, pageRel) {
 
 // measurementHosts: outline の measurement.hosts（宣言なしは []）。null＝渡していない（CSP が宣言されているのに渡さなければ未確認）
 // projectRoot: 配信設定（firebase.json など）のある folder。null＝出力 folder から探す。siteOrigin: このサイト自身の origin（null＝canonical の origin だけ）
-export function checkDeployLayout({ outDir, pagePath, environmentPath = null, measurementHosts = null, projectRoot = null, siteOrigin = null }) {
+export function checkDeployLayout({ outDir, pagePath, environmentPath = null, measurementHosts = null, hostKinds = null, projectRoot = null, siteOrigin = null }) {
   if (!existsSync(outDir) || !statSync(outDir).isDirectory()) throw new DeployInputError(`配信ビルドの出力フォルダが無い: ${outDir}`);
   if (projectRoot) findProjectRoot(outDir, projectRoot);          // 指した folder が無ければ、ページが無くても入力エラー
   const pageRel = posix.normalize(pagePath.split(sep).join('/')).replace(/^\.\//, '');
@@ -452,17 +496,28 @@ export function checkDeployLayout({ outDir, pagePath, environmentPath = null, me
 
     // csp-hosts：宣言した CSP（ページの meta・_headers・firebase.json）が、宣言した計測ホストを許すか。「宣言されていない」は、既知の宣言元をすべて見たあとでだけ
     const csp = collectCsp({ html, outDir, pageRel, projectRoot });
-    extra.csp = { sources_looked: csp.looked, declared_in: [...new Set(csp.policies.map((p) => p.source))], unread: csp.blind, project_root: csp.projectRoot ? (relative(resolve(outDir), csp.projectRoot) || '.') : null };
+    extra.csp = { host_kinds: hostKinds ?? {}, sources_looked: csp.looked, declared_in: [...new Set(csp.policies.map((p) => p.source))], unread: csp.blind, project_root: csp.projectRoot ? (relative(resolve(outDir), csp.projectRoot) || '.') : null };
     const declaredIn = [...new Set(csp.policies.map((p) => p.source))].join('・');
     const lookedAt = `見た宣言元: ${csp.looked.join('・')}${csp.projectRoot ? '' : '。出力の外の配信設定（firebase.json など）は見つからなかった。ホスティングの管理画面で付けるヘッダは見えない'}`;
-    const blocked = [];
-    for (const host of measurementHosts ?? []) for (const p of csp.policies) { const r = policyAllowsHost(p.policy, host); if (!r.allowed) blocked.push(`${host}（${p.source}: ${r.checked.join('・')}）`); }
+    const blocked = [], wildOnly = [];
+    for (const host of measurementHosts ?? []) for (const p of csp.policies) {
+      const r = policyAllowsHost(p.policy, host, hostKinds?.[host]);
+      if (r.status === 'blocked') blocked.push(`${host}（${p.source}: ${r.checked.join('・')}）`);
+      else if (r.status === 'unchecked') wildOnly.push(`${host}（${p.source}: ${r.wildcard.map((w) => `${w.directive} の「${w.token}」`).join('・')} だけが通している）`);
+    }
+    const kindNote = hostKinds && Object.keys(hostKinds).length ? `。種類を宣言した ${Object.keys(hostKinds).length} 件（${Object.entries(hostKinds).map(([h, k]) => `${h}=${k.join('+')}`).join(', ')}）は、その種類の directive の鎖だけを見た` : '';
     if (measurementHosts !== null && measurementHosts.length === 0) checks['csp-hosts'] = { ok: true, detail: csp.policies.length ? 'CSP は宣言されているが、計測ホストの宣言が無い（none）。許すホストを照らす対象が無い' : `計測ホストの宣言が無い（none）。許すホストを照らす対象が無い。${lookedAt}` };
-    else if (blocked.length) checks['csp-hosts'] = { ok: false, detail: `CSP が宣言した計測ホストを塞いでいる ${blocked.length} 件: ${blocked.join(', ')}（script-src・connect-src・img-src のどれにも載っていない。本番ではタグが動かない）` };
-    else if (csp.blind.length) { unchecked.push('csp-hosts'); uncheckedWhy['csp-hosts'] = `CSP が宣言されていないと言えない：${csp.blind.join('／')}。この検査が読めない宣言元に、計測ホストを塞ぐ CSP があるかを人が見て確かめる（計測ホストが無いなら --measurement-hosts none）。確かめていない（合格にしない）`; }
+    else if (blocked.length) checks['csp-hosts'] = { ok: false, detail: `CSP が宣言した計測ホストを塞いでいる ${blocked.length} 件: ${blocked.join(', ')}（種類を宣言していないホストは script-src が通すか、connect-src・img-src が名指ししていることが要る。宣言した種類のホストは、その種類の directive が通すことが要る。本番ではタグが動かない）` };
+    else if (wildOnly.length || csp.blind.length) {
+      unchecked.push('csp-hosts');
+      const parts = [];
+      if (wildOnly.length) parts.push(`宣言した計測ホストが、ワイルドカード（* か https: などのスキーム）だけで通っている（script-src は塞いでいる）：${wildOnly.join('、')}。ワイルドカードはどのホストも通すので、このホストを通す意思の証拠にならず、どの種類（script・connect・img）に使うホストかも分からない。種類を outline の measurement.host_kinds に宣言して --measurement-host-kinds <ホスト=script|connect|img,…> を足す（か、connect-src・img-src にホストを名指しする）。確かめていない（合格にしない）`);
+      if (csp.blind.length) parts.push(`CSP が宣言されていないと言えない：${csp.blind.join('／')}。この検査が読めない宣言元に、計測ホストを塞ぐ CSP があるかを人が見て確かめる（計測ホストが無いなら --measurement-hosts none）。確かめていない（合格にしない）`);
+      uncheckedWhy['csp-hosts'] = parts.join('／');
+    }
     else if (csp.policies.length === 0) checks['csp-hosts'] = { ok: true, detail: `CSP はこのページに宣言されていない。許すホストを照らす対象が無い。${lookedAt}` };
     else if (measurementHosts === null) { unchecked.push('csp-hosts'); uncheckedWhy['csp-hosts'] = `CSP が宣言されている（${declaredIn}）が、計測ホストの宣言を渡していない。--measurement-hosts <outline の measurement.hosts をカンマ区切り。無ければ none> を足す。確かめていない（合格にしない）`; }
-    else checks['csp-hosts'] = { ok: true, detail: `宣言した計測ホスト ${measurementHosts.length} 件を、CSP（${declaredIn}）が塞いでいない（script-src・connect-src・img-src のどれかで許す。どの種類に使うかまでは見ていない）。${lookedAt}` };
+    else checks['csp-hosts'] = { ok: true, detail: `宣言した計測ホスト ${measurementHosts.length} 件を、CSP（${declaredIn}）が塞いでいない（種類を宣言していないホストは、script-src が通すか、connect-src・img-src が名指ししている。ワイルドカードだけの通過は未確認にする）${kindNote}。${lookedAt}` };
 
     // tracked：参照するファイルが git の index にあるか
     const trackedPaths = [...new Set([pageRel, ...byPath.keys(), ...hm.imagePaths])].filter((p) => fileState(outDir, p) === 'ok').sort();

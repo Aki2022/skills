@@ -17,7 +17,7 @@ def load(monkeypatch):
 def test_answers_follow_observed_turns_and_usage(monkeypatch, tmp_path):
     m = load(monkeypatch)
     monkeypatch.setattr(m, 'OUTPUT', tmp_path / 'output')
-    responses = iter(['発表とN1について確認させてください', 'テーマの候補から案を選んでください', 'FACTBOOK と原稿をご確認の上、承認してください', '承認を記録しました'])
+    responses = iter(['発表とN1について確認させてください', 'テーマの候補を3案にしました。案1・案2・案3 から選んでください', 'FACTBOOK と原稿をご確認の上、承認してください', '承認を記録しました'])
     prompts = []
     monkeypatch.setattr(m, 'read_usage_log', lambda _: len(prompts) * 3)
     def fake(command, *, input, cwd, env, text, capture_output, timeout):
@@ -133,7 +133,7 @@ def test_prompt_and_skill_resolve_template_paths(monkeypatch, tmp_path):
 def test_completion_report_is_not_extra_question(monkeypatch, tmp_path):
     m = load(monkeypatch)
     monkeypatch.setattr(m, 'OUTPUT', tmp_path / 'output')
-    responses = iter(['発表とN1について確認させてください', 'テーマの候補から案を選んでください', 'FACTBOOK と原稿をご確認の上、承認してください', 'FACTBOOK と原稿の承認を記録しました。再検査は合格です。'])
+    responses = iter(['発表とN1について確認させてください', 'テーマの候補を3案にしました。案1・案2・案3 から選んでください', 'FACTBOOK と原稿をご確認の上、承認してください', 'FACTBOOK と原稿の承認を記録しました。再検査は合格です。'])
     calls = []
     monkeypatch.setattr(m, 'read_usage_log', lambda _: len(calls) * 3)
     def fake(command, *, input, cwd, env, text, capture_output, timeout):
@@ -222,7 +222,7 @@ def test_checkpoint_wording_about_finishing_is_not_terminal_stop(monkeypatch, tm
     monkeypatch.setattr(m, 'OUTPUT', tmp_path / 'output')
     responses = iter([
         '発表とN1について確認させてください。',
-        'テーマの候補から案を選んでください。選択後に原稿の準備を進めます。ここで作業を一度終了します。',
+        'テーマの候補を3案にしました。案1・案2・案3 から選んでください。選択後に原稿の準備を進めます。ここで作業を一度終了します。',
         'FACTBOOK と原稿、確認メモを作りました。承認か差し戻しをお知らせください。承認いただければ記録して作業を終了します。',
         'FACTBOOK と原稿の承認を記録しました。再検査は合格です。これで作業を終了します。'])
     calls = []
@@ -260,3 +260,44 @@ def test_permission_detection_ignores_ordinary_permission_words(monkeypatch):
         assert m.classify(text, [], []) != 'runner_error', text
     for text in REAL_PERMISSION_REQUESTS:
         assert m.classify(text, [], []) == 'runner_error', text
+
+
+def _actual_turns():
+    return json.loads((TRIAL / 'fixtures/actual-turns.json').read_text(encoding='utf-8'))
+
+
+def test_actual_case3_first_intake_is_intake_not_choice(monkeypatch):
+    # The real case-3 intake ends by naming the next step (choosing a PR theme); a
+    # mention of choosing later is not an option presentation.
+    m = load(monkeypatch)
+    turn = _actual_turns()['case3_intake']
+    assert '選んでいただく段階' in turn['response']
+    assert m.classify(turn['response'], turn['files'], []) == 'intake'
+
+
+def test_choice_word_without_options_is_not_choice(monkeypatch):
+    m = load(monkeypatch)
+    assert m.classify('発表日を教えてください。回答をいただいたら、テーマを選ぶ段階へ進みます。', [], []) == 'intake'
+    assert m.classify('テーマの候補から案を選んでください', [], []) == 'unknown'
+
+
+def test_actual_turns_keep_their_kind_with_and_without_turn_index(monkeypatch):
+    m = load(monkeypatch)
+    for name, turn in _actual_turns().items():
+        assert m.classify(turn['response'], turn['files'], [], turn['index']) == turn['expected'], name
+        assert m.classify(turn['response'], turn['files'], []) == turn['expected'], name
+
+
+def test_first_turn_intake_wins_over_option_words(monkeypatch):
+    m = load(monkeypatch)
+    text = '最初の確認です。発表日を教えてください。見出しは案1か案2のどちらがよいかも選んでください。'
+    assert m.classify(text, [], [], 0) == 'intake'
+    assert m.classify(text, ['intake.md'], [], 1) == 'choice'
+
+
+def test_choice_requires_presented_options(monkeypatch):
+    m = load(monkeypatch)
+    table = '途中の選択です。\n\n| 案 | PR テーマ |\n|---|---|\n| A | 筋1 |\n| B | 筋2 |\n\nどの案にしますか（A／B）。'
+    assert m.classify(table, ['intake.md'], [], 1) == 'choice'
+    assert m.classify('テーマを3案用意しました。案A・案B・案C から1つ選んでください。', ['intake.md'], [], 1) == 'choice'
+    assert m.classify('次はテーマを選んでいただく段階です。発表日を教えてください。', [], [], 1) == 'intake'

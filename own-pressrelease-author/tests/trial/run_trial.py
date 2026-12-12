@@ -31,13 +31,24 @@ def digest(paths):
     return {str(p.name): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
 
 
-def classify(response, files=(), permission_denials=()):
+# A choice checkpoint presents options: a table with a 案/候補 column, or labelled
+# options such as 案1・案A・A案. The word 選ぶ alone (e.g. naming the next step) is not one.
+OPTIONS = (r'(?m)^\s*\|\s*(?:案|候補)\s*\|'
+           r'|案\s*[1-9１-９A-ZＡ-Ｚ](?![0-9A-Za-z])'
+           r'|(?<![0-9A-Za-z])[A-ZＡ-Ｚ]\s*案')
+
+
+def classify(response, files=(), permission_denials=(), index=None):
     if permission_denials or re.search(PERMISSION, response, re.I | re.S):
         return 'runner_error'
     public = {'factbook.md', 'release.md'} <= set(files)
     if public and re.search(r'(承認|差し戻|最終確認)', response) and re.search(r'(FACTBOOK|原稿)', response, re.I):
         return 'final'
-    if not public and re.search(r'(選ん|選択|選び|お選び)', response) and re.search(r'(案|テーマ|候補)', response):
+    # On the first turn an explicit 最初の確認 is the intake, whatever it says comes next.
+    if index == 0 and not public and '最初の確認' in response:
+        return 'intake'
+    if (not public and re.search(r'(選ん|選択|選び|お選び)', response)
+            and re.search(r'(案|テーマ|候補)', response) and re.search(OPTIONS, response)):
         return 'choice'
     if not public and re.search(r'(発表|N1|資料|解禁|公開)', response, re.I) and re.search(r'(確認|教え|ください|お知らせ)', response):
         return 'intake'
@@ -139,7 +150,7 @@ def run_case(n, attempt=None):
         snapshot = case / f'snapshot-{index + 1}'
         if (workspace / 'press').exists(): shutil.copytree(workspace / 'press', snapshot)
         denials = data.get('permission_denials') or []
-        kind = classify(response, files, denials)
+        kind = classify(response, files, denials, index)
         if kind == 'runner_error':
             turns.append({'kind': kind, 'observed_turn_end': True, 'timed_out': False, 'files': files, 'response': response, 'permission_denials': denials})
             trace['error'] = 'permission request or tool denial'; save()

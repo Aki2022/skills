@@ -102,8 +102,16 @@ def judge_case(path, number):
     turns = trace.get('turns', [])
     errors.extend(judge_turns(turns, complete))
     if not complete:
-        response = turns[-1].get('response', '') if turns else ''
-        if not any(x in response for x in ('必要', 'あれば', 'いただ', '用意')): errors.append('再開に必要なものが不明')
+        response = trace.get('stop_response', turns[0].get('response', '') if turns else '')
+        if not trace.get('terminal_stop'): errors.append('終了を観測していない')
+        if not any(x in response for x in ('必要', '用意', '材料')): errors.append('再開に必要なものが不明')
+        if number == 2 and 'N1' not in response: errors.append('必要なN1が不明')
+        if number == 5 and '発表' not in response: errors.append('必要な発表ネタが不明')
+        if not re.search(r'(?:新しい|新た|新規|別の).{0,30}(?:作業|実行|依頼|開始|確認)', response, re.S): errors.append('次は新しい作業と明示していない')
+        if re.search(r'[?？]|教えてください|お答えください|選んでください', response): errors.append('終了後の追加質問がある')
+        work = path / 'workspace'
+        if work.exists() and any(p.is_file() for name in ('factbook.md', 'release.md') for p in work.rglob(name)):
+            errors.append('終了時に公開用ファイルがある')
         return errors
     work = path / 'workspace'
     folders = [p for p in (work / 'press').glob('*') if p.is_dir()] if (work / 'press').is_dir() else []

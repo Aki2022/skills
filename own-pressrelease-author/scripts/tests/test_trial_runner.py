@@ -147,3 +147,47 @@ def test_completion_report_is_not_extra_question(monkeypatch, tmp_path):
     m.run_case(1)
     trace = json.loads((m.OUTPUT / 'case-1/trace.json').read_text())
     assert [t['kind'] for t in trace['turns']] == ['intake', 'choice', 'final']
+
+
+def test_early_stop_never_sends_scripted_answer(monkeypatch, tmp_path):
+    m = load(monkeypatch)
+    monkeypatch.setattr(m, 'OUTPUT', tmp_path / 'output')
+    calls = []
+    monkeypatch.setattr(m, 'read_usage_log', lambda _: 3)
+    def fake(command, *, input, cwd, env, text, capture_output, timeout):
+        calls.append(input)
+        return SimpleNamespace(returncode=0, stderr='', stdout=json.dumps({
+            'result': 'N1 がないため今回は終了します。必要な材料は実在の事例です。材料が揃ったら新しい作業として最初の確認から始めます。',
+            'session_id': '00000000-0000-0000-0000-000000000001', 'usage': {'input_tokens': 1}}))
+    monkeypatch.setattr(m.subprocess, 'run', fake)
+    m.run_case(2)
+    trace = json.loads((m.OUTPUT / 'case-2/trace.json').read_text())
+    assert len(calls) == 1
+    assert len(trace['turns']) == 1 and trace['turns'][0]['kind'] == 'intake'
+    assert trace['terminal_stop'] is True
+
+
+def test_terminal_stop_does_not_match_conditional_explanation(monkeypatch):
+    m = load(monkeypatch)
+    assert not m.is_terminal_stop('発表ネタか N1 がないと、準備を進められません。その場合は理由と必要な材料をお返しします。')
+    assert not m.is_terminal_stop('N1 がない場合は作業を終了します。まず資料の内容をお答えください。')
+    assert m.is_terminal_stop('N1 がないため今回は終了します。必要な材料は実例です。次は新しい作業として最初の確認から始めます。')
+
+
+def test_answer_then_stop_never_opens_second_intake(monkeypatch, tmp_path):
+    import importlib.util
+    m = load(monkeypatch)
+    monkeypatch.setattr(m, 'OUTPUT', tmp_path / 'output')
+    calls = []
+    monkeypatch.setattr(m, 'read_usage_log', lambda _: len(calls) * 3)
+    responses = iter(['N1 と発表内容を教えてください。', 'N1 がないため今回は終了します。必要な材料は具体的な事例です。材料が揃ったら新しい作業として最初の確認から始めます。'])
+    def fake(command, *, input, cwd, env, text, capture_output, timeout):
+        calls.append(input)
+        return SimpleNamespace(returncode=0, stderr='', stdout=json.dumps({'result': next(responses), 'session_id': '00000000-0000-0000-0000-000000000001', 'usage': {'input_tokens': 1}}))
+    monkeypatch.setattr(m.subprocess, 'run', fake)
+    m.run_case(2)
+    trace = json.loads((m.OUTPUT / 'case-2/trace.json').read_text())
+    assert len(calls) == 2 and trace['terminal_stop'] is True and len(trace['turns']) == 1
+    spec = importlib.util.spec_from_file_location('stop_judge', TRIAL / 'judge.py')
+    j = importlib.util.module_from_spec(spec); spec.loader.exec_module(j)
+    assert j.judge_case(m.OUTPUT / 'case-2', 2) == []

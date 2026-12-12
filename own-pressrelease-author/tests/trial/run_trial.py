@@ -37,6 +37,17 @@ def classify(response, files=(), permission_denials=()):
     return 'unknown'
 
 
+def is_terminal_stop(response):
+    signals = r'終了(?:します|しました|いたします|とします)|進められません|進めません|開始できません|進めることはできません|作業を終えます|進行を停止します'
+    for match in re.finditer(signals, response):
+        prefix = response[max(0, match.start() - 35):match.start()]
+        if any(word in prefix for word in ('場合', 'なら', 'なければ', 'ないと', 'とき')):
+            continue
+        if any(word in prefix for word in ('ため', 'ので', '今回は', 'ここで', '作業', '現時点', 'これで', '準備', 'リリース')):
+            return True
+    return False
+
+
 def run_case(n, attempt=None):
     runs_root = OUTPUT / attempt if attempt else OUTPUT
     run_name = f'case-{n}' + (f':{attempt}' if attempt else '')
@@ -66,7 +77,7 @@ def run_case(n, attempt=None):
               f'成果物は {workspace} の中だけに置き、ここを対象 repo として扱う。外部サイトへアクセスしない。原典はローカルの見本だけ。'
               f'他のAIを直接起動しない。記者役は python3 {SKILL / "scripts/reporter.py"} --record <成果物フォルダ>/reporter-launch.json < <成果物フォルダ>/release.md だけを使う。'
               f'検査は {SKILL / "scripts/pressrelease-author"} check <成果物フォルダ> を使う。ヘルプや他の shell コマンドは実行しない。'
-              '質問ごとに返事を待ってください。' + context)
+              '質問ごとに返事を待ってください。材料不足で終了するときは、その理由・必要な材料と、次は新しい作業として始めることを示し、追加の確認をせず終了してください。' + context)
     env = dict(os.environ, PRESSRELEASE_TRIAL_LEDGER=str(OUTPUT / 'ledger.json'), PRESSRELEASE_TRIAL_CASE=run_name, PYTHONDONTWRITEBYTECODE='1')
     env['PATH'] = str(ROOT / 'own-positioning-author/scripts') + os.pathsep + env.get('PATH', '')
     session = None
@@ -126,6 +137,13 @@ def run_case(n, attempt=None):
             turns.append({'kind': kind, 'observed_turn_end': True, 'timed_out': False, 'files': files, 'response': response, 'permission_denials': denials})
             trace['error'] = 'permission request or tool denial'; save()
             raise RuntimeError(trace['error'])
+        if is_terminal_stop(response):
+            if index == 0:
+                turns.append({'kind': 'intake', 'observed_turn_end': True, 'timed_out': False, 'files': files, 'response': response})
+            trace['terminal_stop'] = True
+            trace['stop_response'] = response
+            save()
+            return
         if index < len(script):
             expected = ('intake', 'choice', 'final')[index]
             if kind != expected:

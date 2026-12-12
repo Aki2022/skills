@@ -105,13 +105,35 @@ const squash = (s) =>
   String(s ?? "")
     .replace(/\s+/g, " ")
     .trim();
+// Text and a parallel run of flags, one per code point: true where the character sits inside a control (a button, a link, a role=button,
+// an element the outline marks as an action). Whitespace is collapsed and the ends trimmed, the flags following the characters.
+const squashFlagged = (text, ctl) => {
+  const chars = Array.from(text);
+  const out = [];
+  const flags = [];
+  let space = false;
+  chars.forEach((ch, i) => {
+    if (/\s/.test(ch)) {
+      space = out.length > 0;
+      return;
+    }
+    if (space) {
+      out.push(" ");
+      flags.push(true);
+      space = false;
+    }
+    out.push(ch);
+    flags.push(ctl[i] === true);
+  });
+  return { text: out.join(""), ctl: flags };
+};
 const MAX_MARK_CHARS = 800; // data-proof のかたまりがこれより長いときは、文に分けて、同じ引き先を付ける
 
 export function gatePolicy() {
   const p = JSON.parse(readFileSync(EXEC_POLICY, "utf8")).claim_gate;
   if (!p || !(p.min_sentence_chars > 0))
     throw new InputError("execution-policy.json に claim_gate が無い");
-  for (const k of ["interactive_tags", "interactive_roles"])
+  for (const k of ["interactive_tags", "interactive_roles", "interactive_attrs"])
     if (!Array.isArray(p[k]) || p[k].some((v) => typeof v !== "string"))
       throw new InputError(`execution-policy.json の claim_gate.${k} が文字列の配列でない`);
   return p;
@@ -208,7 +230,7 @@ const attrOf = (attrs, name) => {
 
 // ページの見える文を、かたまり（block）に分ける。-> [{ text, section, proof: <data-proof の要素の通し番号 or null>, refs, sample }]
 export function pageBlocks(html, interactive = null) {
-  const { interactive_tags: tags, interactive_roles: roles } = interactive ?? gatePolicy();
+  const { interactive_tags: tags, interactive_roles: roles, interactive_attrs: attrNames = [] } = interactive ?? gatePolicy();
   const body = html
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(
@@ -221,8 +243,10 @@ export function pageBlocks(html, interactive = null) {
   let cur = null,
     proofSeq = 0;
   const flush = () => {
-    if (cur && squash(cur.text))
-      blocks.push({ ...cur, text: squash(cur.text) });
+    if (cur) {
+      const sq = squashFlagged(cur.text, cur.ctl);
+      if (sq.text) blocks.push({ ...cur, text: sq.text, ctl: sq.ctl });
+    }
     cur = null;
   };
   const ctx = () => {
@@ -242,9 +266,11 @@ export function pageBlocks(html, interactive = null) {
       if (stack.some((e) => e.hidden)) continue;
       const c = ctx();
       if (cur && cur.proof !== c.proof) flush();
-      cur ??= { text: "", ...c };
+      cur ??= { text: "", ctl: [], ...c };
       cur.interactive = cur.interactive && c.interactive; // a label is a block whose every word sits inside a control
-      cur.text += decode(m[4]);
+      const piece = decode(m[4]);
+      cur.text += piece;
+      for (const _ of piece) cur.ctl.push(c.interactive); // per character: a control's words stay marked when it shares a block with other text
       continue;
     }
     const close = m[1] === "/",
@@ -266,7 +292,9 @@ export function pageBlocks(html, interactive = null) {
       refs,
       sample: attrOf(attrs, "data-sample") !== null,
       interactive:
-        tags.includes(tag) || roles.includes((attrOf(attrs, "role") ?? "").toLowerCase()),
+        tags.includes(tag) ||
+        roles.includes((attrOf(attrs, "role") ?? "").toLowerCase()) ||
+        attrNames.some((a) => attrOf(attrs, a) !== null),
       hidden:
         attrOf(attrs, "hidden") !== null ||
         attrOf(attrs, "aria-hidden") === "true",
@@ -276,11 +304,26 @@ export function pageBlocks(html, interactive = null) {
   return blocks;
 }
 
-const sentencesOf = (text) =>
-  text
-    .split(/(?<=[。！？!?])\s*/)
-    .map(squash)
-    .filter(Boolean);
+// Splits squashed text after each sentence-ending mark, the flags following. -> [{ text, ctl }]
+const sentencesFlagged = (text, ctl) => {
+  const chars = Array.from(text);
+  const out = [];
+  let from = 0;
+  const cut = (to) => {
+    const part = squashFlagged(chars.slice(from, to).join(""), ctl.slice(from, to));
+    if (part.text) out.push(part);
+    from = to;
+  };
+  chars.forEach((ch, i) => {
+    if (/[。！？!?]/.test(ch)) cut(i + 1);
+  });
+  cut(chars.length);
+  return out;
+};
+
+// The words of a sentence that sit outside every control. A sentence with none is a label (a button's or a link's text).
+const outsideControls = (text, ctl) =>
+  squash(Array.from(text).filter((_, i) => ctl[i] !== true).join(""));
 
 // -> claim set の items（kind: sentence）。引き先の中身は付けない（resolve が付ける）。
 export function pageItems(html, minChars) {
@@ -293,12 +336,12 @@ export function pageItems(html, minChars) {
     );
   const items = [],
     seen = new Set();
-  const add = (text, b, refs) => {
-    const t = squash(text);
+  const add = ({ text: t, ctl }, b, refs) => {
     if ([...t].length < minChars) return;
     const key = `${b.section}\u0000${t}\u0000${refs.join(" ")}`;
     if (seen.has(key)) return;
     seen.add(key);
+    const outside = outsideControls(t, ctl);
     items.push({
       id: `${b.section ?? "page"}/s-${sha8(t + refs.join(" "))}`,
       kind: "sentence",
@@ -306,24 +349,28 @@ export function pageItems(html, minChars) {
       section: b.section,
       section_text: sectionText.get(b.section) ?? "",
       marks: { proof: refs.length > 0, sample: b.sample },
-      interactive: b.interactive === true,
+      // A control's words are not what the offer / claim questions read. `interactive`: every word is inside a control (a label).
+      // `text_outside_controls`: the words that are not, kept only when it differs from `text` (a link beside other text).
+      interactive: outside === "",
+      ...(outside !== t ? { text_outside_controls: outside } : {}),
       sources: refs.map((ref) => ({ ref })),
     });
   };
   const marked = new Map();
   for (const b of blocks) {
     if (b.proof === null) {
-      for (const s of sentencesOf(b.text)) add(s, b, []);
+      for (const s of sentencesFlagged(b.text, b.ctl)) add(s, b, []);
       continue;
     }
-    if (!marked.has(b.proof)) marked.set(b.proof, { ...b, parts: [] });
-    marked.get(b.proof).parts.push(b.text);
-    marked.get(b.proof).interactive &&= b.interactive;
+    if (!marked.has(b.proof)) marked.set(b.proof, { ...b, parts: [], flags: [] });
+    const m = marked.get(b.proof);
+    m.parts.push(b.text);
+    m.flags.push(b.ctl);
   }
   for (const m of marked.values()) {
-    const whole = squash(m.parts.join(" "));
-    if ([...whole].length <= MAX_MARK_CHARS) add(whole, m, m.refs);
-    else for (const s of sentencesOf(whole)) add(s, m, m.refs);
+    const joined = squashFlagged(m.parts.join(" "), m.flags.flatMap((f, n) => (n ? [true, ...f] : f)));
+    if ([...joined.text].length <= MAX_MARK_CHARS) add(joined, m, m.refs);
+    else for (const s of sentencesFlagged(joined.text, joined.ctl)) add(s, m, m.refs);
   }
   return items;
 }

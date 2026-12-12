@@ -14,7 +14,8 @@
         "nonce": { "type": "string" },
         "detail": { "type": "string" },
         "images": { "type": "object", "additionalProperties": { "type": "string" }, "$comment": "画像の名前ごとに、その画像の下の帯に描いてある確認の文字。渡した画像の全部の分が要る（1 枚でも欠けるか違えば、その返事は数えない）。" },
-        "not_opened": { "type": "array", "items": { "type": "string" }, "$comment": "開けなかった・見なかった画像の名前。1 つでもあれば、その返事は数えない。" }
+        "not_opened": { "type": "array", "items": { "type": "string" }, "$comment": "開けなかった・見なかった画像の名前。1 つでもあれば、その返事は数えない。" },
+        "prompt_sha256": { "type": "string", "$comment": "自分の作業フォルダの prompt.md の sha256（64 桁の 16 進）。`shasum -a 256 <folder>/prompt.md`（無ければ `sha256sum`）の出力を写す。brief が書いた値と違う・無い返事は数えない（頼む文を読んだ証拠）。" }
       }
     },
     "scores": {

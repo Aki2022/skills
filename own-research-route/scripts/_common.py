@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -17,6 +18,35 @@ def legacy_warning(work: Path) -> str | None:
     if (Path(work) / LEGACY_REPORT).exists():
         return f"作業フォルダの {LEGACY_REPORT} は旧い配置の名前。読まずに無視する（vault の調査報告書と同じ中身なら消してよい）"
     return None
+
+
+DRAFT_MARKER_HEAD = b"<!-- own-research-route:draft"
+_DRAFT_MARKER = re.compile(rb"^<!-- own-research-route:draft base=([0-9a-f]{64}) -->\n")
+
+
+class DraftMarkerError(ValueError):
+    pass
+
+
+def draft_bytes(base: str | None, body: bytes) -> bytes:
+    """ドラフトの中身。base（checkout 時の vault の調査報告書の sha256）があれば先頭 1 行にマーカーを付ける。"""
+    if base is None:
+        return body
+    return b"<!-- own-research-route:draft base=" + base.encode("ascii") + b" -->\n" + body
+
+
+def split_draft(data: bytes) -> tuple[str | None, bytes]:
+    """ドラフトを (base または None, マーカー行を除いた本文) に分ける。ドラフトを読む道具はすべてこれを通す。
+    マーカーが無ければ (None, data)。形が違うマーカー（16 進でない・1 行目以外・余分な文字）は DraftMarkerError。"""
+    m = _DRAFT_MARKER.match(data)
+    if m:
+        body = data[m.end():]
+        if body.startswith(DRAFT_MARKER_HEAD) or b"\n" + DRAFT_MARKER_HEAD in body:
+            raise DraftMarkerError("マーカーが 2 つ以上ある、または 1 行目以外にもある")
+        return m.group(1).decode("ascii"), body
+    if data.startswith(DRAFT_MARKER_HEAD) or b"\n" + DRAFT_MARKER_HEAD in data or b"own-research-route:draft base" in data.split(b"\n", 1)[0]:
+        raise DraftMarkerError("先頭のマーカー行の形が違う（<!-- own-research-route:draft base=<小文字 64 桁の 16 進> --> でなければならない）か、1 行目以外にマーカーがある")
+    return None, data
 
 
 def sha256_bytes(data: bytes) -> str:

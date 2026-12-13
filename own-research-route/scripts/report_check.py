@@ -23,7 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _frontmatter  # noqa: E402
 import locations  # noqa: E402
-from _common import DRAFT_NAME, legacy_warning  # noqa: E402
+from _common import DRAFT_NAME, legacy_warning, split_draft  # noqa: E402
 
 PUBLISH_MAP = "publish-map.json"
 CLAIM_COLUMNS = ["主張", "状態", "根拠", "引用"]
@@ -191,7 +191,8 @@ def main(argv: list[str] | None = None) -> int:
         if not mp.is_file():
             raise locations.LocationError(f"{PUBLISH_MAP} が無い。先に publish.py {args.topic} --plan を実行する: {mp}")
         entries = json.loads(mp.read_text(encoding="utf-8"))["entries"]
-        res = check_report(report.read_text(encoding="utf-8"), args.topic, entries, work, allow_no_confirmed=args.allow_no_confirmed)
+        text = split_draft(report.read_bytes())[1].decode("utf-8") if report == draft else report.read_text(encoding="utf-8")  # マーカー行は検査しない
+        res = check_report(text, args.topic, entries, work, allow_no_confirmed=args.allow_no_confirmed)
     except locations.LocationError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

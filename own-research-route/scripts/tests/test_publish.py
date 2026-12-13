@@ -12,6 +12,7 @@ import sys
 
 import pytest
 
+from _common import draft_bytes, split_draft
 from conftest import A_BODY, B_TXT, G_BODY, SCRIPTS, TOPIC, fake_scanner, make_data_root, ok_row, report_md, sha, standard_work
 import locations
 import publish
@@ -45,7 +46,8 @@ def load_map(env):
 def redraft(env, text):
     """the documented way to edit after a publish: checkout (copy the vault report to the draft), then change the draft."""
     publish.checkout(TOPIC, env["loc"])
-    (env["work"] / "report.draft.md").write_text(text, encoding="utf-8")
+    base, _ = split_draft((env["work"] / "report.draft.md").read_bytes())
+    (env["work"] / "report.draft.md").write_bytes(draft_bytes(base, text.encode("utf-8")))  # keep the marker, change the body
 
 
 def entry(env, file):
@@ -396,12 +398,20 @@ def test_a_successful_publish_removes_the_draft_and_forgets_its_base(env):
     assert DRAFT not in vault_files(env) and not any(DRAFT in f for f in vault_files(env))
 
 
-def test_checkout_copies_the_vault_report_to_the_draft_and_records_its_digest_as_the_base(env):
+def draft_parts(env):
+    return split_draft(draft(env).read_bytes())
+
+
+def test_checkout_writes_a_marker_line_with_the_vault_digest_then_the_vault_report_unchanged(env):
     go(env)
     res = publish.checkout(TOPIC, env["loc"])
     assert res.created
-    assert draft(env).read_bytes() == vault_report(env).read_bytes()
-    assert load_map(env)["draft_base"] == sha(vault_report(env).read_bytes())
+    raw = draft(env).read_bytes()
+    first, rest = raw.split(b"\n", 1)
+    assert first == f"<!-- own-research-route:draft base={sha(vault_report(env).read_bytes())} -->".encode()
+    assert rest == vault_report(env).read_bytes()
+    assert draft_parts(env) == (sha(vault_report(env).read_bytes()), vault_report(env).read_bytes())
+    assert "draft_base" not in load_map(env)  # the base lives in the draft, not in the map
 
 
 def test_checkout_without_a_vault_report_stops_and_creates_no_draft(env):
@@ -414,15 +424,16 @@ def test_checkout_without_a_vault_report_stops_and_creates_no_draft(env):
 def test_checkout_with_an_identical_draft_says_so_and_succeeds(env):
     go(env)
     publish.checkout(TOPIC, env["loc"])
+    before = draft(env).read_bytes()
     res = publish.checkout(TOPIC, env["loc"])
     assert not res.created and "同じ" in res.message
-    assert draft(env).read_bytes() == vault_report(env).read_bytes()
+    assert draft(env).read_bytes() == before
 
 
 def test_checkout_never_overwrites_a_different_draft(env):
     go(env)
     publish.checkout(TOPIC, env["loc"])
-    draft(env).write_text(report_md().replace("まとめ。", "書きかけのまとめ。"), encoding="utf-8")
+    draft(env).write_text(draft(env).read_text(encoding="utf-8").replace("まとめ。", "書きかけのまとめ。"), encoding="utf-8")
     mine = draft(env).read_bytes()
     with pytest.raises(publish.PublishError, match="ドラフト"):
         publish.checkout(TOPIC, env["loc"])
@@ -469,10 +480,9 @@ def test_a_draft_written_by_hand_while_a_vault_report_exists_stops(env):
     assert vault_report(env).read_bytes() == before and draft(env).exists()
 
 
-def test_a_first_draft_without_a_vault_report_records_base_none_in_the_plan_and_publishes(env):
+def test_a_first_draft_without_a_marker_and_without_a_vault_report_is_published(env):
     go(env, plan=True)
-    m = load_map(env)
-    assert "draft_base" in m and m["draft_base"] is None
+    assert "draft_base" not in load_map(env)
     assert not env["vault"].exists()
     go(env)
     assert vault_report(env).is_file() and not draft(env).exists()
@@ -510,6 +520,136 @@ def test_a_report_check_failure_keeps_the_draft_and_leaves_the_vault_report_unch
     with pytest.raises(publish.PublishError, match="引用"):
         go(env)
     assert vault_report(env).read_bytes() == before and draft(env).read_bytes() == mine
+
+
+# --- the base is bound to the draft itself (first-line marker) ------------------------------------------------
+
+MARK = "<!-- own-research-route:draft base={} -->"
+
+
+def test_regression_a_rewritten_draft_without_the_marker_cannot_overwrite_the_vault_report(env):
+    """the hole: checkout, delete the draft by hand, write a new one from scratch, publish -> must stop."""
+    go(env)
+    publish.checkout(TOPIC, env["loc"])
+    draft(env).unlink()
+    draft(env).write_text(report_md().replace("まとめ。", "ゼロから書き直したまとめ。"), encoding="utf-8")
+    before = vault_report(env).read_bytes()
+    with pytest.raises(publish.PublishError, match="checkout"):
+        go(env)
+    assert vault_report(env).read_bytes() == before and draft(env).exists()
+
+
+def test_a_marker_whose_base_matches_the_current_vault_report_publishes_and_the_marker_never_reaches_the_vault(env):
+    go(env)
+    redraft(env, report_md().replace("まとめ。", "マーカー付きのまとめ。"))
+    go(env)
+    out = vault_report(env).read_bytes()
+    assert b"own-research-route:draft" not in out
+    assert out == report_md().replace("まとめ。", "マーカー付きのまとめ。").encode("utf-8")
+    assert not draft(env).exists()
+
+
+def test_a_marker_with_a_stale_base_stops(env):
+    go(env)
+    publish.checkout(TOPIC, env["loc"])
+    human_edit_vault(env)
+    before = vault_report(env).read_bytes()
+    with pytest.raises(publish.PublishError, match="変わった"):
+        go(env)
+    assert vault_report(env).read_bytes() == before
+
+
+def test_a_marker_but_the_vault_report_is_gone_stops(env):
+    go(env)
+    publish.checkout(TOPIC, env["loc"])
+    vault_report(env).unlink()
+    with pytest.raises(publish.PublishError, match="vault の調査報告書が無い|無くなった"):
+        go(env)
+    assert not vault_report(env).exists() and draft(env).exists()
+
+
+@pytest.mark.parametrize(
+    "first_line",
+    [
+        "<!-- own-research-route:draft base=abc -->",  # bad hex (too short)
+        "<!-- own-research-route:draft base=" + "G" * 64 + " -->",  # not hex
+        "<!-- own-research-route:draft base=" + "A" * 64 + " -->",  # upper case
+        "<!-- own-research-route:draft base=" + "a" * 64 + " --> trailing",  # wrong shape
+        "<!-- own-research-route:draft -->",  # no base
+        "<!--own-research-route:draft base=" + "a" * 64 + " -->",  # wrong spacing
+    ],
+)
+def test_a_malformed_marker_stops_and_is_never_published_as_text(env, first_line):
+    draft(env).write_text(first_line + "\n" + report_md(), encoding="utf-8")
+    with pytest.raises(publish.PublishError, match="マーカー"):
+        go(env)
+    assert vault_files(env) == [] and draft(env).exists()
+
+
+def test_a_marker_that_is_not_on_line_one_stops(env):
+    draft(env).write_text(report_md() + "\n" + MARK.format("a" * 64) + "\n", encoding="utf-8")
+    with pytest.raises(publish.PublishError, match="マーカー"):
+        go(env)
+    assert vault_files(env) == []
+
+
+def test_a_marker_after_a_blank_first_line_stops(env):
+    draft(env).write_text("\n" + MARK.format("a" * 64) + "\n" + report_md(), encoding="utf-8")
+    with pytest.raises(publish.PublishError, match="マーカー"):
+        go(env)
+    assert vault_files(env) == []
+
+
+def test_a_second_marker_line_below_a_valid_one_stops(env):
+    go(env)
+    publish.checkout(TOPIC, env["loc"])
+    draft(env).write_bytes(draft(env).read_bytes() + b"\n" + MARK.format("b" * 64).encode() + b"\n")
+    before = vault_report(env).read_bytes()
+    with pytest.raises(publish.PublishError, match="マーカー"):
+        go(env)
+    assert vault_report(env).read_bytes() == before
+
+
+def test_plan_stops_on_a_malformed_marker_too(env):
+    draft(env).write_text("<!-- own-research-route:draft base=zz -->\n" + report_md(), encoding="utf-8")
+    with pytest.raises(publish.PublishError, match="マーカー"):
+        go(env, plan=True)
+
+
+def test_plan_and_checks_use_the_draft_body_without_the_marker(env):
+    go(env)
+    redraft(env, report_md())
+    go(env, plan=True)
+    assert entry(env, f"{TOPIC}.md")["sha256"] == sha(report_md().encode("utf-8"))  # the body, not marker+body
+    assert not (env["vault"] / "report.draft.md").exists()
+
+
+def test_checkout_stops_on_a_draft_with_a_malformed_marker_and_does_not_overwrite_it(env):
+    go(env)
+    draft(env).write_text("<!-- own-research-route:draft base=zz -->\n" + report_md(), encoding="utf-8")
+    mine = draft(env).read_bytes()
+    with pytest.raises(publish.PublishError, match="マーカー"):
+        publish.checkout(TOPIC, env["loc"])
+    assert draft(env).read_bytes() == mine
+
+
+def test_checkout_of_a_same_body_draft_with_a_stale_marker_stops_without_overwriting(env):
+    go(env)
+    publish.checkout(TOPIC, env["loc"])
+    draft(env).write_bytes(draft_bytes("f" * 64, vault_report(env).read_bytes()))  # same body, wrong base
+    mine = draft(env).read_bytes()
+    with pytest.raises(publish.PublishError, match="ドラフト"):
+        publish.checkout(TOPIC, env["loc"])
+    assert draft(env).read_bytes() == mine
+
+
+def test_checkout_of_a_same_body_draft_without_a_marker_stops_without_overwriting(env):
+    go(env)
+    draft(env).write_bytes(vault_report(env).read_bytes())
+    mine = draft(env).read_bytes()
+    with pytest.raises(publish.PublishError, match="ドラフト"):
+        publish.checkout(TOPIC, env["loc"])
+    assert draft(env).read_bytes() == mine
 
 
 # --- no draft: a sources-only publish -------------------------------------------------------------------
@@ -565,12 +705,15 @@ def test_plan_reads_the_draft_when_present_and_otherwise_the_vault_report_and_ne
     assert "draft_base" not in load_map(env)
 
 
-def test_plan_with_a_checked_out_draft_keeps_its_base(env):
+def test_an_old_map_that_still_has_draft_base_is_read_without_using_it_and_the_key_disappears(env):
     go(env)
-    publish.checkout(TOPIC, env["loc"])
-    base = load_map(env)["draft_base"]
-    go(env, plan=True)
-    assert load_map(env)["draft_base"] == base
+    m = load_map(env)
+    m["draft_base"] = "0" * 64  # a stale key from the previous layout
+    (env["work"] / "publish-map.json").write_text(json.dumps(m), encoding="utf-8")
+    redraft(env, report_md().replace("まとめ。", "新しいまとめ。"))
+    go(env)  # the marker in the draft decides, not the map
+    assert "新しいまとめ。" in vault_report(env).read_text(encoding="utf-8")
+    assert "draft_base" not in load_map(env)
 
 
 def test_a_legacy_report_md_is_never_read_warned_about_and_not_deleted(env):
@@ -698,7 +841,7 @@ def test_cli_checkout_then_publish_cycle_and_exit_codes(env):
     assert not draft(env).exists()
     r = run_cli(env, "--checkout", scanner=False)
     assert r.returncode == 0, r.stderr
-    assert draft(env).read_bytes() == vault_report(env).read_bytes()
+    assert draft_parts(env)[1] == vault_report(env).read_bytes()
     r = run_cli(env, "--checkout", scanner=False)  # identical draft: say so, exit 0
     assert r.returncode == 0 and "同じ" in r.stdout
     draft(env).write_text(draft(env).read_text(encoding="utf-8").replace("結果。", "結果を足した。"), encoding="utf-8")

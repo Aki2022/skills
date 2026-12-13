@@ -1,7 +1,7 @@
 # 調査報告書（`<work>/report.draft.md` → vault の `<topic>.md`）の形
 
 話題ごとに 1 枚。持続するのは vault の `<topic>.md` だけ（正）。初回は作業フォルダの `report.draft.md` にこの形で書き、`publish.py` が `<topic>.md` として出すとドラフトは消える。
-2 回目以降は `publish.py <topic> --checkout` で vault の報告書をドラフトへ写してから直す。書くのは調査を止めたあと。
+2 回目以降は `publish.py <topic> --checkout` で vault の報告書をドラフトへ写してから直す（ドラフトの 1 行目の `<!-- own-research-route:draft base=... -->` は消さない。マーカーの無いドラフトは初回の公開だけ受け付ける。マーカーは出すときに除かれる）。書くのは調査を止めたあと。
 検査は `scripts/report_check.py`。`<...>` を埋める。参照と資料パスの表は `scripts/refs_table.py` の出力を貼る（手で写さない）。
 
 ````markdown

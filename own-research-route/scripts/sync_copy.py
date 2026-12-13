@@ -9,7 +9,7 @@
 状態と終了コード: 0 最新（作った・書き直したときも 0）／1 失敗／3 先に聞く（公開・判定不能・共同作業者あり。--approved が push 先と完全一致なら進む）／
 10 古い（--check のみ。通常は書き直す）／11 repo で直接直されている（上書きしない）／12 写しが無い（--check のみ）／13 印の無い同名のファイルがある（上書きしない）／
 14 --add-repo でドラフト（作業フォルダの report.draft.md）の repos に足した（再公開が要る）。
---add-repo は、ドラフトが無ければ publish.py の checkout をしてから、ドラフトだけを直す。vault の調査報告書は直さない（vault の報告書が既にその repo を
+--add-repo は、ドラフトが無ければ publish.py の checkout をしてから、ドラフトの本文だけを直す（1 行目のマーカーは保つ）。vault の調査報告書は直さない（vault の報告書が既にその repo を
 載せていればドラフトも作らず 0）。標準ライブラリだけ。
 """
 
@@ -29,7 +29,7 @@ import _frontmatter  # noqa: E402
 import locations  # noqa: E402
 import publish  # noqa: E402
 import repo_policy  # noqa: E402
-from _common import DRAFT_NAME, atomic_write_text, sha256_bytes  # noqa: E402
+from _common import DRAFT_NAME, atomic_write_bytes, atomic_write_text, draft_bytes, sha256_bytes, split_draft  # noqa: E402
 from topic_lock import LockError, TopicLock  # noqa: E402
 
 OK, ERROR, ASK_FIRST, STALE, EDITED, MISSING, FOREIGN, REPUBLISH = 0, 1, 3, 10, 11, 12, 13, 14
@@ -242,13 +242,13 @@ def _add_repo(topic: str, work: Path, vault: Path, repo_name: str) -> Result:
             except publish.PublishError as exc:
                 return Result(ERROR, f"ドラフトを checkout できない: {exc}")
         try:
-            text = draft.read_text(encoding="utf-8")
-            new, changed = _frontmatter.add_to_list(text, "repos", repo_name)
-        except (OSError, ValueError) as exc:
+            base, body = split_draft(draft.read_bytes())  # マーカー行は本文に含めない（1 行目に残す）
+            new, changed = _frontmatter.add_to_list(body.decode("utf-8"), "repos", repo_name)
+        except (OSError, ValueError) as exc:  # DraftMarkerError・UnicodeDecodeError は ValueError
             return Result(ERROR, f"ドラフトの repos を直せない: {exc}")
         if not changed:
             return Result(OK, f"ドラフトの repos に {repo_name} は既にある（変更なし）")
-        atomic_write_text(draft, new)
+        atomic_write_bytes(draft, draft_bytes(base, new.encode("utf-8")))
     return Result(REPUBLISH, f"ドラフト（{DRAFT_NAME}）の repos に {repo_name} を足した。vault の調査報告書は変えていない。publish.py {topic} で再公開してから同期する")
 
 

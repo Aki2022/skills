@@ -66,7 +66,7 @@ def make_data_root(tmp_path, *, marker=True, attachments=True, vault=True):
     return root
 
 
-def make_work(root, files=None, rows=None, topic=TOPIC, report=None):
+def make_work(root, files=None, rows=None, topic=TOPIC, draft=None):
     """作業フォルダ <root>/attachments/research/<topic>/ に sources/ と fetch-log.jsonl を作る。"""
     work = root / "attachments" / "research" / topic
     (work / "sources").mkdir(parents=True)
@@ -76,8 +76,8 @@ def make_work(root, files=None, rows=None, topic=TOPIC, report=None):
         (work / "fetch-log.jsonl").write_text(
             "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8"
         )
-    if report is not None:
-        (work / "report.md").write_text(report, encoding="utf-8")
+    if draft is not None:
+        (work / "report.draft.md").write_text(draft, encoding="utf-8")
     return work
 
 
@@ -108,7 +108,7 @@ G_BODY = b"# Generated report\n\ngenerated text.\n"
 
 
 def report_md(topic=TOPIC, claims=None, extra="", repos="[]", front=None, kind="research-report"):
-    """検査を通る調査報告書（作業フォルダの report.md）の文面。claims は (主張, 状態, 根拠, 引用) の並び。"""
+    """検査を通る調査報告書（作業フォルダの report.draft.md、または vault の報告書）の文面。claims は (主張, 状態, 根拠, 引用) の並び。"""
     if claims is None:
         claims = [("alpha は本文にある", "確認済み", f"{topic}#1", "alpha body text")]
     rows = "\n".join(f"| {c} | {s} | {sid} | {q} |" for c, s, sid, q in claims)
@@ -126,7 +126,7 @@ def report_md(topic=TOPIC, claims=None, extra="", repos="[]", front=None, kind="
     )
 
 
-def standard_work(tmp_path, root, *, report=None, extra_files=None, extra_rows=None, topic=TOPIC):
+def standard_work(tmp_path, root, *, draft=None, extra_files=None, extra_rows=None, topic=TOPIC):
     """a.md（原文）・b.txt+b.pdf（PDF の本文）・gemini-report-x.md（生成レポート）を持つ作業フォルダ。"""
     files = {"a.md": A_BODY, "b.txt": B_TXT, "b.pdf": b"%PDF-1.4 binary", "gemini-report-x.md": G_BODY}
     files.update(extra_files or {})
@@ -135,4 +135,4 @@ def standard_work(tmp_path, root, *, report=None, extra_files=None, extra_rows=N
         ok_row("b", "b.txt", B_TXT, url="https://example.com/b.pdf"),
         ok_row("gemini-report-x", "gemini-report-x.md", G_BODY, url="", via="user-browser"),
     ] + list(extra_rows or [])
-    return make_work(root, files=files, rows=rows, topic=topic, report=report if report is not None else report_md(topic))
+    return make_work(root, files=files, rows=rows, topic=topic, draft=draft if draft is not None else report_md(topic))

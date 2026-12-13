@@ -42,6 +42,12 @@ def load_map(env):
     return json.loads((env["work"] / "publish-map.json").read_text(encoding="utf-8"))
 
 
+def redraft(env, text):
+    """the documented way to edit after a publish: checkout (copy the vault report to the draft), then change the draft."""
+    publish.checkout(TOPIC, env["loc"])
+    (env["work"] / "report.draft.md").write_text(text, encoding="utf-8")
+
+
 def entry(env, file):
     return next(e for e in load_map(env)["entries"] if e["file"] == file)
 
@@ -54,7 +60,7 @@ def test_publishes_the_allowlisted_kinds_byte_for_byte(env):
     assert (env["vault"] / "sources" / "a.md").read_bytes() == A_BODY
     assert (env["vault"] / "sources" / "b.pdf-text.md").read_bytes() == B_TXT  # promoted from .txt without changing a byte
     assert (env["vault"] / "sources" / "gemini-report-x.md").read_bytes() == G_BODY
-    assert (env["vault"] / f"{TOPIC}.md").read_bytes() == (env["work"] / "report.md").read_bytes()
+    assert (env["vault"] / f"{TOPIC}.md").read_bytes() == report_md().encode("utf-8")  # the draft, byte for byte
 
 
 def test_never_publishes_intermediate_or_non_text_files(env):
@@ -73,7 +79,7 @@ def test_txt_without_a_sibling_pdf_is_not_published(env):
     (env["work"] / "sources" / "c.txt").write_bytes(body)
     with (env["work"] / "fetch-log.jsonl").open("a", encoding="utf-8") as f:
         f.write(json.dumps(ok_row("c", "c.txt", body)) + "\n")
-    (env["work"] / "report.md").write_text(report_md(extra="- sources/c.txt は vault に出していない\n"), encoding="utf-8")
+    (env["work"] / "report.draft.md").write_text(report_md(extra="- sources/c.txt は vault に出していない\n"), encoding="utf-8")
     go(env)
     assert "sources/c.pdf-text.md" not in vault_files(env) and "sources/c.txt" not in vault_files(env)
     e = entry(env, "sources/c.txt")
@@ -110,7 +116,7 @@ def test_source_without_an_ok_row_blocks_the_publish(env):
 
 def test_scanner_hit_is_withheld_and_listed_not_published(env):
     env["scanner"] = fake_scanner(env["tmp"], deny=["alpha body"])
-    (env["work"] / "report.md").write_text(
+    (env["work"] / "report.draft.md").write_text(
         report_md(claims=[("b の主張", "確認済み", f"{TOPIC}#2", "pdf text about beta")], extra="- a.md は vault に出していない\n"), encoding="utf-8"
     )
     res = go(env)
@@ -149,7 +155,7 @@ def test_first_line_triple_dash_is_withheld(env):
     (env["work"] / "sources" / "fm.md").write_bytes(body)
     with (env["work"] / "fetch-log.jsonl").open("a", encoding="utf-8") as f:
         f.write(json.dumps(ok_row("fm", "fm.md", body)) + "\n")
-    (env["work"] / "report.md").write_text(report_md(extra="- fm.md は vault に出していない\n"), encoding="utf-8")
+    (env["work"] / "report.draft.md").write_text(report_md(extra="- fm.md は vault に出していない\n"), encoding="utf-8")
     go(env)
     e = entry(env, "sources/fm.md")
     assert e["status"] == "withheld" and e["reason"] == "frontmatter-start"
@@ -161,7 +167,7 @@ def test_leading_frontmatter_with_project_key_is_withheld_with_its_own_reason(en
     (env["work"] / "sources" / "pj.md").write_bytes(body)
     with (env["work"] / "fetch-log.jsonl").open("a", encoding="utf-8") as f:
         f.write(json.dumps(ok_row("pj", "pj.md", body)) + "\n")
-    (env["work"] / "report.md").write_text(report_md(extra="- pj.md は vault に出していない\n"), encoding="utf-8")
+    (env["work"] / "report.draft.md").write_text(report_md(extra="- pj.md は vault に出していない\n"), encoding="utf-8")
     go(env)
     assert entry(env, "sources/pj.md")["reason"] == "frontmatter-project"
 
@@ -187,7 +193,7 @@ def test_a_single_horizontal_rule_is_not_even_a_warning(env):
 
 
 def test_report_with_a_project_frontmatter_key_stops_the_run(env):
-    (env["work"] / "report.md").write_text(report_md(front={"project": "[[x]]"}), encoding="utf-8")
+    (env["work"] / "report.draft.md").write_text(report_md(front={"project": "[[x]]"}), encoding="utf-8")
     with pytest.raises(publish.PublishError, match="project"):
         go(env)
     assert vault_files(env) == []
@@ -203,7 +209,7 @@ def _add_user_browser_source(env, name="ub.md", body=b"user supplied page\n"):
 
 def test_user_browser_source_is_withheld_ask_first_but_generated_report_is_not(env):
     _add_user_browser_source(env)
-    (env["work"] / "report.md").write_text(report_md(extra="- ub.md は vault に出していない\n"), encoding="utf-8")
+    (env["work"] / "report.draft.md").write_text(report_md(extra="- ub.md は vault に出していない\n"), encoding="utf-8")
     go(env)
     e = entry(env, "sources/ub.md")
     assert e["status"] == "withheld" and e["reason"] == "ask-first"
@@ -217,10 +223,10 @@ def test_release_publishes_an_ask_first_source(env):
 
 
 def test_hold_withholds_a_named_file_and_release_lifts_it(env):
-    (env["work"] / "report.md").write_text(report_md(extra="- a.md は vault に出していない\n", claims=[("b", "確認済み", f"{TOPIC}#2", "pdf text about beta")]), encoding="utf-8")
+    (env["work"] / "report.draft.md").write_text(report_md(extra="- a.md は vault に出していない\n", claims=[("b", "確認済み", f"{TOPIC}#2", "pdf text about beta")]), encoding="utf-8")
     go(env, hold=["a.md"])
     assert entry(env, "sources/a.md")["reason"] == "ask-first" and "sources/a.md" not in vault_files(env)
-    (env["work"] / "report.md").write_text(report_md(), encoding="utf-8")
+    redraft(env, report_md())
     go(env, hold=["a.md"], release=["a.md"])
     assert "sources/a.md" in vault_files(env)
 
@@ -247,9 +253,9 @@ def test_publish_map_describes_every_candidate(env):
     b = by_file["sources/b.txt"]
     assert b["kind"] == "PDF の本文" and b["vault_path"] == "sources/b.pdf-text.md" and b["original_url"] == "https://example.com/b.pdf"
     assert by_file["sources/gemini-report-x.md"]["kind"] == "生成レポート"
-    r = by_file["report.md"]
+    r = by_file[f"{TOPIC}.md"]
     assert r["kind"] == "調査報告書" and r["vault_path"] == f"{TOPIC}.md" and r["source_id"] is None and r["status"] == "published"
-    assert m["report_digest"] == sha((env["work"] / "report.md").read_bytes())
+    assert m["report_digest"] == sha((env["vault"] / f"{TOPIC}.md").read_bytes())
 
 
 def test_source_ids_are_stable_across_reruns_and_new_files_are_appended(env):
@@ -365,36 +371,230 @@ def test_rerun_with_unchanged_inputs_changes_nothing(env):
     assert res.placed == []
 
 
-def test_changed_work_report_updates_the_vault_report_when_the_vault_copy_is_untouched(env):
+# --- one persistent report: the vault copy. The work folder only holds a transient draft ----------------
+
+DRAFT = "report.draft.md"
+
+
+def vault_report(env):
+    return env["vault"] / f"{TOPIC}.md"
+
+
+def draft(env):
+    return env["work"] / DRAFT
+
+
+def human_edit_vault(env, old="まとめ。", new="人が Obsidian で直したまとめ。"):
+    vault_report(env).write_text(vault_report(env).read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+
+
+def test_a_successful_publish_removes_the_draft_and_forgets_its_base(env):
+    assert draft(env).is_file()
+    go(env)
+    assert not draft(env).exists()
+    assert "draft_base" not in load_map(env)
+    assert DRAFT not in vault_files(env) and not any(DRAFT in f for f in vault_files(env))
+
+
+def test_checkout_copies_the_vault_report_to_the_draft_and_records_its_digest_as_the_base(env):
+    go(env)
+    res = publish.checkout(TOPIC, env["loc"])
+    assert res.created
+    assert draft(env).read_bytes() == vault_report(env).read_bytes()
+    assert load_map(env)["draft_base"] == sha(vault_report(env).read_bytes())
+
+
+def test_checkout_without_a_vault_report_stops_and_creates_no_draft(env):
+    draft(env).unlink()
+    with pytest.raises(publish.PublishError, match="テンプレート|report-template"):
+        publish.checkout(TOPIC, env["loc"])
+    assert not draft(env).exists()
+
+
+def test_checkout_with_an_identical_draft_says_so_and_succeeds(env):
+    go(env)
+    publish.checkout(TOPIC, env["loc"])
+    res = publish.checkout(TOPIC, env["loc"])
+    assert not res.created and "同じ" in res.message
+    assert draft(env).read_bytes() == vault_report(env).read_bytes()
+
+
+def test_checkout_never_overwrites_a_different_draft(env):
+    go(env)
+    publish.checkout(TOPIC, env["loc"])
+    draft(env).write_text(report_md().replace("まとめ。", "書きかけのまとめ。"), encoding="utf-8")
+    mine = draft(env).read_bytes()
+    with pytest.raises(publish.PublishError, match="ドラフト"):
+        publish.checkout(TOPIC, env["loc"])
+    assert draft(env).read_bytes() == mine
+
+
+def test_edit_cycle_checkout_edit_publish_updates_the_vault_report_and_removes_the_draft(env):
     go(env)
     new = report_md().replace("まとめ。", "まとめを直した。")
-    (env["work"] / "report.md").write_text(new, encoding="utf-8")
+    redraft(env, new)
     go(env)
-    assert (env["vault"] / f"{TOPIC}.md").read_text(encoding="utf-8") == new
+    assert vault_report(env).read_text(encoding="utf-8") == new
+    assert not draft(env).exists()
 
 
-def test_human_edited_vault_report_is_never_overwritten(env):
+def test_a_human_edit_made_before_checkout_is_the_starting_point_and_publishes_fine(env):
     go(env)
-    vault_report = env["vault"] / f"{TOPIC}.md"
-    vault_report.write_text(vault_report.read_text(encoding="utf-8") + "\n人が Obsidian で足した一文。\n", encoding="utf-8")
-    edited = vault_report.read_bytes()
-    (env["work"] / "report.md").write_text(report_md().replace("まとめ。", "別のまとめ。"), encoding="utf-8")
-    with pytest.raises(publish.PublishError, match="人が直した"):
+    human_edit_vault(env)
+    publish.checkout(TOPIC, env["loc"])
+    assert "人が Obsidian で直したまとめ。" in draft(env).read_text(encoding="utf-8")
+    draft(env).write_text(draft(env).read_text(encoding="utf-8").replace("結果。", "結果を足した。"), encoding="utf-8")
+    go(env)
+    text = vault_report(env).read_text(encoding="utf-8")
+    assert "人が Obsidian で直したまとめ。" in text and "結果を足した。" in text
+
+
+def test_a_human_edit_made_after_checkout_stops_the_publish_and_keeps_both_files(env):
+    go(env)
+    publish.checkout(TOPIC, env["loc"])
+    draft(env).write_text(draft(env).read_text(encoding="utf-8").replace("結果。", "ドラフトの結果。"), encoding="utf-8")
+    human_edit_vault(env)
+    edited, mine = vault_report(env).read_bytes(), draft(env).read_bytes()
+    with pytest.raises(publish.PublishError, match="checkout"):
         go(env)
-    assert vault_report.read_bytes() == edited
+    assert vault_report(env).read_bytes() == edited and draft(env).read_bytes() == mine
 
 
-def test_an_unknown_vault_report_without_a_record_is_not_overwritten(env):
+def test_a_draft_written_by_hand_while_a_vault_report_exists_stops(env):
+    go(env)
+    draft(env).write_text(report_md().replace("まとめ。", "手で書いたまとめ。"), encoding="utf-8")
+    before = vault_report(env).read_bytes()
+    with pytest.raises(publish.PublishError, match="checkout"):
+        go(env)
+    assert vault_report(env).read_bytes() == before and draft(env).exists()
+
+
+def test_a_first_draft_without_a_vault_report_records_base_none_in_the_plan_and_publishes(env):
+    go(env, plan=True)
+    m = load_map(env)
+    assert "draft_base" in m and m["draft_base"] is None
+    assert not env["vault"].exists()
+    go(env)
+    assert vault_report(env).is_file() and not draft(env).exists()
+
+
+def test_a_vault_report_that_appears_after_a_first_draft_was_seen_stops_the_publish(env):
+    go(env, plan=True)
     env["vault"].mkdir(parents=True)
-    (env["vault"] / f"{TOPIC}.md").write_text("not written by this skill\n", encoding="utf-8")
-    with pytest.raises(publish.PublishError, match="人が直した"):
+    vault_report(env).write_text("someone created the report meanwhile\n", encoding="utf-8")
+    with pytest.raises(publish.PublishError, match="checkout"):
         go(env)
-    assert (env["vault"] / f"{TOPIC}.md").read_text(encoding="utf-8") == "not written by this skill\n"
+    assert vault_report(env).read_text(encoding="utf-8") == "someone created the report meanwhile\n"
+
+
+def test_a_failed_publish_keeps_the_draft_and_leaves_the_vault_report_unchanged(env, monkeypatch):
+    go(env)
+    redraft(env, report_md().replace("まとめ。", "失敗するはずのまとめ。"))
+    before, mine = vault_report(env).read_bytes(), draft(env).read_bytes()
+    real, n = publish._place_file, {"calls": 0}
+
+    def flaky(staged, dest):
+        n["calls"] += 1
+        raise OSError("disk full (injected)")
+
+    monkeypatch.setattr(publish, "_place_file", flaky)
+    with pytest.raises(publish.PublishError, match="injected"):
+        go(env)
+    assert vault_report(env).read_bytes() == before and draft(env).read_bytes() == mine
+
+
+def test_a_report_check_failure_keeps_the_draft_and_leaves_the_vault_report_unchanged(env):
+    go(env)
+    redraft(env, report_md(claims=[("x", "確認済み", f"{TOPIC}#1", "text that is nowhere")]))
+    before, mine = vault_report(env).read_bytes(), draft(env).read_bytes()
+    with pytest.raises(publish.PublishError, match="引用"):
+        go(env)
+    assert vault_report(env).read_bytes() == before and draft(env).read_bytes() == mine
+
+
+# --- no draft: a sources-only publish -------------------------------------------------------------------
+
+def test_without_a_draft_the_vault_report_is_left_byte_identical_and_the_output_says_so(env):
+    go(env)
+    before = vault_report(env).read_bytes()
+    body = b"# Gamma\n\nanother source\n"
+    (env["work"] / "sources" / "g.md").write_bytes(body)
+    with (env["work"] / "fetch-log.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps(ok_row("g", "g.md", body)) + "\n")
+    res = go(env)
+    assert vault_report(env).read_bytes() == before
+    assert "sources/g.md" in res.placed and f"{TOPIC}.md" not in res.placed
+    assert res.report_source == "vault" and "そのまま" in res.report_note
+
+
+def test_a_human_edited_vault_report_is_simply_the_truth_for_a_sources_only_publish(env):
+    go(env)
+    human_edit_vault(env)
+    edited = vault_report(env).read_bytes()
+    go(env)  # must not stop
+    assert vault_report(env).read_bytes() == edited
+    assert load_map(env)["report_digest"] == sha(edited)
+
+
+def test_a_sources_only_publish_runs_the_report_checks_against_the_vault_report(env):
+    go(env)
+    vault_report(env).write_text(report_md(claims=[("x", "確認済み", f"{TOPIC}#1", "text that is nowhere")]), encoding="utf-8")
+    broken = vault_report(env).read_bytes()
+    with pytest.raises(publish.PublishError, match="引用"):
+        go(env)
+    assert vault_report(env).read_bytes() == broken
+
+
+def test_no_draft_and_no_vault_report_stops_a_real_run(env):
+    draft(env).unlink()
+    with pytest.raises(publish.PublishError, match="調査報告書"):
+        go(env)
+    assert vault_files(env) == []
+
+
+# --- plan / legacy ----------------------------------------------------------------------------------------------
+
+def test_plan_reads_the_draft_when_present_and_otherwise_the_vault_report_and_never_writes_the_vault(env):
+    go(env, plan=True)
+    assert not env["vault"].exists()
+    assert entry(env, f"{TOPIC}.md")["status"] == "planned" and draft(env).exists()
+    go(env)
+    go(env, plan=True)
+    e = entry(env, f"{TOPIC}.md")
+    assert e["status"] == "published" and e["sha256"] == sha(vault_report(env).read_bytes())
+    assert "draft_base" not in load_map(env)
+
+
+def test_plan_with_a_checked_out_draft_keeps_its_base(env):
+    go(env)
+    publish.checkout(TOPIC, env["loc"])
+    base = load_map(env)["draft_base"]
+    go(env, plan=True)
+    assert load_map(env)["draft_base"] == base
+
+
+def test_a_legacy_report_md_is_never_read_warned_about_and_not_deleted(env):
+    legacy = env["work"] / "report.md"
+    legacy.write_text("old layout, not a valid report\n", encoding="utf-8")
+    res = go(env)  # the draft is published; the legacy file plays no part
+    assert vault_report(env).read_bytes() == report_md().encode("utf-8")
+    assert any("report.md" in w and "無視" in w for w in res.warnings)
+    assert legacy.read_text(encoding="utf-8") == "old layout, not a valid report\n"
+    res = go(env, plan=True)  # sources-only world: still ignored, still warned once
+    assert sum("report.md" in w for w in res.warnings) == 1
+
+
+def test_a_legacy_report_md_alone_is_not_a_report(env):
+    draft(env).unlink()
+    (env["work"] / "report.md").write_text(report_md(), encoding="utf-8")
+    with pytest.raises(publish.PublishError, match="調査報告書"):
+        go(env)
+    assert vault_files(env) == []
 
 
 def test_a_previously_published_file_that_is_now_withheld_is_warned_about_not_deleted(env):
     go(env)
-    (env["work"] / "report.md").write_text(report_md(extra="- a.md は vault に出していない\n", claims=[("b", "確認済み", f"{TOPIC}#2", "pdf text about beta")]), encoding="utf-8")
+    redraft(env, report_md(extra="- a.md は vault に出していない\n", claims=[("b", "確認済み", f"{TOPIC}#2", "pdf text about beta")]))
     res = go(env, hold=["a.md"])
     assert (env["vault"] / "sources" / "a.md").exists()
     assert any("a.md" in w for w in res.warnings)
@@ -403,7 +603,7 @@ def test_a_previously_published_file_that_is_now_withheld_is_warned_about_not_de
 # --- report check is part of publish -------------------------------------------------------------
 
 def test_a_confirmed_claim_whose_quote_is_not_in_the_source_blocks_the_publish(env):
-    (env["work"] / "report.md").write_text(report_md(claims=[("x", "確認済み", f"{TOPIC}#1", "text that is nowhere")]), encoding="utf-8")
+    (env["work"] / "report.draft.md").write_text(report_md(claims=[("x", "確認済み", f"{TOPIC}#1", "text that is nowhere")]), encoding="utf-8")
     with pytest.raises(publish.PublishError, match="引用"):
         go(env)
     assert vault_files(env) == []
@@ -411,22 +611,18 @@ def test_a_confirmed_claim_whose_quote_is_not_in_the_source_blocks_the_publish(e
 
 def test_a_withheld_file_the_report_does_not_mention_blocks_the_publish(env):
     env["scanner"] = fake_scanner(env["tmp"], deny=["alpha body"])
-    (env["work"] / "report.md").write_text(report_md(claims=[("b", "確認済み", f"{TOPIC}#2", "pdf text about beta")]), encoding="utf-8")
+    (env["work"] / "report.draft.md").write_text(report_md(claims=[("b", "確認済み", f"{TOPIC}#2", "pdf text about beta")]), encoding="utf-8")
     with pytest.raises(publish.PublishError, match="a.md"):
         go(env)
     assert vault_files(env) == []
 
 
-def test_missing_report_stops_a_real_run(env):
-    (env["work"] / "report.md").unlink()
-    with pytest.raises(publish.PublishError, match="report.md"):
-        go(env)
 
 
 # --- plan mode ----------------------------------------------------------------------------------------
 
 def test_plan_writes_the_map_and_touches_nothing_in_the_vault(env):
-    (env["work"] / "report.md").unlink()  # the report is written after the plan
+    (env["work"] / "report.draft.md").unlink()  # the report is written after the plan
     res = go(env, plan=True)
     assert not env["vault"].exists()
     m = load_map(env)
@@ -460,7 +656,7 @@ def run_cli(env, *args, scanner=True):
 
 def test_cli_happy_path_exit_zero_and_prints_withheld(env):
     _add_user_browser_source(env)
-    (env["work"] / "report.md").write_text(report_md(extra="- ub.md は vault に出していない\n"), encoding="utf-8")
+    (env["work"] / "report.draft.md").write_text(report_md(extra="- ub.md は vault に出していない\n"), encoding="utf-8")
     r = run_cli(env)
     assert r.returncode == 0, r.stderr
     assert "ub.md" in r.stdout and "ask-first" in r.stdout
@@ -495,3 +691,31 @@ def test_cli_unresolvable_root_exits_nonzero(env):
     (env["tmp"] / "emptyhome").mkdir()
     r = subprocess.run([sys.executable, str(CLI), TOPIC, "--scanner", env["scanner"]], capture_output=True, text=True, env=e)
     assert r.returncode == 1 and "解決できない" in r.stderr
+
+
+def test_cli_checkout_then_publish_cycle_and_exit_codes(env):
+    assert run_cli(env).returncode == 0
+    assert not draft(env).exists()
+    r = run_cli(env, "--checkout", scanner=False)
+    assert r.returncode == 0, r.stderr
+    assert draft(env).read_bytes() == vault_report(env).read_bytes()
+    r = run_cli(env, "--checkout", scanner=False)  # identical draft: say so, exit 0
+    assert r.returncode == 0 and "同じ" in r.stdout
+    draft(env).write_text(draft(env).read_text(encoding="utf-8").replace("結果。", "結果を足した。"), encoding="utf-8")
+    r = run_cli(env, "--checkout", scanner=False)  # differing draft: stop
+    assert r.returncode == 1 and "ドラフト" in r.stderr
+    assert run_cli(env).returncode == 0 and not draft(env).exists()
+
+
+def test_cli_checkout_without_a_vault_report_exits_nonzero(env):
+    draft(env).unlink()
+    r = run_cli(env, "--checkout", scanner=False)
+    assert r.returncode == 1 and "report-template" in r.stderr
+
+
+def test_cli_sources_only_publish_says_the_report_was_left_as_is_and_a_legacy_file_warns(env):
+    assert run_cli(env).returncode == 0
+    (env["work"] / "report.md").write_text("legacy\n", encoding="utf-8")
+    r = run_cli(env)
+    assert r.returncode == 0, r.stderr
+    assert "そのまま" in r.stdout and "WARN" in r.stdout and "report.md" in r.stdout

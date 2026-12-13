@@ -70,19 +70,24 @@ Gemini の取り出しは `scripts/gemini_check.py` で照合する。
 
 `python3 $S/publish.py <topic> --plan` で、原文の番号（`<topic>#<n>`）と出せるかどうかを `publish-map.json` に作る（vault へは何も書かない）。
 `python3 $S/refs_table.py <topic> --out <work>/refs-table.md` で参照の表を作る（手で写さない。メモは任意の `source-notes.json`）。
-`<work>/report.md` を `references/report-template.md` の形で書き、`python3 $S/report_check.py <topic>`（非 0 なら直す）。
+調査報告書の持続する置き場は vault の `<topic>.md` だけ。作業フォルダに置くのは編集中だけの一時のドラフト `<work>/report.draft.md`。
+初回は `references/report-template.md` の形で `<work>/report.draft.md` を書く。2 回目以降の編集は `python3 $S/publish.py <topic> --checkout`（vault の報告書をドラフトへ写し、その sha256 を base に記録する。ドラフトが既にあって違うときは上書きせず止まる）から始める。
+ドラフトを書いたら `python3 $S/report_check.py <topic>`（ドラフトがあればドラフト、無ければ vault の報告書を検査し、どちらかを表示する。非 0 なら直す）。
 確認済みと書けるのは、引用が原文にそのまま在るものだけ。出せない資料は未解決の点に「vault に出していない」と書く。確認済みが 0 件なら `--allow-no-confirmed`。
 
 ### 9. vault へ出す
 
 `python3 $S/publish.py <topic>`（`--hold`・`--release` は `--plan` と同じ指定にする）。出すのは決まった種類だけ（`references/storage.md`）。
 `WITHHELD` の行は作業フォルダにだけ残る。ask-first は依頼者に聞き、可なら `--release <name>` で再実行する。
-非 0 なら完了にしない（`.publish-incomplete` があれば未完了）。人が直した vault の報告書は上書きされず止まる。データ repo へコミットしない。
+非 0 なら完了にしない（`.publish-incomplete` があれば未完了）。データ repo へコミットしない。
+- ドラフトがあれば検査して `<topic>.md` として置き、ドラフトを消す。checkout の後に人が vault の報告書を直していたら上書きせず止まる（手で統合するか、ドラフトを退けて `--checkout` からやり直す）。失敗してもドラフトは残り、vault の報告書は変わらない。
+- ドラフトが無く vault に報告書があれば、報告書は書き換えず（vault の報告書を検査して）原文だけを出す。人が vault で直した報告書は、そのまま現在の正になる。
+- ドラフトも vault の報告書も無ければ止まる。作業フォルダに旧い `report.md` が残っていても読まない（警告が出る。vault の報告書と同じ中身なら人が消してよい）。
 
 ### 10. repo へ写しを同期する
 
 repo の中のときだけ。`python3 $S/sync_copy.py <topic> --repo <repo>`。3 は公開・判定不能・共同作業者ありの repo: 依頼者に聞き、承認が取れたら `--approved <host>/<owner>/<repo>` を付ける。
-11・13 は上書きされず止まる。この repo を関係する repo に足すなら `--add-repo`（作業フォルダの report.md を直す）→ 手順 9 を再実行 → 同期。
+11・13 は上書きされず止まる。この repo を関係する repo に足すなら `--add-repo`（ドラフトが無ければ checkout してから、ドラフトの `repos` を直す。vault の報告書が既に載せていれば何もしない）→ `publish.py <topic>` で再公開 → 同期。
 
 ## 報告に入れる
 

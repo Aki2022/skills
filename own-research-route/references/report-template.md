@@ -1,6 +1,7 @@
-# 調査報告書（`<work>/report.md`）の形
+# 調査報告書（`<work>/report.draft.md` → vault の `<topic>.md`）の形
 
-話題ごとに 1 枚。作業フォルダの `report.md` に書き、`publish.py` が vault の話題フォルダへ `<topic>.md` として出す（vault が正）。書くのは調査を止めたあと。
+話題ごとに 1 枚。持続するのは vault の `<topic>.md` だけ（正）。初回は作業フォルダの `report.draft.md` にこの形で書き、`publish.py` が `<topic>.md` として出すとドラフトは消える。
+2 回目以降は `publish.py <topic> --checkout` で vault の報告書をドラフトへ写してから直す。書くのは調査を止めたあと。
 検査は `scripts/report_check.py`。`<...>` を埋める。参照と資料パスの表は `scripts/refs_table.py` の出力を貼る（手で写さない）。
 
 ````markdown
@@ -60,4 +61,4 @@ AI がこの報告書を使うときの注意。生成レポート（`gemini-rep
 - 引用は主張を確かめるのに要る短い範囲にする（写しにも載る）。
 - 原文へのリンクは `[表示](sources/<file>)` か `[[sources/<file>]]`。写しでは原文の番号と元の URL に置き換わる。リンクにしない `sources/...` の文字は置き換わらない。
 - Gemini の会話の URL は実行の記録の列に書いてよい（vault の中だけ）。写しでは自動で消える。
-- front matter に `project` の欄を書かない（vault 全体の夜間の検査に当たり、`publish.py` が止まる）。`repos` は `sync_copy.py --add-repo` が足す。
+- front matter に `project` の欄を書かない（vault 全体の夜間の検査に当たり、`publish.py` が止まる）。`repos` は `sync_copy.py --add-repo` が足す（ドラフトの `repos` を直す。ドラフトが無ければ先に checkout する）。足したら `publish.py <topic>` で再公開する。

@@ -107,7 +107,7 @@ def test_file_content_no_longer_matching_the_map_raises(env):
 
 def test_zero_source_rows_raises(env):
     m = json.loads((env["work"] / "publish-map.json").read_text(encoding="utf-8"))
-    m["entries"] = [e for e in m["entries"] if e["file"] == "report.md"]
+    m["entries"] = [e for e in m["entries"] if e["kind"] == "調査報告書"]
     (env["work"] / "publish-map.json").write_text(json.dumps(m), encoding="utf-8")
     with pytest.raises(refs_table.TableError, match="0 件"):
         refs_table.build_table(env["work"])

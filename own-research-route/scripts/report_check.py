@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""調査報告書（作業フォルダの report.md）を、vault へ出す前に検査する。
+"""調査報告書を検査する。作業フォルダのドラフト（report.draft.md）があればそれを、無ければ vault の調査報告書を読み、どちらを検査したかを出す。
 
   report_check.py <topic> [--allow-no-confirmed]
 
@@ -23,6 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _frontmatter  # noqa: E402
 import locations  # noqa: E402
+from _common import DRAFT_NAME, legacy_warning  # noqa: E402
 
 PUBLISH_MAP = "publish-map.json"
 CLAIM_COLUMNS = ["主張", "状態", "根拠", "引用"]
@@ -175,10 +176,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--allow-no-confirmed", action="store_true", help="確認済みの行が 0 件でも通す（何も確認されていないと表示する）")
     args = parser.parse_args(argv)
     try:
-        _, work, _ = locations.resolve(args.topic)
-        report = work / "report.md"
-        if not report.is_file():
-            raise locations.LocationError(f"作業フォルダに report.md が無い: {report}")
+        _, work, vault = locations.resolve(args.topic)
+        legacy = legacy_warning(work)
+        if legacy:
+            print(f"WARN {legacy}")
+        draft, vault_report = work / DRAFT_NAME, vault / f"{args.topic}.md"
+        if draft.is_file():
+            report, label = draft, f"ドラフト（{DRAFT_NAME}）"
+        elif vault_report.is_file():
+            report, label = vault_report, "vault の調査報告書"
+        else:
+            raise locations.LocationError(f"調査報告書が無い（作業フォルダの {DRAFT_NAME} も vault の {args.topic}.md も無い）")
         mp = work / PUBLISH_MAP
         if not mp.is_file():
             raise locations.LocationError(f"{PUBLISH_MAP} が無い。先に publish.py {args.topic} --plan を実行する: {mp}")
@@ -194,6 +202,7 @@ def main(argv: list[str] | None = None) -> int:
         for p in exc.problems:
             print(f"ERROR: {p}", file=sys.stderr)
         return 1
+    print(f"検査した対象: {label}")
     print(f"OK: 主張 {res.claims} 行、確認済み {res.confirmed} 行")
     if res.notice:
         print(res.notice)

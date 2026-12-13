@@ -12,18 +12,117 @@ from pathlib import Path
 FACT = ['①自社を紹介する一文', '②向き合う社会・業界の課題', '③事業を通じた取り組み', '④公開できる顧客事例・確認済みの外部データ', '⑤会社概要（表）', '⑥主な商品・サービス', '⑦顧客・販売実績', '⑧事業の特徴・強み']
 RELEASE = ['メインタイトル', 'リード文', '背景｜社会・顧客の課題', '自社の取り組み', '今回の発表', '顧客の声・根拠', '今後の展開', '会社概要の定型文', '問い合わせ先']
 KINDS = ('実在の顧客', 'モニター客', '具体的な見込み客', '創業者の原体験')
-WORDS = ('No.1', '最高', '業界初', '必ず', '効果')
+WORD_FILE = Path(__file__).resolve().parents[1] / 'references' / 'expression-words.txt'
+FIELD_PREFIX = r'^[ \t]*(?:(?:[-*]|#{1,6})[ \t]+)?'
+CIRCLED = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳'
+HISTORY = re.compile(r'^###[ \t]+過去の記録[ \t]*$', re.M)
+EMPTY = ('', '該当なし')
+
 
 def sections(text):
-    matches = list(re.finditer(r'^##\s+(.+?)\s*$', text, re.M))
+    matches = list(re.finditer(r'^##[ \t]+(.+?)[ \t]*$', text, re.M))
     return [(m.group(1), text[m.end():matches[n + 1].start() if n + 1 < len(matches) else len(text)].strip()) for n, m in enumerate(matches)]
 
+
+def field_pattern(name):
+    return FIELD_PREFIX + re.escape(name) + r'[ \t]*[:：][ \t]*'
+
+
+def values(text, name):
+    return [match.strip() for match in re.findall(field_pattern(name) + r'([^\n]*)', text, re.M)]
+
+
 def value(text, name):
-    m = re.search(r'^(?:[ \t]*[-*][ \t]+)?' + re.escape(name) + r'[ \t]*[:：][ \t]*([^\n]*)', text, re.M)
-    return m.group(1).strip() if m else ''
+    return next(iter(values(text, name)), '')
+
+
+def check_sources(fact, errors):
+    start = re.compile(field_pattern('外部FACT'))
+    blocks = []
+    current = None
+    for line in fact.splitlines():
+        if start.match(line):
+            current = [line]
+            blocks.append(current)
+        elif not line.strip() or re.match(r'^\s*#{1,6}[ \t]', line):
+            current = None
+        elif current is not None:
+            current.append(line)
+    if not blocks and re.search(r'外部FACT|\d[ \t]*[%％]|調査(?:によ|で|結果|から|が示)', fact):
+        errors.append('外部FACTの出典ブロックが無い')
+    for lines in blocks:
+        block = '\n'.join(lines)
+        for field in ('外部FACT', '引用', '発表主体', '調査対象', '分母', '時期', 'URL'):
+            if value(block, field) in EMPTY:
+                errors.append('外部FACTの出典欄が空: ' + field)
+
+
+def check_qa(memo_sections, fact_headings, errors):
+    for heading in ('記者役の起動記録', '出典・開いた URL'):
+        if heading not in memo_sections:
+            errors.append('確認メモの見出しが無い: ' + heading)
+        elif not re.sub(r'<!--.*?-->', '', memo_sections[heading], flags=re.S).strip():
+            errors.append('確認メモの見出しが空: ' + heading)
+    skip = value(memo_sections.get('記者役の起動記録', ''), '模擬取材の省略理由')
+    qa = [body for heading, body in memo_sections.items() if heading.startswith('想定問答')]
+    if not qa:
+        if skip in EMPTY:
+            errors.append('確認メモの想定問答の見出し、または模擬取材の省略理由が無い')
+        return
+    question = re.compile(r'^([ \t]*)(?:\d+[.．、)]|[-*]|#{3,6}[ \t]+[QＱ]\d+[.．、:：]?)'
+                          r'[ \t]+(?!答え[ \t]*[:：]|判定[ \t]*[:：]|根拠[ \t]*[:：])\S', re.M)
+    for body in qa:
+        matches = list(question.finditer(body))
+        if not matches:
+            if skip in EMPTY or body not in EMPTY:
+                errors.append('想定問答に番号付きの質問が無い')
+            continue
+        indent = min(len(match.group(1)) for match in matches)
+        starts = [match.start() for match in matches if len(match.group(1)) == indent]
+        for index, (start, end) in enumerate(zip(starts, starts[1:] + [len(body)]), 1):
+            reference = re.search(r'(?:^|[ \t　])根拠[ \t　]*[:：][ \t　]*([^\n]*)', body[start:end], re.M)
+            numbers = set(re.findall(f'[{CIRCLED}]', reference.group(1) if reference else ''))
+            if not numbers:
+                errors.append(f'想定問答{index}の根拠番号が無い')
+            for digit in sorted(numbers - fact_headings):
+                errors.append('実在しないFACTBOOK項目: ' + digit)
+
+
+def permission_rows(text):
+    in_table = False
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith('|') or not line.endswith('|'):
+            in_table = False
+            continue
+        cells = [cell.strip() for cell in line[1:-1].split('|')]
+        if cells == ['値', '種類', '公開許可']:
+            in_table = True
+        elif in_table and len(cells) == 3 and cells[0] not in EMPTY and not re.fullmatch(r':?-+:?', cells[0]):
+            yield cells[0], cells[2]
+
+
+def check_permissions(public, internal, errors):
+    # Older public files may still carry marks. New records belong in the internal files.
+    marked = set(values(internal, '公開顧客情報') + values(public, '公開顧客情報'))
+    allowed = set(values(internal, '公開許可'))
+    pending = {line.partition('|')[0].strip() for line in values(internal, '要確認')}
+    for item, permission in permission_rows(internal):
+        marked.add(item)
+        if permission == '許可':
+            allowed.add(item)
+        if permission == '要確認':
+            pending.add(item)
+    for item in sorted(marked - allowed - pending - set(EMPTY)):
+        if item in public:
+            errors.append('公開許可の記録が無い顧客情報: ' + item)
+    for item in sorted(pending - set(EMPTY)):
+        if item in public:
+            errors.append('要確認の値が公開用にある: ' + item)
+
 
 def check(folder):
-    checked = ['ファイルの存在', '見出し・順序・空欄', '発表日・解禁・問い合わせ先', '要確認', '出典欄', 'N1の種類', '想定問答の項目番号', '点検語', '記録された顧客情報の公開許可', '承認ハッシュ']
+    checked = ['ファイルの存在', '見出し・順序・空欄', '発表日・解禁・問い合わせ先', '要確認', '出典欄', 'N1の種類', '確認メモの見出し・想定問答の項目番号', '点検語', '記録された顧客情報の公開許可', '承認ハッシュ']
     unchecked = ['事実の真偽・原典の実在', '文章中の顧客情報の網羅的な識別・公開許可の真偽', '表現の適法性', '文章の意味・品質']
     errors = []
     names = ('intake.md', 'factbook.md', 'release.md', 'memo.md')
@@ -52,35 +151,33 @@ def check(folder):
             if not body:
                 errors.append(label + 'の見出しが空: ' + heading)
     if release:
-        for field in ('発表日', '解禁'):
-            if not value(release, field): errors.append(field + 'が空')
+        top = [line for line in release.splitlines() if line.strip()][:2]
+        for index, field in enumerate(('発表日', '解禁')):
+            if value(release, field) in EMPTY:
+                errors.append(field + 'が空または該当なし')
+            elif index >= len(top) or not re.match(field_pattern(field), top[index]):
+                errors.append('原稿冒頭に発表日・解禁を順に書く: ' + field)
+        if dict(rs).get('問い合わせ先', '') in EMPTY:
+            errors.append('問い合わせ先が空または該当なし')
     if '要確認' in fact or '要確認' in release: errors.append('公開用に要確認が残る')
     if fact and value(fact, 'N1の種類') not in KINDS: errors.append('N1の種類が無い')
-    # Each external fact has its own contiguous block, ending at a blank line or heading.
-    for match in re.finditer(r'^外部FACT\s*[:：][^\n]*(?:\n(?!\s*$|#|外部FACT\s*[:：])[^\n]*)*', fact, re.M):
-        block = match.group()
-        for field in ('引用', '発表主体', '調査対象', '分母', '時期', 'URL'):
-            if not value(block, field): errors.append('外部FACTの出典欄が空: ' + field)
+    check_sources(fact, errors)
     memo_sections = dict(sections(memo))
-    qa = memo_sections.get('想定問答', '')
-    for number in re.findall(r'根拠\s*[:：]\s*([^\n]+)', qa):
-        for digit in re.findall(r'[①②③④⑤⑥⑦⑧⑨⑩]', number):
-            if digit not in ''.join(h for h, _ in fs): errors.append('実在しないFACTBOOK項目: ' + digit)
-    for word in WORDS:
+    check_qa(memo_sections, {heading[0] for heading, _ in fs}, errors)
+    words = [line.strip() for line in WORD_FILE.read_text(encoding='utf-8').splitlines() if line.strip()]
+    if not words:
+        raise ValueError('表現の点検の語リストが空です')
+    for word in words:
         if word in release and word not in memo_sections.get('表現の点検', ''):
             errors.append('点検一覧に無い語: ' + word)
-    for item in re.findall(r'^公開顧客情報\s*[:：]\s*(.+)$', fact + '\n' + release, re.M):
-        if not re.search(r'^公開許可\s*[:：]\s*' + re.escape(item.strip()) + r'\s*$', intake + '\n' + memo, re.M):
-            errors.append('公開許可の記録が無い顧客情報: ' + item)
-    if memo:
-        approval = memo_sections.get('承認の記録', '')
-        for name, data in [('factbook', fact), ('release', release)]:
-            if data:
-                digest = hashlib.sha256((folder / (name + '.md')).read_bytes()).hexdigest()
-                if value(approval, name + '.sha256') != digest: errors.append(name + 'のハッシュが一致しない')
-        for field in ('状態', '日付', '依頼主の言葉'):
-            if not value(approval, field): errors.append('承認記録が空: ' + field)
-        if value(approval, '状態') != '承認': errors.append('現在の版は未承認')
+    check_permissions(fact + '\n\n' + release, intake + '\n\n' + memo, errors)
+    approval = HISTORY.split(memo_sections.get('承認の記録', ''), maxsplit=1)[0]
+    for name in ('factbook', 'release'):
+        digest = hashlib.sha256((folder / (name + '.md')).read_bytes()).hexdigest()
+        if value(approval, name + '.sha256') != digest: errors.append(name + 'のハッシュが一致しない')
+    for field in ('状態', '日付', '依頼主の言葉'):
+        if not value(approval, field): errors.append('承認記録が空: ' + field)
+    if value(approval, '状態') != '承認': errors.append('現在の版は未承認')
     print('調べたもの: ' + '、'.join(checked))
     print('調べなかったもの: ' + '、'.join(unchecked))
     for error in errors: print('検出: ' + error)
@@ -104,6 +201,10 @@ def approve(folder, status, date, words):
     hashes = {name: hashlib.sha256((folder / (name + '.md')).read_bytes()).hexdigest() for name in ('factbook', 'release')}
     record = (f"\n状態: {status}\n日付: {date}\n依頼主の言葉: {words.strip()}\n"
               f"factbook.sha256: {hashes['factbook']}\nrelease.sha256: {hashes['release']}\n")
+    latest, *history = HISTORY.split(memo[match.end():end], maxsplit=1)
+    past = [part.strip() for part in (latest, *history) if value(part, '状態') in ('承認', '差し戻し')]
+    if past:
+        record += '\n### 過去の記録\n\n' + '\n\n'.join(past) + '\n'
     result = memo[:match.end()] + record + ('\n' if next_heading else '') + memo[end:]
     temp_name = None
     try:

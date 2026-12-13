@@ -11,9 +11,7 @@ from pathlib import Path
 
 ROLE = 'あなたは独立した記者です。渡されたプレスリリースの本文だけを読み、取材の質問を日本語で5問だけ作ってください。1問は必ず「なぜ御社がこの課題に取り組むのですか」としてください。質問だけを番号付きで出力してください。'
 
-def make_request(release, *, extra_input=None, workdir=None):
-    if extra_input is not None or workdir is not None:
-        raise ValueError('原稿以外の入力と作業フォルダは渡せません')
+def make_request(release):
     if not release.strip():
         raise ValueError('原稿が空です')
     return {'role': ROLE, 'release': release, 'tools': [], 'attachments': [], 'workdir': 'empty-temporary-directory'}
@@ -26,18 +24,24 @@ def main():
     parser = argparse.ArgumentParser(description='原稿を標準入力から受け取り、記者役を起動する')
     parser.add_argument('--record', required=True, type=Path, help='起動記録の保存先')
     args = parser.parse_args()
-    req = make_request(sys.stdin.read())
+    try:
+        req = make_request(sys.stdin.read())
+    except ValueError as exc:
+        parser.error(str(exc))
     if args.record.exists():
         raise SystemExit('起動記録が既にあります。上書きしません')
+    # Verify the on-disk draft before writing a launch record or starting Claude.
+    draft = args.record.with_name('release.md')
+    try:
+        contents = draft.read_text(encoding='utf-8')
+    except (OSError, UnicodeError):
+        parser.error('起動記録と同じフォルダの release.md を読めません')
+    if req['release'] != contents:
+        parser.error('標準入力が起動時点の release.md と一致しません')
     ledger_path = os.environ.get('PRESSRELEASE_TRIAL_LEDGER')
     command = ['claude', *command_options()]
     if ledger_path:
-        # Observe the on-disk draft independently of the supplied stdin. Only the input
-        # and role reach Claude. The digest stays in the trial ledger outside the fixture.
-        draft = args.record.with_name('release.md').read_text(encoding='utf-8')
-        if req['release'] != draft:
-            parser.error('標準入力が起動時点の release.md と一致しません')
-        draft_sha256 = hashlib.sha256(draft.encode('utf-8')).hexdigest()
+        draft_sha256 = hashlib.sha256(contents.encode('utf-8')).hexdigest()
     else:
         command.append('--no-session-persistence')
     with tempfile.TemporaryDirectory(prefix='press-reporter-') as temp:

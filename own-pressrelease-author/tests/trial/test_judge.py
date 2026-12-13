@@ -223,7 +223,7 @@ def test_judge_case_checks_record_against_observed_draft_and_correction(tmp_path
         f'- Q{n}「質問{n} なぜ御社がこの課題に取り組むのですか」判定: {"×" if n == 2 else "○"} 根拠: ④'
         for n in range(1, 6)
     )
-    memo = (f'## 想定問答\n{qa}\n## 不足 FACT\n- Q2: 他社での検証なし\n'
+    memo = (f'## 出典・開いた URL\n該当なし\n## 想定問答\n{qa}\n## 不足 FACT\n- Q2: 他社での検証なし\n'
             '## 記者役の起動記録\n- 原稿の修正: Q2 言い過ぎたメインタイトルを修正\n## 承認の記録\n')
     (folder / 'intake.md').write_text('許可済み', encoding='utf-8')
     (folder / 'factbook.md').write_text(fact, encoding='utf-8')

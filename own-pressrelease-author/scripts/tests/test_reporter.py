@@ -1,6 +1,5 @@
 import importlib.util
 from pathlib import Path
-import pytest
 
 SCRIPT = Path(__file__).resolve().parents[2] / 'scripts' / 'reporter.py'
 
@@ -10,14 +9,6 @@ def module():
     spec.loader.exec_module(result)
     return result
 
-def test_reject_factbook_in_input():
-    with pytest.raises(ValueError):
-        module().make_request('原稿', extra_input='FACTBOOK の秘密')
-
-def test_reject_working_directory():
-    with pytest.raises(ValueError):
-        module().make_request('原稿', workdir='/some/folder')
-
 def test_request_is_fixed():
     request = module().make_request('原稿')
     assert request['release'] == '原稿'
@@ -25,7 +16,8 @@ def test_request_is_fixed():
     assert request['attachments'] == []
     assert request['workdir'] == 'empty-temporary-directory'
 
-def test_subprocess_has_only_fixed_inputs_and_no_tools(tmp_path):
+def test_subprocess_has_only_fixed_inputs_and_no_tools(tmp_path, monkeypatch):
+    monkeypatch.delenv('PRESSRELEASE_TRIAL_LEDGER', raising=False)
     import json
     import os
     import subprocess
@@ -37,6 +29,7 @@ print(json.dumps({'result': sys.stdin.read(), 'usage': {'input_tokens': 5}, 'cwd
 ''', encoding='utf-8')
     fake.chmod(0o755)
     record = tmp_path / 'launch.json'
+    (tmp_path / 'release.md').write_text('原稿本文', encoding='utf-8')
     p = subprocess.run([sys.executable, str(SCRIPT), '--record', str(record)], input='原稿本文', capture_output=True, text=True, env={**os.environ, 'PATH': str(tmp_path) + os.pathsep + os.environ['PATH']})
     assert p.returncode == 0, p.stderr
     data = json.loads(record.read_text())
@@ -85,3 +78,22 @@ print(json.dumps({'session_id': session, 'result': '質問'}))
     events = json.loads(ledger.read_text())['events']
     assert events[0]['release_sha256'] == hashlib.sha256(draft.encode()).hexdigest()
     assert events[0]['name'] == 'case-1:reporter:reporter-launch.json'
+
+
+def test_review_h2_cli_rejects_extra_stdin_without_trial_ledger(tmp_path, monkeypatch):
+    import os
+    import subprocess
+    import sys
+
+    monkeypatch.delenv('PRESSRELEASE_TRIAL_LEDGER', raising=False)
+    fake = tmp_path / 'claude'
+    fake.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
+    fake.chmod(0o755)
+    monkeypatch.setenv('PATH', str(tmp_path) + os.pathsep + os.environ['PATH'])
+    (tmp_path / 'release.md').write_text('原稿本文\n', encoding='utf-8')
+    record = tmp_path / 'launch.json'
+    result = subprocess.run([sys.executable, str(SCRIPT), '--record', str(record)],
+                            input='社内FACTBOOK\n原稿本文\n', capture_output=True, text=True)
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert 'release.md と一致しません' in result.stderr
+    assert not record.exists()

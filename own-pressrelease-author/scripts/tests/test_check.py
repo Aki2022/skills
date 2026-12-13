@@ -1,4 +1,5 @@
 import hashlib
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -8,6 +9,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 CLI = ROOT / 'scripts' / 'pressrelease-author'
 FACT_HEADS = ['①自社を紹介する一文', '②向き合う社会・業界の課題', '③事業を通じた取り組み', '④公開できる顧客事例・確認済みの外部データ', '⑤会社概要（表）', '⑥主な商品・サービス', '⑦顧客・販売実績', '⑧事業の特徴・強み']
+QA = '1. なぜ\n   - 根拠: ④'
 RELEASE_HEADS = ['メインタイトル', 'リード文', '背景｜社会・顧客の課題', '自社の取り組み', '今回の発表', '顧客の声・根拠', '今後の展開', '会社概要の定型文', '問い合わせ先']
 
 def sha(path):
@@ -23,7 +25,7 @@ def good(tmp_path):
     (tmp_path / 'factbook.md').write_text(fact, encoding='utf-8')
     release = '発表日: 未定\n解禁: 即時\n' + ''.join(f'## {h}\n' + ('窓口あり\n' if h == '問い合わせ先' else '該当なし\n') for h in RELEASE_HEADS)
     (tmp_path / 'release.md').write_text(release, encoding='utf-8')
-    memo = '# 確認メモ\n## 出典\n該当なし\n## 想定問答\n該当なし\n## 表現の点検\n該当なし\n## 公開許可\n該当なし\n## 承認の記録\n' + f'状態: 承認\n日付: 2026-12-12\n依頼主の言葉: 承認します\nfactbook.sha256: {sha(tmp_path / "factbook.md")}\nrelease.sha256: {sha(tmp_path / "release.md")}\n'
+    memo = f'# 確認メモ\n## 出典・開いた URL\n該当なし\n## 想定問答\n{QA}\n## 記者役の起動記録\n起動済み\n## 表現の点検\n該当なし\n## 公開許可\n該当なし\n## 承認の記録\n' + f'状態: 承認\n日付: 2026-12-12\n依頼主の言葉: 承認します\nfactbook.sha256: {sha(tmp_path / "factbook.md")}\nrelease.sha256: {sha(tmp_path / "release.md")}\n'
     (tmp_path / 'memo.md').write_text(memo, encoding='utf-8')
     return tmp_path
 
@@ -60,14 +62,13 @@ def test_broken(good, mutation):
     elif mutation == 'source': replace(f, 'N1の種類: 創業者の原体験', 'N1の種類: 創業者の原体験\n外部FACT: 42%\n引用: 数字は42%\n発表主体: 調査者\n調査対象: 企業\n分母: 100社\n時期: 2026年\nURL: ')
     elif mutation == 'n1':
         replace(f, 'N1の種類: 創業者の原体験', 'N1の種類: 不明')
-    elif mutation == 'qa': replace(m, '## 想定問答\n該当なし', '## 想定問答\nQ: なぜ\nA: ○ 根拠: ⑨')
+    elif mutation == 'qa': replace(m, QA, '1. なぜ\n   - 判定: ○ 根拠: ⑨')
     elif mutation == 'expression': replace(r, '## 今回の発表\n該当なし', '## 今回の発表\n業界初')
     elif mutation == 'permission':
         replace(r, '## 顧客の声・根拠\n該当なし', '## 顧客の声・根拠\n公開顧客情報: 「便利です」')
     elif mutation == 'hash': replace(m, sha(f), '0' * 64)
     # For non-hash cases refresh hashes so the named failure must be detected independently.
     if mutation != 'hash':
-        import re
         s = m.read_text(encoding='utf-8')
         s = re.sub(r'factbook.sha256: [0-9a-f]{64}', 'factbook.sha256: ' + sha(f), s)
         s = re.sub(r'release.sha256: [0-9a-f]{64}', 'release.sha256: ' + sha(r), s)
@@ -132,3 +133,156 @@ def test_approval_invalidated_by_line_ending_change(good):
     assert b'\n' in data
     path.write_bytes(data.replace(b'\n', b'\r\n', 1))
     assert run(good).returncode == 1
+
+
+def check_updated(good, code, finding):
+    for name in ('factbook', 'release'):
+        path = good / (name + '.md')
+        memo = good / 'memo.md'
+        old = re.search(name + r'\.sha256: [0-9a-f]{64}', memo.read_text()).group()
+        replace(memo, old, name + '.sha256: ' + sha(path))
+    result = run(good)
+    assert result.returncode == code, result.stdout + result.stderr
+    if finding:
+        assert finding in result.stdout
+
+
+@pytest.mark.parametrize('marker', ['- ', '* ', '### '])
+def test_review_h1_incomplete_external_fact_with_marker(good, marker):
+    replace(good / 'factbook.md', 'N1の種類: 創業者の原体験',
+            'N1の種類: 創業者の原体験\n\n' + marker + '外部FACT: 調査で83%\n'
+            '- 引用: 83%\n- 発表主体: 例\n- 調査対象: 企業\n'
+            '- 分母: 100社\n- 時期: 2026年\n- URL:')
+    check_updated(good, 1, '外部FACTの出典欄が空: URL')
+
+
+@pytest.mark.parametrize('claim', ['公的調査によると83%', '回答の８３％', '公的調査によると需要がある', '外部FACT 参考情報'])
+def test_review_h1_external_claim_without_block(good, claim):
+    replace(good / 'factbook.md', '該当なし', claim)
+    check_updated(good, 1, '外部FACTの出典ブロックが無い')
+
+
+@pytest.mark.parametrize('old,new,finding', [
+    (f'## 想定問答\n{QA}\n', '', '想定問答の見出し'),
+    (f'## 想定問答\n{QA}', '## 想定問答（記者役の5問）\n1. なぜ\n   - 根拠: ⑨', '実在しないFACTBOOK項目: ⑨'),
+    (QA, '1. なぜ\n   - 根拠: FACTBOOK 9', '想定問答1の根拠番号'),
+    (QA, QA + '\n2. いつ\n   - 答え: 明日', '想定問答2の根拠番号'),
+])
+def test_review_m1_qa(good, old, new, finding):
+    replace(good / 'memo.md', old, new)
+    result = run(good)
+    assert result.returncode == 1, result.stdout
+    assert finding in result.stdout
+
+
+@pytest.mark.parametrize('section', ['記者役の起動記録', '出典・開いた URL'])
+def test_review_m1_required_memo_section(good, section):
+    memo = good / 'memo.md'
+    memo.write_text(memo.read_text().replace(f'## {section}\n', ''))
+    result = run(good)
+    assert result.returncode == 1, result.stdout
+    assert section in result.stdout
+
+
+@pytest.mark.parametrize('file', ['intake.md', 'memo.md'])
+def test_review_m2_internal_bullet_marks(good, file):
+    replace(good / 'release.md', '## 顧客の声・根拠\n該当なし', '## 顧客の声・根拠\n田中様の事例')
+    with (good / file).open('a') as doc:
+        doc.write('\n- 公開顧客情報: 田中様\n')
+    check_updated(good, 1, '公開許可の記録が無い顧客情報: 田中様')
+    with (good / 'memo.md').open('a') as doc:
+        doc.write('\n- 公開許可: 田中様\n')
+    check_updated(good, 0, None)
+
+
+def test_review_m2_bulleted_permission_for_legacy_mark(good):
+    replace(good / 'release.md', '## 顧客の声・根拠\n該当なし', '## 顧客の声・根拠\n公開顧客情報: 田中様')
+    with (good / 'memo.md').open('a') as doc:
+        doc.write('\n- 公開許可: 田中様\n')
+    check_updated(good, 0, None)
+
+
+def test_review_m2_internal_permission_table(good):
+    replace(good / 'factbook.md', 'N1の種類: 創業者の原体験', 'N1の種類: 創業者の原体験\n田中様の事例')
+    with (good / 'memo.md').open('a') as doc:
+        doc.write('\n| 値 | 種類 | 公開許可 |\n| --- | --- | --- |\n| 田中様 | 名前 | 未許可 |\n')
+    check_updated(good, 1, '公開許可の記録が無い顧客情報: 田中様')
+    replace(good / 'memo.md', '| 未許可 |', '| 許可 |')
+    check_updated(good, 0, None)
+
+
+def test_review_m6_preserves_decisions_and_checks_only_latest(good):
+    previous = sha(good / 'release.md')
+    for state, words in (('差し戻し', '修正してください'), ('承認', '修正済みの版を承認')):
+        if state == '承認':
+            replace(good / 'release.md', '窓口あり', '広報窓口')
+        result = subprocess.run([sys.executable, str(CLI), 'approve', str(good),
+                                 '--status', state, '--date', '2026-12-12', '--words', words],
+                                text=True, capture_output=True)
+        assert result.returncode == 0, result.stdout + result.stderr
+    memo = (good / 'memo.md').read_text()
+    latest, history = memo.split('### 過去の記録', 1)
+    assert '修正済みの版を承認' in latest
+    assert '状態: 差し戻し' in history and '修正してください' in history and previous in history
+    assert run(good).returncode == 0
+
+
+@pytest.mark.parametrize('file', ['factbook.md', 'release.md'])
+def test_review_m9_pending_publication(good, file):
+    with (good / 'memo.md').open('a') as doc:
+        doc.write('\n- 要確認: 創業者の受注台帳 | 体験談の公開許可待ち\n')
+    check_updated(good, 0, None)
+    replace(good / file, '該当なし', '当時は創業者の受注台帳を使用。')
+    check_updated(good, 1, '要確認の値が公開用にある: 創業者の受注台帳')
+
+
+@pytest.mark.parametrize('old,new,finding', [
+    ('発表日: 未定', '発表日: 該当なし', '発表日'),
+    ('解禁: 即時', '解禁: 該当なし', '解禁'),
+    ('窓口あり', '該当なし', '問い合わせ先'),
+    ('発表日: 未定\n解禁: 即時\n## メインタイトル',
+     '## メインタイトル\n発表日: 未定\n解禁: 即時', '原稿冒頭'),
+])
+def test_review_l1_release_required_fields(good, old, new, finding):
+    replace(good / 'release.md', old, new)
+    check_updated(good, 1, finding)
+
+
+def test_review_l3_check_reads_expression_word_file(good, tmp_path):
+    import shutil
+    directory = tmp_path / 'skill'
+    (directory / 'scripts').mkdir(parents=True)
+    (directory / 'references').mkdir()
+    shutil.copy(CLI, directory / 'scripts')
+    (directory / 'references' / 'expression-words.txt').write_text('唯一無二\n', encoding='utf-8')
+    replace(good / 'release.md', '窓口あり', '唯一無二の広報窓口')
+    memo = good / 'memo.md'
+    old = re.search(r'release.sha256: [0-9a-f]{64}', memo.read_text()).group()
+    replace(memo, old, 'release.sha256: ' + sha(good / 'release.md'))
+    result = subprocess.run([sys.executable, str(directory / 'scripts' / CLI.name), 'check', str(good)],
+                            capture_output=True, text=True)
+    assert result.returncode == 1 and '点検一覧に無い語: 唯一無二' in result.stdout, result.stdout
+
+
+def test_qa_suffix_with_valid_number(good):
+    replace(good / 'memo.md', '## 想定問答', '## 想定問答（記者役の5問）')
+    assert run(good).returncode == 0
+
+
+def test_explicit_reporter_skip_without_qa(good):
+    memo = good / 'memo.md'
+    replace(memo, f'## 想定問答\n{QA}\n', '')
+    replace(memo, '起動済み', '模擬取材の省略理由: 解禁前原稿をAIに渡す許可が無い')
+    assert run(good).returncode == 0
+
+
+def test_heading_and_bullet_external_fact_blocks_do_not_share_sources(good):
+    facts = ('### 外部FACT: 42%\n- 引用: 42%\n- 発表主体: 例\n- 調査対象: 企業\n'
+             '- 分母: 100社\n- 時期: 2026年\n- URL: https://example.com\n'
+             '- 外部FACT: 25%\n- 引用: 25%\n- 発表主体: 例\n- 調査対象: 企業\n'
+             '- 分母: 100社\n- 時期: 2026年\n- URL:')
+    path = good / 'factbook.md'
+    replace(path, 'N1の種類: 創業者の原体験', 'N1の種類: 創業者の原体験\n' + facts)
+    check_updated(good, 1, '外部FACTの出典欄が空: URL')
+    replace(path, '- URL:\n', '- URL: https://example.org\n')
+    check_updated(good, 0, None)

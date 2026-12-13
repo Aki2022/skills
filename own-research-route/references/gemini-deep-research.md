@@ -19,10 +19,10 @@ Gemini API の Deep Research エージェントは使わない（従量課金で
 3. 計画を承認する。
 4. 完了を待つ。待ち上限は既定 60 分。画面にエラーが出たら上限を待たずに止まる。
 5. 取り出して照合する（下の「完了の検知と取り出し」）。
-6. 生成レポートを `<topic>/sources/gemini-report-<話題>.md` に保存する。接頭辞 `gemini-report-` が生成レポートの目印（`summary_table.py` はこの接頭辞だけで判定する）。
-   `ingest.py <topic>/sources --file <ファイル> --name gemini-report-<話題>` で取り込み、**`--url` は付けない**（`fetch-log.jsonl` は公開 repo でも追跡される。会話の URL を入れない）。
-7. 参照先の URL を imozuru の `fetch.py` で原文として取り直す。生成レポートだけを根拠にしない。取り直せなかった参照先は「未解決の点」に書く。
-8. 会話の URL の置き場: 非公開で共同作業者がいない repo は `summary.md` の実行の記録の行。それ以外は `<topic>/.run-state.json` だけ（追跡しない）。
+6. 生成レポートを作業フォルダの `<work>/sources/gemini-report-<話題>.md` に保存する。接頭辞 `gemini-report-` が生成レポートの目印（`publish.py`・`refs_table.py` はこの接頭辞だけで判定する）。
+   `ingest.py <work>/sources --file <ファイル> --name gemini-report-<話題>` で取り込み、**`--url` は付けない**（取得記録に会話の URL を入れない）。
+7. 参照先の URL を imozuru の `fetch.py <work>/sources ...` で原文として取り直す。生成レポートだけを根拠にしない（`report_check.py` は生成レポートを根拠にした確認済みを止める）。取り直せなかった参照先は「未解決の点」に書く。
+8. 会話の URL の置き場: 作業フォルダの `.run-state.json` と、調査報告書の実行の記録の「会話の URL」列（vault の中だけ。repo の写しには `sync_copy.py` が載せない）。
 
 ## 中断と再開
 
@@ -39,11 +39,13 @@ Gemini API の Deep Research エージェントは使わない（従量課金で
 - **本文**: 完了すると右のパネルにレポートが出る。`playwright-cli eval "$(cat scripts/gemini_extract_report.js)"` が本文を Markdown で返す。
 - **参照先**: レポートの下に「レポートに使用されているソース」（開いている）と「参照されたものの使用されなかったソース」（閉じている）がある。
   `scripts/gemini_extract_sources.js` が 2 つを分けて返す。閉じている欄の link も画面の中にはあるので、開閉は `aria-expanded` で見る。件数に数えるのは使用されているソースだけ。
-- **画面の別の読み**: 取り出しとは別に `playwright-cli snapshot` で画面の構造を読み、最後の見出し・最後の段落の末尾・使用されているソースの link の数・欄の開閉・ページの URL を JSON に書く。
+- **画面の別の読み**: 取り出しとは別に `playwright-cli snapshot` で画面の構造を読み、次を JSON に書く（独立した読みでなければ意味が無い。取り出した本文から作らない）:
+  `conversation_url`・`last_heading`・`last_paragraph_tail`・`source_count`・`sources_expanded`、**`headings`（画面のレポートの見出しの文字を上から順に並べた配列）**、
+  **`source_urls`（画面の「使用されているソース」の link の URL の配列）**。
 - **照合**: `python3 scripts/gemini_check.py --report <本文> --sources <使用されているソースの URL の配列> --screen <別の読みの JSON> --expected-url <状態記録の会話の URL>`。
-  非 0 なら成功にしない。確かめるのは次の 3 つ。
-  1. 保存した本文の最後の見出しと最後の段落が、画面のレポートの最後と一致する（末尾が欠けていない）。
-  2. 保存した参照先 URL の件数が、画面の参照先一覧の件数と一致する。0 件は失敗。欄が開いていなければ失敗。
+  非 0 なら成功にしない。確かめるのは次の 4 つ。
+  1. 保存した本文の見出しの並びが、画面の `headings` と一致する（途中の節が欠けていない・順が違わない）。最後の見出しと最後の段落も画面の最後と一致する（末尾が欠けていない）。
+  2. 保存した参照先 URL の集合が、画面の `source_urls` の集合と一致する（件数が同じでも URL が入れ替わっていない）。件数も画面の件数と一致する。0 件は失敗。欄が開いていなければ失敗。
   3. 読んだ会話が、投入した会話のものである。
 
 最初に書いた取り出しは参照先を 0 件と返した（欄の探し方の誤り）。0 件を失敗にする決まりがあったので気づけた。照合を省かない。
@@ -52,4 +54,4 @@ Gemini API の Deep Research エージェントは使わない（従量課金で
 
 - 再開が Gemini の使用回数に数えられるか（画面からは読めなかった）。
 - 「共有とエクスポート」からドキュメントへ書き出す経路（使っていない）。
-- コミット時の検査（vibe-guard）は会話の URL を検出しない（`scan-text` で実際の URL を含む行を見て確かめた。検出 0 件）。置き場の決まり（手順 8）だけが守りになる。
+- コミット時の検査（vibe-guard）は会話の URL を検出しない（`scan-text` で実際の URL を含む行を見て確かめた。検出 0 件）。写しから外す変換（`sync_copy.py`）と置き場の決まり（手順 8）が守りになる。

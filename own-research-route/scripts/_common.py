@@ -8,6 +8,17 @@ import tempfile
 from pathlib import Path
 
 
+DRAFT_NAME = "report.draft.md"
+LEGACY_REPORT = "report.md"  # 旧い配置の名前。読まない（警告だけ出す）
+
+
+def legacy_warning(work: Path) -> str | None:
+    """旧い配置の <work>/report.md が残っていれば、無視する旨の 1 行。消さない。"""
+    if (Path(work) / LEGACY_REPORT).exists():
+        return f"作業フォルダの {LEGACY_REPORT} は旧い配置の名前。読まずに無視する（vault の調査報告書と同じ中身なら消してよい）"
+    return None
+
+
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 

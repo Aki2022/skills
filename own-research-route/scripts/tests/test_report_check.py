@@ -17,7 +17,7 @@ CLI = SCRIPTS / "report_check.py"
 
 def entries(**over):
     base = [
-        {"file": "report.md", "vault_path": f"{TOPIC}.md", "kind": "調査報告書", "source_id": None, "status": "planned"},
+        {"file": f"{TOPIC}.md", "vault_path": f"{TOPIC}.md", "kind": "調査報告書", "source_id": None, "status": "planned"},
         {"file": "sources/a.md", "vault_path": "sources/a.md", "kind": "原文", "source_id": f"{TOPIC}#1", "status": "planned"},
         {"file": "sources/b.txt", "vault_path": "sources/b.pdf-text.md", "kind": "PDF の本文", "source_id": f"{TOPIC}#2", "status": "planned"},
         {"file": "sources/gemini-report-x.md", "vault_path": "sources/gemini-report-x.md", "kind": "生成レポート", "source_id": f"{TOPIC}#3", "status": "planned"},
@@ -187,10 +187,10 @@ def test_cli_ok_and_failures(tmp_path):
     w = standard_work(tmp_path, root)
     _plan(tmp_path, w, root)
     assert run_cli(root).returncode == 0
-    (w / "report.md").write_text(report_md(claims=[("fox は犬", "確認済み", f"{TOPIC}#1", "the lazy dog")]), encoding="utf-8")
+    (w / "report.draft.md").write_text(report_md(claims=[("fox は犬", "確認済み", f"{TOPIC}#1", "the lazy dog")]), encoding="utf-8")
     bad = run_cli(root)
     assert bad.returncode == 1 and "fox は犬" in bad.stderr
-    (w / "report.md").write_text(report_md(claims=[("x", "未確認", "—", "")]), encoding="utf-8")
+    (w / "report.draft.md").write_text(report_md(claims=[("x", "未確認", "—", "")]), encoding="utf-8")
     assert run_cli(root).returncode == 1
     ok = run_cli(root, "--allow-no-confirmed")
     assert ok.returncode == 0 and "確認済みの主張は 0 件" in ok.stdout
@@ -201,3 +201,50 @@ def test_cli_without_a_publish_map_fails(tmp_path):
     standard_work(tmp_path, root)
     r = run_cli(root)
     assert r.returncode == 1 and "publish-map.json" in r.stderr
+
+
+def _publish_then(tmp_path, root):
+    from conftest import fake_scanner
+    import locations
+    import publish
+
+    publish.run(TOPIC, locations.validate_root(root), scanner=fake_scanner(tmp_path))
+
+
+def test_cli_checks_the_draft_when_present_and_says_so(tmp_path):
+    root = make_data_root(tmp_path)
+    w = standard_work(tmp_path, root)
+    _plan(tmp_path, w, root)
+    r = run_cli(root)
+    assert r.returncode == 0 and "ドラフト" in r.stdout
+
+
+def test_cli_checks_the_vault_report_when_there_is_no_draft_and_says_so(tmp_path):
+    root = make_data_root(tmp_path)
+    w = standard_work(tmp_path, root)
+    _publish_then(tmp_path, root)
+    assert not (w / "report.draft.md").exists()
+    r = run_cli(root)
+    assert r.returncode == 0 and "vault の調査報告書" in r.stdout
+    vault_report = root / "vault" / "research" / TOPIC / f"{TOPIC}.md"
+    vault_report.write_text(report_md(claims=[("fox は犬", "確認済み", f"{TOPIC}#1", "the lazy dog")]), encoding="utf-8")
+    bad = run_cli(root)
+    assert bad.returncode == 1 and "fox は犬" in bad.stderr  # the vault report really is what gets checked
+
+
+def test_cli_ignores_a_legacy_report_md_and_warns(tmp_path):
+    root = make_data_root(tmp_path)
+    w = standard_work(tmp_path, root)
+    _plan(tmp_path, w, root)
+    (w / "report.md").write_text("not a report at all\n", encoding="utf-8")
+    r = run_cli(root)
+    assert r.returncode == 0 and "WARN" in r.stdout and "report.md" in r.stdout and "無視" in r.stdout
+
+
+def test_cli_without_draft_or_vault_report_fails(tmp_path):
+    root = make_data_root(tmp_path)
+    w = standard_work(tmp_path, root)
+    _plan(tmp_path, w, root)
+    (w / "report.draft.md").unlink()
+    r = run_cli(root)
+    assert r.returncode == 1 and "調査報告書" in r.stderr

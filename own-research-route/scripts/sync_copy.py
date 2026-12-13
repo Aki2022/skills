@@ -8,8 +8,9 @@
 写しの本文のハッシュ（copy_body_sha256、冒頭の欄を除いた本文）を書く。repo 側を直接直さない。
 状態と終了コード: 0 最新（作った・書き直したときも 0）／1 失敗／3 先に聞く（公開・判定不能・共同作業者あり。--approved が push 先と完全一致なら進む）／
 10 古い（--check のみ。通常は書き直す）／11 repo で直接直されている（上書きしない）／12 写しが無い（--check のみ）／13 印の無い同名のファイルがある（上書きしない）／
-14 --add-repo で作業フォルダの report.md の repos に足した（再公開が要る）。
---add-repo は作業フォルダの report.md だけを直し、vault の調査報告書は直さない。標準ライブラリだけ。
+14 --add-repo でドラフト（作業フォルダの report.draft.md）の repos に足した（再公開が要る）。
+--add-repo は、ドラフトが無ければ publish.py の checkout をしてから、ドラフトだけを直す。vault の調査報告書は直さない（vault の報告書が既にその repo を
+載せていればドラフトも作らず 0）。標準ライブラリだけ。
 """
 
 from __future__ import annotations
@@ -26,8 +27,9 @@ from urllib.parse import unquote
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _frontmatter  # noqa: E402
 import locations  # noqa: E402
+import publish  # noqa: E402
 import repo_policy  # noqa: E402
-from _common import atomic_write_text, sha256_bytes  # noqa: E402
+from _common import DRAFT_NAME, atomic_write_text, sha256_bytes  # noqa: E402
 from topic_lock import LockError, TopicLock  # noqa: E402
 
 OK, ERROR, ASK_FIRST, STALE, EDITED, MISSING, FOREIGN, REPUBLISH = 0, 1, 3, 10, 11, 12, 13, 14
@@ -177,7 +179,7 @@ def run(topic: str, loc, repo: Path, *, check: bool = False, approved: str | Non
     if not work.is_dir():
         return Result(ERROR, f"作業フォルダが無い: {work}")
     if add_repo:
-        return _add_repo(topic, work, _repo_name(top))
+        return _add_repo(topic, work, vault, _repo_name(top))
     if not vault_report.is_file():
         return Result(ERROR, f"vault に調査報告書が無い（先に publish.py を実行する）: {topic}/{topic}.md")
     vault_bytes = vault_report.read_bytes()
@@ -194,9 +196,6 @@ def run(topic: str, loc, repo: Path, *, check: bool = False, approved: str | Non
             entries = json.loads(mp.read_text(encoding="utf-8"))["entries"]
         except (OSError, ValueError, KeyError) as exc:
             return Result(ERROR, f"{PUBLISH_MAP} を読めない。先に publish.py を実行する: {exc}")
-        rep = next((e for e in entries if e.get("file") == "report.md"), None)
-        if rep is None or rep.get("status") != "published":
-            return Result(ERROR, "調査報告書がまだ vault に出ていない（publish.py を実行する）。公開し終えてから写しを同期する")
         code, env = _state(copy_path, vault_sha)
         if code == OK:
             return Result(OK, f"写しは最新（変更なし）: {copy_path}")
@@ -216,26 +215,41 @@ def run(topic: str, loc, repo: Path, *, check: bool = False, approved: str | Non
             return Result(ASK_FIRST, f"先に聞く: {decision.message}")
         atomic_write_text(copy_path, build_copy(body, f"vault/research/{topic}/{topic}.md", vault_sha))
         warnings = []
-        lead = _frontmatter.leading_block(vault_bytes.decode("utf-8", errors="replace"))
-        repos = _frontmatter.parse(lead[0]).get("repos") if lead else None
+        repos = _repos_of(vault_bytes.decode("utf-8", errors="replace"))
         if isinstance(repos, list) and _repo_name(top) not in repos:
-            warnings.append(f"vault の調査報告書の repos に {_repo_name(top)} が無い。足すなら --add-repo → publish.py（同期は vault の報告書を書き換えない）")
+            warnings.append(f"vault の調査報告書の repos に {_repo_name(top)} が無い。足すなら --add-repo → publish.py {topic}（同期は vault の報告書を書き換えない）")
         verb = "作った" if code == MISSING else "古かったので書き直した"
         return Result(OK, f"写しを{verb}: {copy_path}", warnings)
 
 
-def _add_repo(topic: str, work: Path, repo_name: str) -> Result:
-    report = work / "report.md"
+def _repos_of(text: str):
+    lead = _frontmatter.leading_block(text)
+    return _frontmatter.parse(lead[0]).get("repos") if lead else None
+
+
+def _add_repo(topic: str, work: Path, vault: Path, repo_name: str) -> Result:
+    draft = work / DRAFT_NAME
     with TopicLock(work):
+        if not draft.is_file():
+            vault_report = vault / f"{topic}.md"
+            if not vault_report.is_file():
+                return Result(ERROR, f"vault に調査報告書もドラフトも無い。{DRAFT_NAME} を references/report-template.md の形で書いてから実行する")
+            vault_repos = _repos_of(vault_report.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(vault_repos, list) and repo_name in vault_repos:
+                return Result(OK, f"vault の調査報告書の repos に {repo_name} は既にある（ドラフトは作らない・変更なし）")
+            try:
+                publish.checkout_locked(topic, work, vault)
+            except publish.PublishError as exc:
+                return Result(ERROR, f"ドラフトを checkout できない: {exc}")
         try:
-            text = report.read_text(encoding="utf-8")
+            text = draft.read_text(encoding="utf-8")
             new, changed = _frontmatter.add_to_list(text, "repos", repo_name)
         except (OSError, ValueError) as exc:
-            return Result(ERROR, f"作業フォルダの report.md の repos を直せない: {exc}")
+            return Result(ERROR, f"ドラフトの repos を直せない: {exc}")
         if not changed:
-            return Result(OK, f"repos に {repo_name} は既にある（変更なし）")
-        atomic_write_text(report, new)
-    return Result(REPUBLISH, f"作業フォルダの report.md の repos に {repo_name} を足した。vault の調査報告書は変えていない。publish.py {topic} で再公開してから同期する")
+            return Result(OK, f"ドラフトの repos に {repo_name} は既にある（変更なし）")
+        atomic_write_text(draft, new)
+    return Result(REPUBLISH, f"ドラフト（{DRAFT_NAME}）の repos に {repo_name} を足した。vault の調査報告書は変えていない。publish.py {topic} で再公開してから同期する")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -244,7 +258,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo", required=True, help="写しを置く repo のフォルダ")
     parser.add_argument("--check", action="store_true", help="状態だけを調べる（書かない。gh も引かない）")
     parser.add_argument("--approved", metavar="HOST/OWNER/REPO", help="依頼者が承認した push 先。解決した push 先と完全に一致したときだけ効く")
-    parser.add_argument("--add-repo", action="store_true", help="作業フォルダの report.md の repos に、この repo の名前を足す（同期はしない）")
+    parser.add_argument("--add-repo", action="store_true", help=f"ドラフト（{DRAFT_NAME}。無ければ checkout する）の repos に、この repo の名前を足す（同期はしない）")
     args = parser.parse_args(argv)
     try:
         loc, _, _ = locations.resolve(args.topic)

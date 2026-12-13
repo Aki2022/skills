@@ -4,13 +4,13 @@
 
 | 置き場 | 場所 | 置くもの | 性質 |
 | --- | --- | --- | --- |
-| 作業フォルダ | データの根の `attachments/research/<話題>/`（vault の外） | imozuru の一式すべて（`sources/`・`fetch-log.jsonl`・`map.md`・PDF・html・状態記録）と `report.md`・`publish-map.json`・`runs/` | 道具はここで動かす。git に入らない（クラウド同期だけ） |
+| 作業フォルダ | データの根の `attachments/research/<話題>/`（vault の外） | imozuru の一式すべて（`sources/`・`fetch-log.jsonl`・`map.md`・PDF・html・状態記録）と編集中だけのドラフト `report.draft.md`・`publish-map.json`・`runs/` | 道具はここで動かす。git に入らない（クラウド同期だけ） |
 | 話題フォルダ | データの根の `vault/research/<話題>/` | `.md` だけ。`<話題>.md`（調査報告書）と `sources/`（原文・PDF の本文・生成レポート） | 調査の記録の正。vector 検索と vault の自動バックアップの対象 |
 | repo の写し | `<repo>/research/<話題>.md` | 調査報告書の写しだけ（原文は置かない） | 正ではない。repo 側で直さない |
 
 ## 話題フォルダへ出すもの・出さないもの
 
-- 出す: 報告書（`report.md` → `<話題>.md`）、`sources/*.md` の原文（中身は同一）、兄弟の `.pdf` を持つ `sources/*.txt`（1 バイトも変えず `<stem>.pdf-text.md`）、`sources/gemini-report-*.md`（生成レポート。種別はこの接頭辞で見分け、原文の中に印を書き足さない）。
+- 出す: 報告書（ドラフト `report.draft.md` → `<話題>.md`。ドラフトが無いときは vault の報告書を書き換えず、原文だけを出す）、`sources/*.md` の原文（中身は同一）、兄弟の `.pdf` を持つ `sources/*.txt`（1 バイトも変えず `<stem>.pdf-text.md`）、`sources/gemini-report-*.md`（生成レポート。種別はこの接頭辞で見分け、原文の中に印を書き足さない）。
 - 出さない: `map.md`・`log.md`・`article.md`・`insight.md`・html・json・jsonl・pdf・鍵・状態記録・兄弟の `.pdf` が無い `.txt`。
 - 出す前に、原文ごとに `fetch-log.jsonl` の OK の行（sha256 が中身と合う）があること。1 件でも合わなければ何も出さない。
 - 出す前の検査に当たったファイルは出さない（WITHHELD。作業フォルダにだけ残る）。理由は `publish-map.json` の `reason`:
@@ -21,9 +21,17 @@
 - 一式は作業フォルダの `.publish-staging/`（vault の外）でそろえて照合してから置く。失敗したら置いたものを戻す。戻せなければ作業フォルダに `.publish-incomplete` を残して非 0。
 - 同じ話題に書く実行は 1 つだけ（作業フォルダの `.topic.lock`）。古い鍵は奪わず、報告して止まる。人が確かめて消す。
 
+## 調査報告書は 1 つだけ（vault の `<話題>.md`）
+
+- 持続する置き場は vault の `<話題>.md` だけ（正）。作業フォルダの `report.draft.md` は編集中だけ存在する一時のドラフトで、`<話題>.md` として出すと消える。この名前では出さない。
+- 編集の始めは `publish.py <話題> --checkout`（vault の報告書をドラフトへ写し、その sha256 を `publish-map.json` の `draft_base` に記録する）。初回（vault に報告書が無い）は、テンプレートからドラフトを書く（base は無しとして記録される）。
+- 出すとき、vault の報告書のいまの sha256 が base と一致しなければ（checkout の後に人が直した）上書きせず止まる。checkout の前に人が直した分は、そのまま出発点になる。
+- ドラフトが無いときの `publish.py` は報告書を書き換えず（vault の報告書を検査して）原文だけを出す。
+- 旧い配置の `<作業フォルダ>/report.md` は読まない。残っていれば警告が出る（vault の報告書と同じ中身なら消してよい。skill は消さない）。
+
 ## 写しの状態
 
-`sync_copy.py` の終了コード: 0 最新（作った・書き直したときも）／3 先に聞く／10 古い（`--check` のみ）／11 repo で直接直されている／12 無い（`--check` のみ）／13 印の無い同名のファイル／14 `--add-repo` 後で再公開が要る。
+`sync_copy.py` の終了コード: 0 最新（作った・書き直したときも）／3 先に聞く／10 古い（`--check` のみ）／11 repo で直接直されている／12 無い（`--check` のみ）／13 印の無い同名のファイル／14 `--add-repo` 後で再公開が要る（ドラフトが無ければ checkout してからドラフトの `repos` を直す。vault の報告書が既に載せていれば 0 で、ドラフトは作らない）。
 写しの冒頭に、写しであること・正の場所・`source_sha256`（vault の報告書のファイル全体）・`copy_body_sha256`（冒頭を除いた本文）を書く。
 11・13 は上書きせず止まる。Gemini の会話の URL は写しに載せない。
 

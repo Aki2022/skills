@@ -43,7 +43,7 @@ def dest_ok(repo_dir, **kw):
 @pytest.fixture
 def env(tmp_path):
     root = make_data_root(tmp_path)
-    work = standard_work(tmp_path, root, report=report_md(extra=EXTRA))
+    work = standard_work(tmp_path, root, draft=report_md(extra=EXTRA))
     loc = locations.validate_root(root)
     publish.run(TOPIC, loc, scanner=fake_scanner(tmp_path))
     repo = tmp_path / "repo"
@@ -275,26 +275,61 @@ def test_the_vault_report_is_never_modified_by_sync(env):
 
 # --- add-repo ---------------------------------------------------------------------------------------------------------
 
-def test_add_repo_edits_the_work_report_only_and_demands_a_republish(env):
+def draft(env):
+    return env["work"] / "report.draft.md"
+
+
+def test_add_repo_without_a_draft_checks_out_and_edits_the_draft_only_and_demands_a_republish(env):
+    assert not draft(env).exists()
     res = sync(env, add_repo=True)
-    assert res.code == sync_copy.REPUBLISH and "publish.py" in res.message
-    assert "repos: [repo]" in (env["work"] / "report.md").read_text(encoding="utf-8")
+    assert res.code == sync_copy.REPUBLISH and f"publish.py {TOPIC}" in res.message
+    assert "repos: [repo]" in draft(env).read_text(encoding="utf-8")
     assert "repos: []" in vault_report(env).read_text(encoding="utf-8")  # the vault report is untouched
     assert not env["copy"].exists()  # no sync happens in this step
+    assert json.loads((env["work"] / "publish-map.json").read_text(encoding="utf-8"))["draft_base"] == sha(vault_report(env).read_bytes())
+
+
+def test_add_repo_then_publish_then_sync_closes_the_loop(env):
+    sync(env, add_repo=True)
+    publish.run(TOPIC, env["loc"], scanner=fake_scanner(env["tmp"]))
+    assert not draft(env).exists() and "repos: [repo]" in vault_report(env).read_text(encoding="utf-8")
+    assert sync(env).code == sync_copy.OK and env["copy"].exists()
+
+
+def test_add_repo_when_the_vault_report_already_lists_the_repo_creates_no_draft(env):
+    sync(env, add_repo=True)
+    publish.run(TOPIC, env["loc"], scanner=fake_scanner(env["tmp"]))
+    before = vault_report(env).read_bytes()
+    res = sync(env, add_repo=True)
+    assert res.code == sync_copy.OK and "既に" in res.message
+    assert not draft(env).exists() and vault_report(env).read_bytes() == before
 
 
 def test_add_repo_twice_changes_nothing_the_second_time(env):
     sync(env, add_repo=True)
-    before = (env["work"] / "report.md").read_bytes()
+    before = draft(env).read_bytes()
     res = sync(env, add_repo=True)
     assert res.code == sync_copy.OK and "既に" in res.message
-    assert (env["work"] / "report.md").read_bytes() == before
+    assert draft(env).read_bytes() == before
 
 
-def test_add_repo_keeps_existing_repos(env):
-    (env["work"] / "report.md").write_text(report_md(extra=EXTRA, repos="[other]"), encoding="utf-8")
+def test_add_repo_keeps_existing_repos_in_an_existing_draft(env):
+    draft(env).write_text(report_md(extra=EXTRA, repos="[other]"), encoding="utf-8")
     sync(env, add_repo=True)
-    assert "repos: [other, repo]" in (env["work"] / "report.md").read_text(encoding="utf-8")
+    assert "repos: [other, repo]" in draft(env).read_text(encoding="utf-8")
+
+
+def test_add_repo_edits_an_existing_in_progress_draft_in_place(env):
+    """an existing draft is edited in place (not re-checked-out): the user's in-progress text survives."""
+    draft(env).write_text(report_md(extra=EXTRA).replace("まとめ。", "書きかけ。"), encoding="utf-8")
+    sync(env, add_repo=True)
+    assert "書きかけ。" in draft(env).read_text(encoding="utf-8")
+
+
+def test_add_repo_without_a_vault_report_and_without_a_draft_is_an_error(env):
+    vault_report(env).unlink()
+    res = sync(env, add_repo=True)
+    assert res.code == sync_copy.ERROR and not draft(env).exists()
 
 
 def test_add_repo_from_a_git_worktree_records_the_repository_name_not_the_worktree_folder(env):
@@ -302,7 +337,7 @@ def test_add_repo_from_a_git_worktree_records_the_repository_name_not_the_worktr
     wt = env["tmp"] / "some-worktree-folder"
     subprocess.run(["git", "-C", str(env["repo"]), "worktree", "add", "-q", "--orphan", "-b", "topic", str(wt)], check=True)
     sync_copy.run(TOPIC, env["loc"], wt, add_repo=True, lookup=private_ok, destination=dest_ok)
-    text = (env["work"] / "report.md").read_text(encoding="utf-8")
+    text = draft(env).read_text(encoding="utf-8")
     assert "repos: [repo]" in text and "some-worktree-folder" not in text
 
 

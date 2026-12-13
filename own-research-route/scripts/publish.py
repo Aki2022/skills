@@ -2,8 +2,15 @@
 """作業フォルダから話題フォルダ（vault）へ、決まった種類だけを出す。
 
   publish.py <topic> [--plan] [--scanner CMD] [--hold NAME]... [--release NAME]... [--allow-no-confirmed]
+  publish.py <topic> --checkout
 
-出すもの（許可リスト）: 調査報告書（作業フォルダの report.md → <topic>.md）・sources/*.md の原文・兄弟の .pdf を持つ sources/*.txt（中身を 1 バイトも
+調査報告書の持続する置き場は vault の <topic>.md の 1 つだけ。作業フォルダには、編集中だけ存在する一時のドラフト report.draft.md を置く。
+- --checkout: vault の調査報告書をドラフトへ写し、その sha256 を base として publish-map.json（draft_base）に記録する。
+- ドラフトがあれば検査して <topic>.md として置き、ドラフトを消す。ただし vault の報告書の「いまの」sha256 が base と一致していること
+  （checkout の後に人が直していたら止まる。上書きしない）。初回（vault に報告書が無い）は base なし。
+- ドラフトが無く vault に報告書があれば、報告書は書き換えず（検査だけ vault の報告書に対して行い）原文だけを出す。
+
+出すもの（許可リスト）: 調査報告書（ドラフト → <topic>.md）・sources/*.md の原文・兄弟の .pdf を持つ sources/*.txt（中身を 1 バイトも
 変えず <stem>.pdf-text.md の名前で）・sources/gemini-report-*.md の生成レポート。map.md・log.md・article.md・insight.md・html・json・jsonl・pdf・
 鍵・状態記録は出さない。
 - 出す原文はすべて fetch-log.jsonl に OK の行があり、sha256 が中身と合うこと。1 件でも合わなければ何も出さずに失敗する。
@@ -13,7 +20,7 @@
   `---` の行が 2 つ以上ある原文は出すが、map に警告 index-may-drop-leading-text を残す。
 - publish-map.json（作業フォルダ）に、ファイル・vault の中のパス・sha256・種別・元の URL・原文の番号（<話題>#<n>、再実行で不変）・状態を残す。
 - 一式を作業フォルダの中の作業場所（vault の外）でそろえて照合してから話題フォルダへ置く。途中で失敗したら置いたものを戻し、戻せなければ
-  作業フォルダに .publish-incomplete を残して失敗する。再実行で何も変わらない。人が vault で直した調査報告書は上書きしない。
+  作業フォルダに .publish-incomplete を残して失敗する。再実行で何も変わらない。失敗したらドラフトは残り、vault の報告書は変わらない。
 - --plan は vault へ何も書かず、map だけを作る（調査報告書を書く前に、原文の番号と参照の表を得るため）。
 vault のデータ repo では git を動かさない。標準ライブラリだけ。
 """
@@ -35,7 +42,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _frontmatter  # noqa: E402
 import locations  # noqa: E402
 import report_check  # noqa: E402
-from _common import atomic_write_text, sha256_bytes  # noqa: E402
+from _common import DRAFT_NAME, atomic_write_bytes, atomic_write_text, legacy_warning, sha256_bytes  # noqa: E402
 from _ledger import LedgerError, checked_ok_rows, is_generated_report, read_rows  # noqa: E402
 from topic_lock import LockError, TopicLock  # noqa: E402
 
@@ -56,7 +63,7 @@ class PublishError(Exception):
 
 @dataclass
 class Candidate:
-    file: str  # 作業フォルダからの相対パス（sources/a.md・report.md）
+    file: str  # map に載る名前。原文は作業フォルダからの相対パス（sources/a.md）、調査報告書は vault での名前（<topic>.md）
     kind: str
     vault_path: str | None
     data: bytes
@@ -67,10 +74,16 @@ class Candidate:
     reason: str | None = None
     detail: str | None = None
     warnings: list[str] = field(default_factory=list)
+    src: str | None = None  # 作業フォルダからの読み元（既定は file）。調査報告書のドラフトは report.draft.md
+    from_vault: bool = False  # vault の調査報告書をそのまま使う（書き換えない）
 
     @property
     def name(self) -> str:
         return Path(self.file).name
+
+    @property
+    def read_path(self) -> str:
+        return self.src or self.file
 
 
 @dataclass
@@ -80,16 +93,28 @@ class Result:
     withheld: list[dict] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     plan: bool = False
+    report_source: str | None = None  # "draft"（ドラフトを検査して置いた）か "vault"（vault の報告書を書き換えずに検査した）
+    report_note: str = ""
+    draft_removed: bool = False
+
+
+@dataclass
+class CheckoutResult:
+    created: bool
+    message: str
 
 
 # --- discovery ---------------------------------------------------------------------------------------
 
-def _discover(work: Path, topic: str) -> list[Candidate]:
+def _discover(work: Path, vault: Path, topic: str) -> list[Candidate]:
     cands: list[Candidate] = []
-    report = work / "report.md"
-    if report.is_file():
-        data = report.read_bytes()
-        cands.append(Candidate("report.md", KIND_REPORT, f"{topic}.md", data, sha256_bytes(data)))
+    draft, vault_report = work / DRAFT_NAME, vault / f"{topic}.md"
+    if draft.is_file():
+        data = draft.read_bytes()
+        cands.append(Candidate(f"{topic}.md", KIND_REPORT, f"{topic}.md", data, sha256_bytes(data), src=DRAFT_NAME))
+    elif vault_report.is_file():
+        data = vault_report.read_bytes()
+        cands.append(Candidate(f"{topic}.md", KIND_REPORT, f"{topic}.md", data, sha256_bytes(data), from_vault=True))
     src = work / "sources"
     if not src.is_dir():
         raise PublishError(f"作業フォルダに sources/ が無い: {src}")
@@ -131,7 +156,7 @@ def _attach_ledger(work: Path, cands: list[Candidate]) -> dict[str, list[dict]]:
         if r.get("status") == "OK" and isinstance(r.get("file"), str):
             by_file.setdefault(r["file"], []).append(r)
     for c in cands:
-        if c.file == "report.md":
+        if c.kind == KIND_REPORT:
             continue
         row = checked.get(c.name)
         if row is None:
@@ -150,7 +175,7 @@ def _assign_ids(topic: str, cands: list[Candidate], previous: dict) -> int:
         if m:
             counter = max(counter, int(m.group(1)))
     for c in cands:
-        if c.file == "report.md":
+        if c.kind == KIND_REPORT:
             continue
         if c.file in ids:
             c.source_id = ids[c.file]
@@ -192,7 +217,7 @@ def _scanner_argv(scanner: str) -> list[str]:
 def _scan(argv: list[str], c: Candidate, work: Path, topic: str, data_root: Path) -> str | None:
     """検査に当たったら理由、通れば None。起動できない・時間切れは止める（fail closed）。"""
     source_path = f"vault/research/{topic}/{c.vault_path}"
-    cmd = [*argv, "scan-text", str(work / c.file), "--source-path", source_path, "--source-root", str(data_root)]
+    cmd = [*argv, "scan-text", str(work / c.read_path), "--source-path", source_path, "--source-root", str(data_root)]
     try:
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=SCAN_TIMEOUT)
     except (OSError, subprocess.SubprocessError) as exc:
@@ -215,7 +240,9 @@ def _preflight(cands: list[Candidate], by_file: dict[str, list[dict]], work: Pat
 
     for c in cands:
         text = c.data.decode("utf-8", errors="replace")
-        if c.file == "report.md":
+        if c.kind == KIND_REPORT:
+            if c.from_vault:
+                continue  # 書かない報告書は出す前の検査の対象外（vault にもう在るもの）
             if _project_in_report(text):
                 raise PublishError("調査報告書の front matter に project の欄がある（vault 全体の夜間の検査に当たる）。消してから出す")
             hit = _scan(scanner_argv, c, work, topic, loc.root)
@@ -245,7 +272,7 @@ def _preflight(cands: list[Candidate], by_file: dict[str, list[dict]], work: Pat
 
 def _entries(cands: list[Candidate], vault: Path, *, final: bool) -> list[dict]:
     out = []
-    ordered = sorted(cands, key=lambda c: (c.file != "report.md", int(c.source_id.rsplit("#", 1)[1]) if c.source_id else 0))
+    ordered = sorted(cands, key=lambda c: (c.kind != KIND_REPORT, int(c.source_id.rsplit("#", 1)[1]) if c.source_id else 0))
     for c in ordered:
         withheld = c.status == "withheld"
         if withheld:
@@ -284,13 +311,69 @@ def _load_map(work: Path) -> dict:
     return data
 
 
-def _write_map(work: Path, topic: str, entries: list[dict], counter: int, report_digest) -> None:
-    doc = {"version": 1, "topic": topic, "id_counter": counter, "report_digest": report_digest, "entries": entries}
+_ABSENT = object()
+
+
+def _write_map(work: Path, topic: str, entries: list[dict], counter: int, report_digest, draft_base=_ABSENT) -> None:
+    """draft_base はドラフトがあるときだけ載せる（値は checkout 時の vault の報告書の sha256。初回は null）。"""
+    doc = {"version": 1, "topic": topic, "id_counter": counter, "report_digest": report_digest}
+    if draft_base is not _ABSENT:
+        doc["draft_base"] = draft_base
+    doc["entries"] = entries
+    _write_doc(work, doc)
+
+
+def _write_doc(work: Path, doc: dict) -> None:
     text = json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
     path = work / PUBLISH_MAP
     if path.is_file() and path.read_text(encoding="utf-8") == text:
         return  # 何も変わらないときは書かない（再実行で何も変わらない）
     atomic_write_text(path, text)
+
+
+def _vault_report_sha(vault: Path, topic: str) -> str | None:
+    path = vault / f"{topic}.md"
+    return sha256_bytes(path.read_bytes()) if path.is_file() else None
+
+
+def checkout_locked(topic: str, work: Path, vault: Path) -> CheckoutResult:
+    """vault の調査報告書をドラフトへ写し、その sha256 を base として記録する。鍵は呼び手が持つ。失敗は PublishError。"""
+    if (work / INCOMPLETE_MARKER).exists():
+        raise PublishError(f"vault への公開が未完了（{INCOMPLETE_MARKER}）。公開し終えてから checkout する")
+    vault_report, draft = vault / f"{topic}.md", work / DRAFT_NAME
+    if not vault_report.is_file():
+        raise PublishError(
+            f"vault に調査報告書が無く、checkout するものが無い。references/report-template.md の形で {draft} を書き、"
+            f"publish.py {topic} --plan → publish.py {topic} で初回の公開をする"
+        )
+    data = vault_report.read_bytes()
+    digest = sha256_bytes(data)
+    if draft.is_file():
+        if draft.read_bytes() != data:
+            raise PublishError(
+                f"ドラフトが既にあり、vault の調査報告書と違う。上書きしない（書きかけを守る）: {draft}。"
+                f"続きを書くなら publish.py {topic}。捨てるなら人が消してから --checkout する"
+            )
+        _set_draft_base(work, topic, digest)
+        return CheckoutResult(False, f"ドラフトは vault の調査報告書と同じ（変更なし）: {draft}")
+    _set_draft_base(work, topic, digest)
+    atomic_write_bytes(draft, data)
+    return CheckoutResult(True, f"vault の調査報告書をドラフトへ写した: {draft}。直したら publish.py {topic}（出すとドラフトは消える）")
+
+
+def _set_draft_base(work: Path, topic: str, digest: str | None) -> None:
+    doc = _load_map(work) or {"version": 1, "topic": topic, "id_counter": 0, "report_digest": None, "entries": []}
+    doc["draft_base"] = digest
+    order = ["version", "topic", "id_counter", "report_digest", "draft_base", "entries"]
+    _write_doc(work, {**{k: doc[k] for k in order if k in doc}, **{k: v for k, v in doc.items() if k not in order}})
+
+
+def checkout(topic: str, loc: locations.Locations) -> CheckoutResult:
+    work, vault = locations.topic_paths(loc, topic)
+    if not work.is_dir():
+        raise PublishError(f"作業フォルダが無い: {work}")
+    with TopicLock(work):
+        return checkout_locked(topic, work, vault)
 
 
 # --- placement ---------------------------------------------------------------------------------------
@@ -350,14 +433,21 @@ def run(
     result = Result(plan=plan)
     with TopicLock(work):
         previous = _load_map(work)
-        cands = _discover(work, topic)
-        if not any(c.file == "report.md" for c in cands) and not plan:
-            raise PublishError(f"作業フォルダに report.md が無い（調査報告書を書いてから出す）: {work}")
+        cands = _discover(work, vault, topic)
+        report = next((c for c in cands if c.kind == KIND_REPORT), None)
+        has_draft = report is not None and not report.from_vault
+        legacy = legacy_warning(work)
+        if legacy:
+            result.warnings.append(legacy)
+        if report is None and not plan:
+            raise PublishError(f"調査報告書が無い（vault の {topic}.md も作業フォルダの {DRAFT_NAME} も無い）。{DRAFT_NAME} を references/report-template.md の形で書いてから出す: {work}")
+        base = previous.get("draft_base")  # 記録が無いのは checkout していないドラフト = base なし
+        if has_draft and not plan and _vault_report_sha(vault, topic) != base:
+            raise PublishError(_stale_base_message(topic, base))
         by_file = _attach_ledger(work, cands)
         counter = _assign_ids(topic, cands, previous)
         _preflight(cands, by_file, work, topic, loc, scanner_argv, list(hold), list(release))
         entries = _entries(cands, vault, final=not plan)
-        report = next((c for c in cands if c.file == "report.md"), None)
         result.withheld = [e for e in entries if e["status"] == "withheld"]
         for e in entries:
             for w in e["warnings"]:
@@ -367,26 +457,45 @@ def run(
                 if c.file == e["file"] and c.vault_path and (vault / c.vault_path).exists():
                     result.warnings.append(f"{c.file} は出せないが、vault に既にある（自動では消さない）: {c.vault_path}")
         if plan:
-            _write_map(work, topic, entries, counter, previous.get("report_digest"))
+            draft_base = base if has_draft else _ABSENT
+            _write_map(work, topic, entries, counter, previous.get("report_digest"), draft_base)
+            result.report_source = None if report is None else ("draft" if has_draft else "vault")
             return result
         try:
             report_check.check_report(report.data.decode("utf-8"), topic, entries, work, allow_no_confirmed=allow_no_confirmed)
         except (report_check.ReportCheckError, UnicodeDecodeError) as exc:
             detail = "; ".join(exc.problems) if isinstance(exc, report_check.ReportCheckError) else "UTF-8 でない"
-            raise PublishError(f"調査報告書の検査に失敗した（出さない）: {detail}") from exc
-        _publish(topic, work, vault, cands, entries, counter, previous, result)
+            where = "ドラフト" if has_draft else "vault の調査報告書"
+            raise PublishError(f"調査報告書（{where}）の検査に失敗した（出さない）: {detail}") from exc
+        _publish(topic, work, vault, cands, entries, counter, report, result)
+        if has_draft:
+            result.report_source = "draft"
+            result.report_note = f"ドラフトを検査して {topic}.md として置いた"
+            try:
+                (work / DRAFT_NAME).unlink()
+            except OSError as exc:
+                raise PublishError(f"vault へは出せたが、ドラフトを消せなかった（次の編集は --checkout から）: {exc}") from exc
+            result.draft_removed = True
+        else:
+            result.report_source = "vault"
+            result.report_note = "調査報告書は書き換えていない（vault の報告書をそのまま検査した）"
     return result
 
 
-def _publish(topic, work: Path, vault: Path, cands, entries, counter, previous, result: Result) -> None:
-    todo = [c for c in cands if c.status != "withheld"]
-    report = next(c for c in cands if c.file == "report.md")
-    # 人が直した調査報告書を上書きしない
-    vault_report = vault / report.vault_path
-    if vault_report.is_file():
-        current = sha256_bytes(vault_report.read_bytes())
-        if current != report.sha and current != previous.get("report_digest"):
-            raise PublishError(f"vault の調査報告書 {report.vault_path} は、skill が最後に書いた後に人が直した（または skill が書いたものでない）。上書きしない。確かめてから対処する")
+def _stale_base_message(topic: str, base) -> str:
+    if base is None:
+        return (
+            f"vault に調査報告書があるのに、ドラフトが --checkout を経ていない（base なし）。上書きしない。"
+            f"vault の報告書を使うなら {DRAFT_NAME} を退けて publish.py {topic} --checkout からやり直す（書きかけは手で統合する）"
+        )
+    return (
+        f"vault の調査報告書が --checkout の後に変わった（人が直した）。ドラフトで上書きしない。"
+        f"手で統合するか、{DRAFT_NAME} を退けて publish.py {topic} --checkout からやり直す"
+    )
+
+
+def _publish(topic, work: Path, vault: Path, cands, entries, counter, report: Candidate, result: Result) -> None:
+    todo = [c for c in cands if c.status != "withheld" and not c.from_vault]  # vault の報告書をそのまま使うときは書かない
     # 原文は書き換えない決まり。違うものが既にあれば止まる（上書きしない）
     for c in todo:
         dest = vault / c.vault_path
@@ -403,7 +512,7 @@ def _publish(topic, work: Path, vault: Path, cands, entries, counter, previous, 
             if sha256_bytes(target.read_bytes()) != c.sha:
                 raise PublishError(f"作業場所での写しが元と合わない: {c.file}")
         # 2. 置く（原文を先、調査報告書を最後）。置いたものは記録し、失敗したら戻す
-        order = [c for c in todo if c is not report] + [report]
+        order = [c for c in todo if c is not report] + ([] if report.from_vault else [report])
         created: list[Path] = []
         d = vault
         missing = []
@@ -453,13 +562,20 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="作業フォルダから話題フォルダ（vault）へ決まった種類だけを出す")
     parser.add_argument("topic")
     parser.add_argument("--plan", action="store_true", help="vault へ何も書かず、publish-map.json だけを作る")
+    parser.add_argument("--checkout", action="store_true", help=f"vault の調査報告書を作業フォルダの {DRAFT_NAME} へ写し、その sha256 を base に記録する（編集の始め）")
     parser.add_argument("--scanner", help=f"検査器のコマンド（既定は環境変数 {SCANNER_ENV}、なければ {DEFAULT_SCANNER}）")
     parser.add_argument("--hold", action="append", default=[], metavar="NAME", help="聞いてから出すファイルを名指しで止める（繰り返し可）")
     parser.add_argument("--release", action="append", default=[], metavar="NAME", help="依頼者に確認できた ask-first のファイルを出す（繰り返し可）")
     parser.add_argument("--allow-no-confirmed", action="store_true", help="確認済みの行が 0 件でも通す")
     args = parser.parse_args(argv)
+    if args.checkout and (args.plan or args.hold or args.release or args.allow_no_confirmed or args.scanner):
+        print("ERROR: --checkout は他の指定と一緒に使わない", file=sys.stderr)
+        return 1
     try:
         loc, _, _ = locations.resolve(args.topic)
+        if args.checkout:
+            print(checkout(args.topic, loc).message)
+            return 0
         res = run(
             args.topic, loc, scanner=args.scanner, hold=args.hold, release=args.release, plan=args.plan, allow_no_confirmed=args.allow_no_confirmed
         )
@@ -472,6 +588,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"OK: 置いた {len(res.placed)} 件、変更なし {len(res.unchanged)} 件")
         for p in res.placed:
             print(f"  置いた {p}")
+        if res.report_note:
+            print(res.report_note)
+        if res.draft_removed:
+            print(f"{DRAFT_NAME} を消した（次に直すときは publish.py {args.topic} --checkout から）")
     for e in res.withheld:
         print(f"WITHHELD {e['file']}（{e['reason']}）: 作業フォルダにだけ残した。調査報告書の未解決の点に「vault に出していない」と書く")
     for w in res.warnings:

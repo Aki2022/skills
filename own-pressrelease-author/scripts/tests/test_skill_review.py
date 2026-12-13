@@ -23,3 +23,16 @@ def test_review_m8_exclusions_precede_general_routing():
     assert step.index('0. 表の「対象外」') < step.index('1. 器や目的')
     assert '成功の条件で判定せず' in step.split('1. 器や目的')[0]
     assert 'LP とリリースを両方頼まれた場合' in step
+
+
+def test_review_skill_paths_use_one_skill_dir_notation():
+    import re
+    skill = SKILL.read_text()
+    bare = re.findall(r'(?<![\w/>-])(?:references|scripts)/[\w.-]+', skill)
+    assert not bare, bare
+
+
+def test_review_skill_names_artifact_folder_when_resuming():
+    intro = SKILL.read_text().split('## 言葉', 1)[0]
+    resume = next(sentence for sentence in intro.split('。') if '中断時' in sentence)
+    assert '<成果物フォルダ>' in resume and 'intake.md' in resume, resume

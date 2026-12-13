@@ -286,3 +286,27 @@ def test_heading_and_bullet_external_fact_blocks_do_not_share_sources(good):
     check_updated(good, 1, '外部FACTの出典欄が空: URL')
     replace(path, '- URL:\n', '- URL: https://example.org\n')
     check_updated(good, 0, None)
+
+
+def test_review_h1_numbered_external_fact_block_is_checked(good):
+    facts = ('- 外部FACT: 42%\n- 引用: 42%\n- 発表主体: 例\n- 調査対象: 企業\n'
+             '- 分母: 100社\n- 時期: 2026年\n- URL: https://example.com\n\n'
+             '1. 外部FACT: 83%\n   - 引用: 83%\n   - 発表主体: 例\n   - 調査対象: 企業\n'
+             '   - 分母: 100社\n   - 時期: 2026年\n   - URL:')
+    path = good / 'factbook.md'
+    replace(path, 'N1の種類: 創業者の原体験', 'N1の種類: 創業者の原体験\n' + facts)
+    check_updated(good, 1, '外部FACTの出典欄が空: URL')
+    replace(path, '   - URL:\n', '   - URL: https://example.org\n')
+    check_updated(good, 0, None)
+
+
+@pytest.mark.parametrize('record', ['- 公開顧客情報: なし\n', '| 値 | 種類 | 公開許可 |\n| --- | --- | --- |\n| なし | 該当なし | 該当なし |\n'])
+def test_review_m2_none_sentinel_is_not_a_customer_value(good, record):
+    # 「なし」は顧客情報が無いという記録で、公開用の「該当なし」に当てない。
+    with (good / 'intake.md').open('a', encoding='utf-8') as doc:
+        doc.write('\n' + record)
+    check_updated(good, 0, None)
+    with (good / 'intake.md').open('a', encoding='utf-8') as doc:
+        doc.write('\n- 公開顧客情報: 田中様\n')
+    replace(good / 'release.md', '## 顧客の声・根拠\n該当なし', '## 顧客の声・根拠\n田中様の事例')
+    check_updated(good, 1, '公開許可の記録が無い顧客情報: 田中様')

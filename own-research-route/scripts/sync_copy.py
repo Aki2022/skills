@@ -150,6 +150,18 @@ def _state(copy_path: Path, vault_sha: str) -> tuple[int, Envelope | None]:
     return (OK if env.source_sha256 == vault_sha else STALE), env
 
 
+def _repo_name(top: Path) -> str:
+    """repo の名前。linked worktree の中では最上位のフォルダ名が worktree の名前になるので、共通の .git の親で決める。"""
+    try:
+        out = subprocess.run(["git", "-C", str(top), "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return top.name
+    common = Path(out.stdout.strip()) if out.returncode == 0 and out.stdout.strip() else None
+    if common is not None and common.name == ".git":
+        return common.parent.name
+    return top.name
+
+
 def run(topic: str, loc, repo: Path, *, check: bool = False, approved: str | None = None, add_repo: bool = False,
         lookup=repo_policy.lookup_repo_state, destination=repo_policy.push_destination) -> Result:
     work, vault = locations.topic_paths(loc, topic)
@@ -165,7 +177,7 @@ def run(topic: str, loc, repo: Path, *, check: bool = False, approved: str | Non
     if not work.is_dir():
         return Result(ERROR, f"作業フォルダが無い: {work}")
     if add_repo:
-        return _add_repo(topic, work, top.name)
+        return _add_repo(topic, work, _repo_name(top))
     if not vault_report.is_file():
         return Result(ERROR, f"vault に調査報告書が無い（先に publish.py を実行する）: {topic}/{topic}.md")
     vault_bytes = vault_report.read_bytes()
@@ -206,8 +218,8 @@ def run(topic: str, loc, repo: Path, *, check: bool = False, approved: str | Non
         warnings = []
         lead = _frontmatter.leading_block(vault_bytes.decode("utf-8", errors="replace"))
         repos = _frontmatter.parse(lead[0]).get("repos") if lead else None
-        if isinstance(repos, list) and top.name not in repos:
-            warnings.append(f"vault の調査報告書の repos に {top.name} が無い。足すなら --add-repo → publish.py（同期は vault の報告書を書き換えない）")
+        if isinstance(repos, list) and _repo_name(top) not in repos:
+            warnings.append(f"vault の調査報告書の repos に {_repo_name(top)} が無い。足すなら --add-repo → publish.py（同期は vault の報告書を書き換えない）")
         verb = "作った" if code == MISSING else "古かったので書き直した"
         return Result(OK, f"写しを{verb}: {copy_path}", warnings)
 

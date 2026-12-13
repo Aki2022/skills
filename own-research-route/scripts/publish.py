@@ -5,9 +5,11 @@
   publish.py <topic> --checkout
 
 調査報告書の持続する置き場は vault の <topic>.md の 1 つだけ。作業フォルダには、編集中だけ存在する一時のドラフト report.draft.md を置く。
-- --checkout: vault の調査報告書をドラフトへ写し、その sha256 を base として publish-map.json（draft_base）に記録する。
-- ドラフトがあれば検査して <topic>.md として置き、ドラフトを消す。ただし vault の報告書の「いまの」sha256 が base と一致していること
-  （checkout の後に人が直していたら止まる。上書きしない）。初回（vault に報告書が無い）は base なし。
+- --checkout: ドラフトの 1 行目にマーカー `<!-- own-research-route:draft base=<checkout 時の vault の報告書の sha256> -->` を書き、続けて vault の
+  報告書をそのまま写す。base はドラフト自身が持つ（publish-map.json には書かない）。
+- ドラフトがあれば、マーカーを除いた本文を検査して <topic>.md として置き、ドラフトを消す。マーカーがあれば base が vault の報告書の「いまの」sha256 と
+  一致していること（checkout の後に人が直していたら止まる）。マーカーが無いドラフトは、vault に報告書が無い初回の公開だけ許す（あれば要 checkout で止まる）。
+  形が違うマーカーは止まる（本文として出さない）。
 - ドラフトが無く vault に報告書があれば、報告書は書き換えず（検査だけ vault の報告書に対して行い）原文だけを出す。
 
 出すもの（許可リスト）: 調査報告書（ドラフト → <topic>.md）・sources/*.md の原文・兄弟の .pdf を持つ sources/*.txt（中身を 1 バイトも
@@ -42,7 +44,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _frontmatter  # noqa: E402
 import locations  # noqa: E402
 import report_check  # noqa: E402
-from _common import DRAFT_NAME, atomic_write_bytes, atomic_write_text, legacy_warning, sha256_bytes  # noqa: E402
+from _common import DRAFT_NAME, DraftMarkerError, atomic_write_bytes, atomic_write_text, draft_bytes, legacy_warning, sha256_bytes, split_draft  # noqa: E402
 from _ledger import LedgerError, checked_ok_rows, is_generated_report, read_rows  # noqa: E402
 from topic_lock import LockError, TopicLock  # noqa: E402
 
@@ -76,6 +78,7 @@ class Candidate:
     warnings: list[str] = field(default_factory=list)
     src: str | None = None  # 作業フォルダからの読み元（既定は file）。調査報告書のドラフトは report.draft.md
     from_vault: bool = False  # vault の調査報告書をそのまま使う（書き換えない）
+    marker_base: str | None = None  # ドラフトの先頭マーカーの base（マーカーが無ければ None）
 
     @property
     def name(self) -> str:
@@ -106,12 +109,19 @@ class CheckoutResult:
 
 # --- discovery ---------------------------------------------------------------------------------------
 
+def _read_draft(draft: Path) -> tuple[str | None, bytes]:
+    try:
+        return split_draft(draft.read_bytes())
+    except DraftMarkerError as exc:
+        raise PublishError(f"ドラフトのマーカーが不正で止まる（本文として出さない）: {exc}: {draft}") from exc
+
+
 def _discover(work: Path, vault: Path, topic: str) -> list[Candidate]:
     cands: list[Candidate] = []
     draft, vault_report = work / DRAFT_NAME, vault / f"{topic}.md"
     if draft.is_file():
-        data = draft.read_bytes()
-        cands.append(Candidate(f"{topic}.md", KIND_REPORT, f"{topic}.md", data, sha256_bytes(data), src=DRAFT_NAME))
+        base, data = _read_draft(draft)  # 出すのはマーカーを除いた本文
+        cands.append(Candidate(f"{topic}.md", KIND_REPORT, f"{topic}.md", data, sha256_bytes(data), src=DRAFT_NAME, marker_base=base))
     elif vault_report.is_file():
         data = vault_report.read_bytes()
         cands.append(Candidate(f"{topic}.md", KIND_REPORT, f"{topic}.md", data, sha256_bytes(data), from_vault=True))
@@ -311,16 +321,9 @@ def _load_map(work: Path) -> dict:
     return data
 
 
-_ABSENT = object()
-
-
-def _write_map(work: Path, topic: str, entries: list[dict], counter: int, report_digest, draft_base=_ABSENT) -> None:
-    """draft_base はドラフトがあるときだけ載せる（値は checkout 時の vault の報告書の sha256。初回は null）。"""
-    doc = {"version": 1, "topic": topic, "id_counter": counter, "report_digest": report_digest}
-    if draft_base is not _ABSENT:
-        doc["draft_base"] = draft_base
-    doc["entries"] = entries
-    _write_doc(work, doc)
+def _write_map(work: Path, topic: str, entries: list[dict], counter: int, report_digest) -> None:
+    doc = {"version": 1, "topic": topic, "id_counter": counter, "report_digest": report_digest, "entries": entries}
+    _write_doc(work, doc)  # 古い map の draft_base は引き継がない（次の書き込みで消える）
 
 
 def _write_doc(work: Path, doc: dict) -> None:
@@ -337,7 +340,7 @@ def _vault_report_sha(vault: Path, topic: str) -> str | None:
 
 
 def checkout_locked(topic: str, work: Path, vault: Path) -> CheckoutResult:
-    """vault の調査報告書をドラフトへ写し、その sha256 を base として記録する。鍵は呼び手が持つ。失敗は PublishError。"""
+    """ドラフトの 1 行目にマーカー（base = いまの vault の報告書の sha256）を書き、続けて vault の報告書をそのまま写す。鍵は呼び手が持つ。失敗は PublishError。"""
     if (work / INCOMPLETE_MARKER).exists():
         raise PublishError(f"vault への公開が未完了（{INCOMPLETE_MARKER}）。公開し終えてから checkout する")
     vault_report, draft = vault / f"{topic}.md", work / DRAFT_NAME
@@ -349,23 +352,15 @@ def checkout_locked(topic: str, work: Path, vault: Path) -> CheckoutResult:
     data = vault_report.read_bytes()
     digest = sha256_bytes(data)
     if draft.is_file():
-        if draft.read_bytes() != data:
+        base, body = _read_draft(draft)
+        if body != data or base != digest:
             raise PublishError(
-                f"ドラフトが既にあり、vault の調査報告書と違う。上書きしない（書きかけを守る）: {draft}。"
+                f"ドラフトが既にあり、vault の調査報告書（いまの sha256）と本文か base が違う。上書きしない（書きかけを守る）: {draft}。"
                 f"続きを書くなら publish.py {topic}。捨てるなら人が消してから --checkout する"
             )
-        _set_draft_base(work, topic, digest)
         return CheckoutResult(False, f"ドラフトは vault の調査報告書と同じ（変更なし）: {draft}")
-    _set_draft_base(work, topic, digest)
-    atomic_write_bytes(draft, data)
-    return CheckoutResult(True, f"vault の調査報告書をドラフトへ写した: {draft}。直したら publish.py {topic}（出すとドラフトは消える）")
-
-
-def _set_draft_base(work: Path, topic: str, digest: str | None) -> None:
-    doc = _load_map(work) or {"version": 1, "topic": topic, "id_counter": 0, "report_digest": None, "entries": []}
-    doc["draft_base"] = digest
-    order = ["version", "topic", "id_counter", "report_digest", "draft_base", "entries"]
-    _write_doc(work, {**{k: doc[k] for k in order if k in doc}, **{k: v for k, v in doc.items() if k not in order}})
+    atomic_write_bytes(draft, draft_bytes(digest, data))
+    return CheckoutResult(True, f"vault の調査報告書をドラフトへ写した（1 行目のマーカーは消さない）: {draft}。直したら publish.py {topic}（出すとドラフトは消える）")
 
 
 def checkout(topic: str, loc: locations.Locations) -> CheckoutResult:
@@ -441,9 +436,8 @@ def run(
             result.warnings.append(legacy)
         if report is None and not plan:
             raise PublishError(f"調査報告書が無い（vault の {topic}.md も作業フォルダの {DRAFT_NAME} も無い）。{DRAFT_NAME} を references/report-template.md の形で書いてから出す: {work}")
-        base = previous.get("draft_base")  # 記録が無いのは checkout していないドラフト = base なし
-        if has_draft and not plan and _vault_report_sha(vault, topic) != base:
-            raise PublishError(_stale_base_message(topic, base))
+        if has_draft and not plan:
+            _check_draft_base(topic, report.marker_base, _vault_report_sha(vault, topic))
         by_file = _attach_ledger(work, cands)
         counter = _assign_ids(topic, cands, previous)
         _preflight(cands, by_file, work, topic, loc, scanner_argv, list(hold), list(release))
@@ -457,8 +451,7 @@ def run(
                 if c.file == e["file"] and c.vault_path and (vault / c.vault_path).exists():
                     result.warnings.append(f"{c.file} は出せないが、vault に既にある（自動では消さない）: {c.vault_path}")
         if plan:
-            draft_base = base if has_draft else _ABSENT
-            _write_map(work, topic, entries, counter, previous.get("report_digest"), draft_base)
+            _write_map(work, topic, entries, counter, previous.get("report_digest"))
             result.report_source = None if report is None else ("draft" if has_draft else "vault")
             return result
         try:
@@ -482,16 +475,22 @@ def run(
     return result
 
 
-def _stale_base_message(topic: str, base) -> str:
+def _check_draft_base(topic: str, base: str | None, current: str | None) -> None:
+    """ドラフトの base（先頭マーカー）と vault の報告書のいまの sha256 を突き合わせる。通れなければ PublishError。"""
     if base is None:
-        return (
-            f"vault に調査報告書があるのに、ドラフトが --checkout を経ていない（base なし）。上書きしない。"
+        if current is None:
+            return  # マーカーが無く vault にも報告書が無い: 初回の公開
+        raise PublishError(
+            f"vault に調査報告書があるのに、ドラフトに checkout のマーカーが無い（手で書いた・書き直した）。上書きしない。"
             f"vault の報告書を使うなら {DRAFT_NAME} を退けて publish.py {topic} --checkout からやり直す（書きかけは手で統合する）"
         )
-    return (
-        f"vault の調査報告書が --checkout の後に変わった（人が直した）。ドラフトで上書きしない。"
-        f"手で統合するか、{DRAFT_NAME} を退けて publish.py {topic} --checkout からやり直す"
-    )
+    if current is None:
+        raise PublishError(f"ドラフトは checkout したものだが、vault の調査報告書が無くなった。上書きも新規作成もしない。確かめてから対処する（{DRAFT_NAME} は残した）")
+    if current != base:
+        raise PublishError(
+            f"vault の調査報告書が --checkout の後に変わった（人が直した）。ドラフトで上書きしない。"
+            f"手で統合するか、{DRAFT_NAME} を退けて publish.py {topic} --checkout からやり直す"
+        )
 
 
 def _publish(topic, work: Path, vault: Path, cands, entries, counter, report: Candidate, result: Result) -> None:
@@ -562,7 +561,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="作業フォルダから話題フォルダ（vault）へ決まった種類だけを出す")
     parser.add_argument("topic")
     parser.add_argument("--plan", action="store_true", help="vault へ何も書かず、publish-map.json だけを作る")
-    parser.add_argument("--checkout", action="store_true", help=f"vault の調査報告書を作業フォルダの {DRAFT_NAME} へ写し、その sha256 を base に記録する（編集の始め）")
+    parser.add_argument("--checkout", action="store_true", help=f"vault の調査報告書を作業フォルダの {DRAFT_NAME} へ写す。1 行目に base（その時の sha256）のマーカーを付ける（編集の始め）")
     parser.add_argument("--scanner", help=f"検査器のコマンド（既定は環境変数 {SCANNER_ENV}、なければ {DEFAULT_SCANNER}）")
     parser.add_argument("--hold", action="append", default=[], metavar="NAME", help="聞いてから出すファイルを名指しで止める（繰り返し可）")
     parser.add_argument("--release", action="append", default=[], metavar="NAME", help="依頼者に確認できた ask-first のファイルを出す（繰り返し可）")

@@ -248,3 +248,23 @@ def test_cli_without_draft_or_vault_report_fails(tmp_path):
     (w / "report.draft.md").unlink()
     r = run_cli(root)
     assert r.returncode == 1 and "調査報告書" in r.stderr
+
+
+def test_cli_checks_the_draft_body_ignoring_the_checkout_marker(tmp_path):
+    from _common import draft_bytes
+
+    root = make_data_root(tmp_path)
+    w = standard_work(tmp_path, root)
+    _plan(tmp_path, w, root)
+    (w / "report.draft.md").write_bytes(draft_bytes("a" * 64, report_md().encode("utf-8")))
+    r = run_cli(root)
+    assert r.returncode == 0 and "ドラフト" in r.stdout  # front matter is found after the marker line
+
+
+def test_cli_fails_on_a_malformed_marker(tmp_path):
+    root = make_data_root(tmp_path)
+    w = standard_work(tmp_path, root)
+    _plan(tmp_path, w, root)
+    (w / "report.draft.md").write_text("<!-- own-research-route:draft base=zz -->\n" + report_md(), encoding="utf-8")
+    r = run_cli(root)
+    assert r.returncode == 1 and "マーカー" in r.stderr

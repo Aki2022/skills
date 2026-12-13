@@ -13,6 +13,7 @@ import sys
 
 import pytest
 
+from _common import split_draft
 from conftest import SCRIPTS, TOPIC, fake_scanner, make_data_root, report_md, standard_work
 import locations
 import publish
@@ -286,7 +287,10 @@ def test_add_repo_without_a_draft_checks_out_and_edits_the_draft_only_and_demand
     assert "repos: [repo]" in draft(env).read_text(encoding="utf-8")
     assert "repos: []" in vault_report(env).read_text(encoding="utf-8")  # the vault report is untouched
     assert not env["copy"].exists()  # no sync happens in this step
-    assert json.loads((env["work"] / "publish-map.json").read_text(encoding="utf-8"))["draft_base"] == sha(vault_report(env).read_bytes())
+    base, body = split_draft(draft(env).read_bytes())
+    assert base == sha(vault_report(env).read_bytes())  # the base is the marker in the draft
+    assert body.startswith(b"---\n") and b"own-research-route:draft" not in body
+    assert "draft_base" not in json.loads((env["work"] / "publish-map.json").read_text(encoding="utf-8"))
 
 
 def test_add_repo_then_publish_then_sync_closes_the_loop(env):
@@ -401,3 +405,20 @@ def test_cli_not_a_git_repo_is_an_error(cli_env, tmp_path):
         env={**cli_env["env"], "GIT_CEILING_DIRECTORIES": str(tmp_path)},
     )
     assert r.returncode == 1
+
+
+def test_add_repo_keeps_the_marker_line_first_and_edits_only_the_body(env):
+    sync(env, add_repo=True)
+    raw = draft(env).read_bytes()
+    base, body = split_draft(raw)
+    assert raw.startswith(b"<!-- own-research-route:draft base=") and base is not None
+    assert b"repos: [repo]" in body
+    publish.run(TOPIC, env["loc"], scanner=fake_scanner(env["tmp"]))  # the marker survived the edit: base still matches
+    assert "repos: [repo]" in vault_report(env).read_text(encoding="utf-8")
+
+
+def test_add_repo_on_a_draft_with_a_malformed_marker_is_an_error_and_leaves_it_alone(env):
+    draft(env).write_text("<!-- own-research-route:draft base=zz -->\n" + report_md(extra=EXTRA), encoding="utf-8")
+    mine = draft(env).read_bytes()
+    res = sync(env, add_repo=True)
+    assert res.code == sync_copy.ERROR and draft(env).read_bytes() == mine

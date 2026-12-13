@@ -200,12 +200,13 @@ SA か ADC のパスを宣言していればその環境の組を作る（stage 
 同じ ADC のパスに別々の SA が当たるとき（基本の 2 ファイルが別々の SA を指す場合を含む）・パスを展開できないときは、
 何も書かずに exit 1 で止まる。書く前に対象だけ確かめるときは `refresh_adc.sh --list`
 （ADC も設定ファイルも書かない。gcloud も source ADC も要らない。出力は repo・SA・設定ファイル・ADC のパス）。
+
 > 2026-12-12 まで、宣言を無視して `<repo>_adc.json` に書き、そのファイルで疎通確認して ✅ を出していた。
 > 宣言名が違う repo（seedion の `seedion_stage_adc.json` / `seedion_prod_adc.json`）では、mise が使う ADC が
 > 古いまま残っていた。最後にグローバル ADC を素のユーザー認証へ戻す
-（未設定リポジトリが誤った SA で動くのを防ぐ）。
-利用者向けの通常導線は各 repo の `mise run reauth` で、repo-local に起動しても
-裏側では全 repo の per-repo ADC 整合性をまとめて更新しうる。
+> （未設定リポジトリが誤った SA で動くのを防ぐ）。
+> 利用者向けの通常導線は各 repo の `mise run reauth` で、repo-local に起動しても
+> 裏側では全 repo の per-repo ADC 整合性をまとめて更新しうる。
 
 > 前提：authorized_user の source ADC が必要。active gcloud config に
 > `auth/impersonate_service_account` が永続設定されている環境では、
@@ -282,16 +283,22 @@ CLI は SA だが SDK だけユーザーになる場合は Step 6.5 の per-repo
    > CLI 用（ふだんの設定）と ADC 用（一時 `CLOUDSDK_CONFIG`）でブラウザ承認を 2 回行う。
    > 2026-12-12 まで一時設定にだけログインしていたため、CLI の `Reauthentication failed` は直らなかった。
    > 通常の入口は `bash ... re-auth.sh` ではなく各 repo の `mise run reauth`。
+   > `re-auth.sh` / `refresh_adc.sh` は `resolve_gcloud.sh` で **mise のシムではなく実体の gcloud** を選ぶ。
+   > シムは実行のたびにカレントの `.mise.toml` の `[env]` を読み直すため、スクリプトが `env -u` で外した
+   > `GOOGLE_APPLICATION_CREDENTIALS` などを repo 内で復活させる。すると ADC ログインが確認プロンプトを出し、
+   > TTY の無い `mise run` では答えられず失敗した（2026-12-13、yorisoi_kaigo）。mise の設定が誤りなのではなく、
+   > シムの仕様どおりの動きをスクリプトが想定していなかった。
 
 ## トラブルシューティング
 
-| エラー                                                                                                | 原因                                                                         | 対処                                                                                                 |
-| ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `NOT_FOUND: Service account ... does not exist`                                                       | --project 省略で active config のプロジェクトを参照                          | Step 4 の `CLOUDSDK_CORE_PROJECT` 指定を確認                                                         |
-| `PERMISSION_DENIED: Failed to impersonate`                                                            | IAM 未反映 or TokenCreator 未付与                                            | Step 5 のリトライを待つ。それでも失敗なら Step 4 を再実行                                            |
-| `SESSION_USER()` がユーザーアカウントを返す                                                           | impersonation が効いていない                                                 | `CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT` 環境変数を確認                                           |
-| `bq: Reauthentication failed`                                                                         | 土台のユーザー認証が期限切れ（RAPT など）                                    | `bash ~/.agents/skills/own-gcp-provision/re-auth.sh` を実行                                   |
+| エラー                                                                                                | 原因                                                                         | 対処                                                                                                                                 |
+| ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `NOT_FOUND: Service account ... does not exist`                                                       | --project 省略で active config のプロジェクトを参照                          | Step 4 の `CLOUDSDK_CORE_PROJECT` 指定を確認                                                                                         |
+| `PERMISSION_DENIED: Failed to impersonate`                                                            | IAM 未反映 or TokenCreator 未付与                                            | Step 5 のリトライを待つ。それでも失敗なら Step 4 を再実行                                                                            |
+| `SESSION_USER()` がユーザーアカウントを返す                                                           | impersonation が効いていない                                                 | `CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT` 環境変数を確認                                                                           |
+| `bq: Reauthentication failed`                                                                         | 土台のユーザー認証が期限切れ（RAPT など）                                    | `bash ~/.agents/skills/own-gcp-provision/re-auth.sh` を実行                                                                          |
 | SDK だけ `Caller does not have required permission to use project` / `serviceusage` エラー            | per-repo ADC 未生成。SDK がグローバル ADC（別 SA）を見ている                 | `refresh_adc.sh --list` に repo が挙がるか確かめ、`refresh_adc.sh` を実行。mise 設定に `GOOGLE_APPLICATION_CREDENTIALS` があるか確認 |
-| CLI は SA だが SDK だけユーザー/別 SA で動く                                                          | `GOOGLE_APPLICATION_CREDENTIALS` 未設定 or 指す ADC が古い                   | mise 設定を確認し `refresh_adc.sh` を再実行                                                          |
-| `application_default_credentials.json must be authorized_user ... got 'impersonated_service_account'` | active gcloud config の `auth/impersonate_service_account` が ADC 作成に混入 | `re-auth.sh --force` を使う（永続設定を検出し、ADC は一時 `CLOUDSDK_CONFIG` で作る）                  |
-| `gcloud: No such file or directory`                                                                   | constrained shell の PATH に Google Cloud SDK が無い                         | `re-auth.sh` / `refresh_adc.sh` の自動検出を使う。手動なら SDK の bin を PATH に追加                 |
+| CLI は SA だが SDK だけユーザー/別 SA で動く                                                          | `GOOGLE_APPLICATION_CREDENTIALS` 未設定 or 指す ADC が古い                   | mise 設定を確認し `refresh_adc.sh` を再実行                                                                                          |
+| `application_default_credentials.json must be authorized_user ... got 'impersonated_service_account'` | active gcloud config の `auth/impersonate_service_account` が ADC 作成に混入 | `re-auth.sh --force` を使う（永続設定を検出し、ADC は一時 `CLOUDSDK_CONFIG` で作る）                                                 |
+| `mise run reauth` が ADC ログインの確認プロンプトで止まる（`EOF` / 非対話で失敗）                     | gcloud がシム経由で、`.mise.toml` の `[env]` が再注入されている              | `resolve_gcloud.sh` が実体を選ぶ。`bash -c 'source resolve_gcloud.sh; resolve_gcloud'` が `/shims/` を含まないか確認                 |
+| `gcloud: No such file or directory`                                                                   | constrained shell の PATH に Google Cloud SDK が無い                         | `re-auth.sh` / `refresh_adc.sh` の自動検出を使う。手動なら SDK の bin を PATH に追加                                                 |

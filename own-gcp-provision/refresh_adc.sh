@@ -46,23 +46,6 @@ for arg in "$@"; do
   esac
 done
 
-resolve_gcloud() {
-  if command -v gcloud >/dev/null 2>&1; then
-    command -v gcloud
-    return 0
-  fi
-  for candidate in \
-    /opt/homebrew/share/google-cloud-sdk/bin/gcloud \
-    /usr/local/share/google-cloud-sdk/bin/gcloud \
-    "$HOME/google-cloud-sdk/bin/gcloud"; do
-    if [ -x "$candidate" ]; then
-      printf '%s\n' "$candidate"
-      return 0
-    fi
-  done
-  return 1
-}
-
 GCLOUD_DIR="${CLOUDSDK_CONFIG:-$HOME/.config/gcloud}"
 GLOBAL_ADC="${GCLOUD_DIR}/application_default_credentials.json"
 SOURCE_ADC="${SOURCE_ADC_PATH:-$GLOBAL_ADC}"
@@ -87,6 +70,9 @@ if [ "$LIST_ONLY" = 1 ]; then
   exit 0
 fi
 
+# mise のシムではなく実体の gcloud を使う（理由は resolve_gcloud.sh の冒頭）
+# shellcheck source=resolve_gcloud.sh
+source "${SCRIPT_DIR}/resolve_gcloud.sh"
 GCLOUD_BIN="$(resolve_gcloud || true)"
 
 [ -n "$GCLOUD_BIN" ] || {

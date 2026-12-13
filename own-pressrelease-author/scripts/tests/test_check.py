@@ -310,3 +310,36 @@ def test_review_m2_none_sentinel_is_not_a_customer_value(good, record):
         doc.write('\n- 公開顧客情報: 田中様\n')
     replace(good / 'release.md', '## 顧客の声・根拠\n該当なし', '## 顧客の声・根拠\n田中様の事例')
     check_updated(good, 1, '公開許可の記録が無い顧客情報: 田中様')
+
+
+@pytest.mark.parametrize('example', ['1. 公開許可: 田中様', '- 公開許可: 田中様', '* 公開許可: 田中様'])
+def test_review_fenced_permission_example_is_not_a_record(good, example):
+    # コードフェンス内の記入例は、実際の公開許可の記録として数えない。
+    with (good / 'intake.md').open('a', encoding='utf-8') as doc:
+        doc.write('\n- 公開顧客情報: 田中様\n')
+    replace(good / 'release.md', '## 顧客の声・根拠\n該当なし', '## 顧客の声・根拠\n田中様の事例')
+    replace(good / 'memo.md', '## 公開許可\n該当なし', '## 公開許可\n記入例:\n```\n' + example + '\n```')
+    check_updated(good, 1, '公開許可の記録が無い顧客情報: 田中様')
+    replace(good / 'memo.md', '```\n' + example + '\n```', example)
+    check_updated(good, 0, None)
+
+
+def test_review_fenced_external_fact_example_is_not_a_source_block(good):
+    example = '```\n1. 外部FACT: 記入例\n   - URL:\n```\n'
+    replace(good / 'factbook.md', 'N1の種類: 創業者の原体験', 'N1の種類: 創業者の原体験\n' + example)
+    check_updated(good, 0, None)
+
+
+@pytest.mark.parametrize('name', ['intake.md', 'factbook.md', 'release.md', 'memo.md'])
+def test_review_unclosed_code_fence_is_reported(good, name):
+    # 閉じていないフェンスは、以降の欄を黙って隠すので、検出して止める。
+    with (good / name).open('a', encoding='utf-8') as doc:
+        doc.write('\n```\n- 公開許可: 田中様\n')
+    check_updated(good, 1, 'コードフェンスが閉じていない: ' + name)
+
+
+def test_review_none_value_row_with_a_real_status_is_inconsistent(good):
+    # 値が「なし」なのに公開許可が書かれた行は、記録の矛盾として止める。
+    with (good / 'intake.md').open('a', encoding='utf-8') as doc:
+        doc.write('\n| 値 | 種類 | 公開許可 |\n| --- | --- | --- |\n| なし | 実在の顧客 | 未許可 |\n')
+    check_updated(good, 1, '許可表の値が空なのに公開許可が書かれている')

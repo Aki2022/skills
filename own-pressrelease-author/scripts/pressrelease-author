@@ -18,6 +18,34 @@ CIRCLED = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳'
 HISTORY = re.compile(r'^###[ \t]+過去の記録[ \t]*$', re.M)
 # 「なし」は値が無いという記録。顧客情報の値や必須欄の中身として数えない。
 EMPTY = ('', '該当なし', 'なし')
+FENCE = re.compile(r'^[ \t]*(```|~~~)')
+
+
+def strip_fences(text):
+    # コードフェンス内は記入例などの文書であって記録ではない。行数を保って空行にする。
+    kept, marker = [], None
+    for line in text.splitlines():
+        found = FENCE.match(line)
+        if marker is None and found:
+            marker = found.group(1)
+        elif marker is not None and found and found.group(1) == marker:
+            marker = None
+        else:
+            kept.append('' if marker is not None else line)
+            continue
+        kept.append('')
+    return '\n'.join(kept)
+
+
+def unclosed_fence(text):
+    marker = None
+    for line in text.splitlines():
+        found = FENCE.match(line)
+        if found and marker is None:
+            marker = found.group(1)
+        elif found and found.group(1) == marker:
+            marker = None
+    return marker is not None
 
 
 def sections(text):
@@ -30,7 +58,7 @@ def field_pattern(name):
 
 
 def values(text, name):
-    return [match.strip() for match in re.findall(field_pattern(name) + r'([^\n]*)', text, re.M)]
+    return [match.strip() for match in re.findall(field_pattern(name) + r'([^\n]*)', strip_fences(text), re.M)]
 
 
 def value(text, name):
@@ -38,6 +66,7 @@ def value(text, name):
 
 
 def check_sources(fact, errors):
+    fact = strip_fences(fact)
     start = re.compile(field_pattern('外部FACT'))
     blocks = []
     current = None
@@ -91,7 +120,7 @@ def check_qa(memo_sections, fact_headings, errors):
 
 def permission_rows(text):
     in_table = False
-    for line in text.splitlines():
+    for line in strip_fences(text).splitlines():
         line = line.strip()
         if not line.startswith('|') or not line.endswith('|'):
             in_table = False
@@ -99,7 +128,7 @@ def permission_rows(text):
         cells = [cell.strip() for cell in line[1:-1].split('|')]
         if cells == ['値', '種類', '公開許可']:
             in_table = True
-        elif in_table and len(cells) == 3 and cells[0] not in EMPTY and not re.fullmatch(r':?-+:?', cells[0]):
+        elif in_table and len(cells) == 3 and not re.fullmatch(r':?-+:?', cells[0]):
             yield cells[0], cells[2]
 
 
@@ -109,6 +138,10 @@ def check_permissions(public, internal, errors):
     allowed = set(values(internal, '公開許可'))
     pending = {line.partition('|')[0].strip() for line in values(internal, '要確認')}
     for item, permission in permission_rows(internal):
+        if item in EMPTY:
+            if permission not in EMPTY:
+                errors.append('許可表の値が空なのに公開許可が書かれている')
+            continue
         marked.add(item)
         if permission == '許可':
             allowed.add(item)
@@ -141,6 +174,9 @@ def check(folder):
         for name in missing: print('検出: ファイルが無い: ' + name)
         return 1
     fact, release, memo, intake = (files.get(name, '') for name in ('factbook.md', 'release.md', 'memo.md', 'intake.md'))
+    for name, text in files.items():
+        if unclosed_fence(text):
+            errors.append('コードフェンスが閉じていない: ' + name)
     fs, rs = sections(fact), sections(release)
     if fact and release and not fs and not rs:
         print('調べたもの: ファイルの存在・見出しの有無\n調べなかったもの: 見出し以下の検査、' + '、'.join(unchecked))

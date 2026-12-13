@@ -32,22 +32,9 @@ FORCE_LOGIN=false
 TMP_GCLOUD_CONFIG="$(mktemp -d)"
 trap 'rm -rf "$TMP_GCLOUD_CONFIG"' EXIT
 
-resolve_gcloud() {
-  if command -v gcloud >/dev/null 2>&1; then
-    command -v gcloud
-    return 0
-  fi
-  for candidate in \
-    /opt/homebrew/share/google-cloud-sdk/bin/gcloud \
-    /usr/local/share/google-cloud-sdk/bin/gcloud \
-    "$HOME/google-cloud-sdk/bin/gcloud"; do
-    if [ -x "$candidate" ]; then
-      printf '%s\n' "$candidate"
-      return 0
-    fi
-  done
-  return 1
-}
+# mise のシムではなく実体の gcloud を使う（理由は resolve_gcloud.sh の冒頭）
+# shellcheck source=resolve_gcloud.sh
+source "${SCRIPT_DIR}/resolve_gcloud.sh"
 
 GCLOUD_BIN="$(resolve_gcloud || true)"
 [ -n "$GCLOUD_BIN" ] || {

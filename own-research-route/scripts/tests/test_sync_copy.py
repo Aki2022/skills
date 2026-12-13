@@ -297,6 +297,15 @@ def test_add_repo_keeps_existing_repos(env):
     assert "repos: [other, repo]" in (env["work"] / "report.md").read_text(encoding="utf-8")
 
 
+def test_add_repo_from_a_git_worktree_records_the_repository_name_not_the_worktree_folder(env):
+    """found in the first real run: inside a linked worktree the top-level folder is the worktree's name."""
+    wt = env["tmp"] / "some-worktree-folder"
+    subprocess.run(["git", "-C", str(env["repo"]), "worktree", "add", "-q", "--orphan", "-b", "topic", str(wt)], check=True)
+    sync_copy.run(TOPIC, env["loc"], wt, add_repo=True, lookup=private_ok, destination=dest_ok)
+    text = (env["work"] / "report.md").read_text(encoding="utf-8")
+    assert "repos: [repo]" in text and "some-worktree-folder" not in text
+
+
 def test_sync_warns_when_the_vault_report_does_not_list_the_repo(env):
     res = sync(env)
     assert any("repos" in w for w in res.warnings)

@@ -44,6 +44,9 @@ def test_answers_follow_observed_turns_and_usage(monkeypatch, tmp_path):
     assert ledger['runs'] == 1 and ledger['tokens'] == 12
     assert len(prompts) == 4 and '表の最初の案' in prompts[2]
     assert '表の最初の案' not in prompts[0]
+    # The CLI permission already includes both subcommands. Verify the trial's
+    # instructions also allow the final approval, as the skill requires.
+    assert f'{m.SKILL / "scripts/pressrelease-author"} approve <成果物フォルダ>' in prompts[0]
 
 
 def test_classification_does_not_assign_unknown():

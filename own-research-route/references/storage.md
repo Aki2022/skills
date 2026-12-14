@@ -16,7 +16,8 @@
 - 出す前の検査に当たったファイルは出さない（WITHHELD。作業フォルダにだけ残る）。理由は `publish-map.json` の `reason`:
   `scanner`（vibe-guard `scan-text`。検査器が無ければ止まる）／`frontmatter-start`・`frontmatter-project`（先頭が `---`。vault 全体の夜間の検査）／
   `ask-first`（`via=user-browser` の原文と `--hold` で名指しした資料。依頼者に聞いて `--release`。生成レポートは対象外）／`not-allowlisted`。
-  `---` の行が 2 つ以上ある原文は出すが、vector の索引が 2 つ目より前を捨てるので警告 `index-may-drop-leading-text` を map に残す。
+  `---` の文字列が 2 つ以上ある原文（行でなくても数える。表の `| --- |` や長い罫線も含む）は出すが、vector の索引が 2 つ目より前を捨てるので警告 `index-may-drop-leading-text` を map に残す。
+- 今回は出せない資料が vault に既にあれば（前の実行で出た・検査器の答えが揺れた）、何も書かずに止まる（`--plan` は警告だけ）。skill は消さない。依頼者に確かめて vault から外してから再実行する。
 - 出した対応表は `publish-map.json`（ファイル・vault の中のパス・sha256・種別・元の URL・原文の番号・状態）。原文の番号 `<話題>#<n>` は再実行で変わらず、消えた資料の番号も再利用しない。
 - 一式は作業フォルダの `.publish-staging/`（vault の外）でそろえて照合してから置く。失敗したら置いたものを戻す。戻せなければ作業フォルダに `.publish-incomplete` を残して非 0。
 - 同じ話題に書く実行は 1 つだけ（作業フォルダの `.topic.lock`）。古い鍵は奪わず、報告して止まる。人が確かめて消す。

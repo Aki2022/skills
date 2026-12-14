@@ -78,7 +78,7 @@ Gemini の取り出しは `scripts/gemini_check.py` で照合する。
 ### 9. vault へ出す
 
 `python3 $S/publish.py <topic>`（`--hold`・`--release` は `--plan` と同じ指定にする）。出すのは決まった種類だけ（`references/storage.md`）。
-`WITHHELD` の行は作業フォルダにだけ残る。ask-first は依頼者に聞き、可なら `--release <name>` で再実行する。
+`WITHHELD` の行は作業フォルダにだけ残る。ask-first は依頼者に聞き、可なら `--release <name>` で再実行する。出せない資料が vault に既にあると止まる（依頼者に確かめて vault から外す。skill は消さない）。
 非 0 なら完了にしない（`.publish-incomplete` があれば未完了）。データ repo へコミットしない。
 - ドラフトがあれば検査して `<topic>.md` として置き、ドラフトを消す。マーカー付きのドラフトは、checkout の後に人が vault の報告書を直していたら上書きせず止まる。マーカーの無いドラフトは vault に報告書が無い初回の公開だけ通る（書き直したドラフトは `--checkout` からやり直す）。出すのはマーカーを除いた本文（手で統合するか、ドラフトを退けて `--checkout` からやり直す）。失敗してもドラフトは残り、vault の報告書は変わらない。
 - ドラフトが無く vault に報告書があれば、報告書は書き換えず（vault の報告書を検査して）原文だけを出す。人が vault で直した報告書は、そのまま現在の正になる。

@@ -17,6 +17,8 @@
   `scanner`（vibe-guard `scan-text`。検査器が無ければ止まる）／`frontmatter-start`・`frontmatter-project`（先頭が `---`。vault 全体の夜間の検査）／
   `ask-first`（`via=user-browser` の原文と `--hold` で名指しした資料。依頼者に聞いて `--release`。生成レポートは対象外）／`not-allowlisted`。
   `---` の文字列が 2 つ以上ある原文（行でなくても数える。表の `| --- |` や長い罫線も含む）は出すが、vector の索引が 2 つ目より前を捨てるので警告 `index-may-drop-leading-text` を map に残す。
+- `scanner` で出さなかった資料は、次の実行でも出さない（vibe-guard の判定器は実行ごとに答えが変わりうる）。依頼者が決めたら `--release <name>` で持ち越しを外す（そのときの検査は通常どおり走る）。
+- 調査報告書が「vault に出していない」と書いた行に、出す（出した）資料の名前があれば止まる（`report_check.py`）。
 - 今回は出せない資料が vault に既にあれば（前の実行で出た・検査器の答えが揺れた）、何も書かずに止まる（`--plan` は警告だけ）。skill は消さない。依頼者に確かめて vault から外してから再実行する。
 - 出した対応表は `publish-map.json`（ファイル・vault の中のパス・sha256・種別・元の URL・原文の番号・状態）。原文の番号 `<話題>#<n>` は再実行で変わらず、消えた資料の番号も再利用しない。
 - 一式は作業フォルダの `.publish-staging/`（vault の外）でそろえて照合してから置く。失敗したら置いたものを戻す。戻せなければ作業フォルダに `.publish-incomplete` を残して非 0。

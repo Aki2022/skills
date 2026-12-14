@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """実行を「完了」にする前の照合。実行ごとの一覧（作業フォルダの runs/<run-id>.json）と取得記録を突き合わせる。
 
-  run_check.py <topic> --run <run-id> --begin                       … 実行を始める（開始時刻つきの一覧を作る）
+  run_check.py <topic> --run <run-id> --begin --model <m> --effort <e> --estimate <見込み>
+                                                                    … 実行を始める（開始時刻と、依頼者が選んだモデル・エフォート・見込みつきの一覧を作る。3 つとも必須）
   run_check.py <topic> --run <run-id> --add <file> --url <url>      … 取得した 1 件を一覧に足す（ハッシュは sources/<file> から）
   run_check.py <topic> --run <run-id> [--since <時刻>]              … 照合する（既定）
 
@@ -66,11 +67,21 @@ def _read_manifest(work: Path, run_id: str) -> dict:
     return doc
 
 
-def begin_run(work: Path, run_id: str) -> Path:
+CHOICE_FIELDS = ("model", "effort", "estimate")
+
+
+def begin_run(work: Path, run_id: str, *, model: str | None, effort: str | None, estimate: str | None) -> Path:
+    """依頼者に聞いて決めたモデル・エフォート・見込みが無ければ始めない（既定の値で黙って走らせない）。"""
     path = _manifest_path(work, run_id)
+    choice = {"model": model, "effort": effort, "estimate": estimate}
+    missing = [k for k in CHOICE_FIELDS if not isinstance(choice[k], str) or not choice[k].strip()]
+    if missing:
+        flags = "・".join(f"--{k}" for k in missing)
+        raise RunCheckError(f"{flags} が無い（{', '.join(missing)}）。調査を始める前に、使うモデルとエフォートを見込み（費用・時間）と一緒に依頼者に聞いて、その答えを書く")
     if path.exists():
         raise RunCheckError(f"実行 {run_id} の一覧は既にある（別の run-id にする）: {path}")
-    doc = {"run_id": run_id, "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "acquisitions": []}
+    doc = {"run_id": run_id, "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+           **{k: choice[k].strip() for k in CHOICE_FIELDS}, "acquisitions": []}
     atomic_write_text(path, json.dumps(doc, ensure_ascii=False, indent=2) + "\n")
     return path
 
@@ -136,11 +147,15 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--add", metavar="FILE", help="取得した 1 件（sources/ 直下のファイル名）を一覧に足す。--url が要る")
     parser.add_argument("--url", help="--add で、取得に使った URL（取り込みで --url を付けなかったときは空文字）")
     parser.add_argument("--since", help="追加の絞り込み: この時刻（タイムゾーン付き ISO 8601）以降の記録だけを証拠にする")
+    parser.add_argument("--model", help="--begin で必須: 依頼者が選んだモデル（調査手段ごと。例: 'Gemini: <画面のモード>; サブエージェント: <モデル>'）")
+    parser.add_argument("--effort", help="--begin で必須: 依頼者が選んだエフォート（推論の深さ）")
+    parser.add_argument("--estimate", help="--begin で必須: 依頼者に見せた見込み（費用・使用量・時間。例: 'サブエージェント 4 本・約 30 分'）")
     args = parser.parse_args(argv)
     try:
         _, work, _ = locations.resolve(args.topic)
         if args.begin:
-            print(f"OK: 実行 {args.run} を始めた: {begin_run(work, args.run)}")
+            path = begin_run(work, args.run, model=args.model, effort=args.effort, estimate=args.estimate)
+            print(f"OK: 実行 {args.run} を始めた: {path}")
         elif args.add is not None:
             if args.url is None:
                 raise RunCheckError("--add には --url が要る（url の無い取り込みは --url '' と書く）")

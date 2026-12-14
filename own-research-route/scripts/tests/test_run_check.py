@@ -150,28 +150,41 @@ def test_z_suffix_is_accepted(tmp_path):
 
 # --- manifest writing (begin / add) ----------------------------------------------------------------------------
 
+CHOICE = {"model": "subagents: model-x", "effort": "medium", "estimate": "4 agents, about 30 min"}
+
+
 def test_begin_and_add_build_a_manifest_with_the_file_hash(tmp_path):
     work = topic_with(tmp_path, {"a.md": A}, [ok_row("a", "a.md", A, url=UA, at="2099-01-01T00:00:00+00:00")])  # written after begin
-    run_check.begin_run(work, "r2")
+    run_check.begin_run(work, "r2", **CHOICE)
     run_check.add_acquisition(work, "r2", file="a.md", url=UA)
     doc = json.loads((work / "runs" / "r2.json").read_text(encoding="utf-8"))
     assert doc["acquisitions"] == [{"url": UA, "file": "a.md", "sha256": sha(A)}]
     assert doc["started_at"].endswith("+00:00")
+    assert {k: doc[k] for k in CHOICE} == CHOICE
     assert run_check.verify_run(work, "r2") == 1
+
+
+@pytest.mark.parametrize("missing", ["model", "effort", "estimate"])
+@pytest.mark.parametrize("blank", [None, "", "   "])
+def test_begin_refuses_without_the_requesters_model_effort_and_estimate(tmp_path, missing, blank):
+    work = topic_with(tmp_path, {}, [])
+    with pytest.raises(run_check.RunCheckError, match=missing):
+        run_check.begin_run(work, "r2", **{**CHOICE, missing: blank})
+    assert not (work / "runs" / "r2.json").exists()
 
 
 def test_begin_refuses_to_overwrite_an_existing_run(tmp_path):
     work = topic_with(tmp_path, {}, [])
-    run_check.begin_run(work, "r2")
+    run_check.begin_run(work, "r2", **CHOICE)
     with pytest.raises(run_check.RunCheckError, match="既にある"):
-        run_check.begin_run(work, "r2")
+        run_check.begin_run(work, "r2", **CHOICE)
 
 
 def test_add_for_a_file_that_does_not_exist_or_an_unknown_run_fails(tmp_path):
     work = topic_with(tmp_path, {}, [])
     with pytest.raises(run_check.RunCheckError):
         run_check.add_acquisition(work, "nope", file="a.md", url=UA)
-    run_check.begin_run(work, "r2")
+    run_check.begin_run(work, "r2", **CHOICE)
     with pytest.raises(run_check.RunCheckError, match="a.md"):
         run_check.add_acquisition(work, "r2", file="a.md", url=UA)
 
@@ -188,7 +201,9 @@ def test_cli_flow_and_exit_codes(tmp_path):
     def cli(*args):
         return subprocess.run([sys.executable, str(CLI), TOPIC, *map(str, args)], capture_output=True, text=True, env=env)
 
-    assert cli("--run", "r1", "--begin").returncode == 0
+    unasked = cli("--run", "r1", "--begin")
+    assert unasked.returncode == 1 and "--model" in unasked.stderr and not (work / "runs" / "r1.json").exists()
+    assert cli("--run", "r1", "--begin", "--model", CHOICE["model"], "--effort", CHOICE["effort"], "--estimate", CHOICE["estimate"]).returncode == 0
     assert cli("--run", "r1", "--add", "a.md", "--url", UA).returncode == 0
     bad = cli("--run", "r1")  # no ledger row yet
     assert bad.returncode == 1 and "fetch-log.jsonl" in bad.stderr

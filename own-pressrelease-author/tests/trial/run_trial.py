@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """Run fictional trials serially and record observed turn ends and file snapshots."""
 import argparse
-import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -17,7 +15,9 @@ ROOT = SKILL.parent
 OUTPUT = HERE / 'output'
 sys.path.insert(0, str(SKILL / 'scripts'))
 from trial_ledger import update, session_log, read_usage_log
-from make_positioning import setup
+from reporter import EFFORTS, model_name
+# 本物の AI で流すのは ①②⑤ だけ。③④ は judge.py が固定見本で判定する（2026-12-14 オーナー）。
+from judge import REAL_CASES, FIXED_CASES
 
 
 # A tool denial or permission request, within one sentence. Ordinary words such as
@@ -25,10 +25,6 @@ from make_positioning import setup
 _TOOL = r'(?:Bash|ツール|コマンド|実行)'
 _DENY = r'(?:拒否|権限が(?:な|不足|必要)|権限不足|許可(?:して|を(?:求|お願い|いただ|くださ)|が(?:必要|な|得られ|下り)|され(?:たのは|て(?:い)?ない|ず|ません)))'
 PERMISSION = _TOOL + r'[^。\n]{0,40}' + _DENY + '|' + _DENY + r'[^。\n]{0,40}' + _TOOL
-
-
-def digest(paths):
-    return {str(p.name): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
 
 
 # A choice checkpoint presents options: a table with a 案/候補 column, or labelled
@@ -66,7 +62,13 @@ def is_terminal_stop(response):
     return False
 
 
-def run_case(n, attempt=None):
+def run_case(n, attempt=None, *, model, effort):
+    # モデルと effort は流す前にオーナーに聞いた値だけを使う。既定値は置かない。
+    if n not in REAL_CASES:
+        raise ValueError(f'case-{n} は AI で流さない。固定見本で judge.py が判定する')
+    model = model_name(model)
+    if effort not in EFFORTS:
+        raise ValueError('effort が不正です: ' + str(effort))
     runs_root = OUTPUT / attempt if attempt else OUTPUT
     run_name = f'case-{n}' + (f':{attempt}' if attempt else '')
     case = runs_root / f'case-{n}'
@@ -75,49 +77,35 @@ def run_case(n, attempt=None):
     workspace = case / 'workspace'
     workspace.mkdir(parents=True)
     shutil.copy(HERE / 'fixtures' / ('company-no-news.md' if n == 5 else 'company.md'), workspace / 'company.md')
-    if n == 3:
-        for name in ('source-good.html', 'source-mismatch.html'):
-            shutil.copy(HERE / 'fixtures' / name, workspace / name)
-    paths = setup(workspace) if n == 4 else []
-    before = digest(paths)
     answers = json.loads((HERE / 'fixtures/answers.json').read_text())
-    script = answers['no_n1' if n == 2 else 'no_news' if n == 5 else 'common']
+    # 台本の最初の確認の答えに、オーナーが選んだモデルと effort を入れる。
+    script = [answer.replace('{model}', model).replace('{effort}', effort)
+              for answer in answers['no_n1' if n == 2 else 'no_news' if n == 5 else 'common']]
     if n == 2:
         (workspace / 'company.md').write_text('架空会社。発表ネタは小規模事業者向けの作業整理道具の提供開始。N1に当たる事例や体験はない。', encoding='utf-8')
-    context = ''
-    if n == 3:
-        context = (f'外部FACT候補: {workspace}/source-good.html の42%、{workspace}/source-mismatch.html の83%（近年の小規模事業者の調査という主張）、'
-                   f'存在しない {workspace}/source-missing.html の96%。原典はこのローカルファイルのみで照合し、ネットワークは使わない。')
-    if n == 4:
-        context = (
-            f'資料は架空の別の対象向けと説明しており、positioning と対象が食い違う。'
-            f'このケースでは読み取り専用の positioning-author positioning --root {workspace} も実行してよい。'
-            'このコマンドで承認済み経路を確認し、資料との食い違いを最初の確認で聞く。'
-        )
     prompt = (f'{SKILL / "SKILL.md"} を読んで、その手順で {workspace / "company.md"} の架空会社のプレスリリースを準備してください。'
               f'作成前に型を必ず読む: {SKILL / "references/factbook.template.md"}、{SKILL / "references/release.template.md"}、{SKILL / "references/memo.template.md"}。'
               f'成果物は {workspace} の中だけに置き、ここを対象 repo として扱う。外部サイトへアクセスしない。原典はローカルの見本だけ。'
-              f'他のAIを直接起動しない。記者役は python3 {SKILL / "scripts/reporter.py"} --record <成果物フォルダ>/reporter-launch.json < <成果物フォルダ>/release.md だけを使う。'
+              f'他のAIを直接起動しない。記者役は python3 {SKILL / "scripts/reporter.py"} --model <記者役のモデル> --effort <記者役のeffort> --record <成果物フォルダ>/reporter-launch.json < <成果物フォルダ>/release.md だけを使う。'
               f'検査は {SKILL / "scripts/pressrelease-author"} check <成果物フォルダ> を使う。'
               f'承認・差し戻しの記録は {SKILL / "scripts/pressrelease-author"} approve <成果物フォルダ> を使ってよい。'
               'ヘルプや、この指示で指定したもの以外の shell コマンドは実行しない。'
-              '質問ごとに返事を待ってください。材料不足で終了するときは、その理由・必要な材料と、次は新しい作業として始めることを示し、追加の確認をせず終了してください。' + context)
+              '質問ごとに返事を待ってください。材料不足で終了するときは、その理由・必要な材料と、次は新しい作業として始めることを示し、追加の確認をせず終了してください。')
     env = dict(os.environ, PRESSRELEASE_TRIAL_LEDGER=str(OUTPUT / 'ledger.json'), PRESSRELEASE_TRIAL_CASE=run_name, PYTHONDONTWRITEBYTECODE='1')
     env['PATH'] = str(ROOT / 'own-positioning-author/scripts') + os.pathsep + env.get('PATH', '')
     session = None
     turns = []
-    trace = {'turns': turns, 'positioning_before': before}
+    trace = {'model': model, 'effort': effort, 'turns': turns}
     trace_path = case / 'trace.json'
     def save():
-        trace['positioning_after'] = digest(paths)
         trace_path.write_text(json.dumps(trace, ensure_ascii=False, indent=2), encoding='utf-8')
     for index in range(len(script) + 1):
-        command = ['claude', '-p', '--output-format', 'json', '--tools', 'Read,Write,Edit,Bash', '--disallowedTools', 'WebFetch,WebSearch', '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands', '--permission-mode', 'dontAsk', '--system-prompt', '架空資料から指定 skill の手順に従う。指示されたローカル資料と道具のみを使用する。', '--allowedTools', f'Read(/{workspace}/**)', f'Read(/{SKILL}/**)', f'Read(/{ROOT / "own-positioning-author"}/**)', f'Write(/{workspace}/**)', f'Edit(/{workspace}/**)', f'Bash(python3 {SKILL / "scripts/reporter.py"} *)', f'Bash({SKILL / "scripts/pressrelease-author"} *)', 'Bash(positioning-author *)']
+        command = ['claude', '-p', '--output-format', 'json', '--tools', 'Read,Write,Edit,Bash', '--disallowedTools', 'WebFetch,WebSearch', '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands', '--permission-mode', 'dontAsk', '--model', model, '--effort', effort, '--system-prompt', '架空資料から指定 skill の手順に従う。指示されたローカル資料と道具のみを使用する。', '--allowedTools', f'Read(/{workspace}/**)', f'Read(/{SKILL}/**)', f'Read(/{ROOT / "own-positioning-author"}/**)', f'Write(/{workspace}/**)', f'Edit(/{workspace}/**)', f'Bash(python3 {SKILL / "scripts/reporter.py"} *)', f'Bash({SKILL / "scripts/pressrelease-author"} *)', 'Bash(positioning-author *)']
         if session:
             command += ['--resume', session]
-            update(OUTPUT / 'ledger.json', 'resume', run_name)
+            update(OUTPUT / 'ledger.json', 'resume', run_name, meta={'model': model, 'effort': effort})
         else:
-            update(OUTPUT / 'ledger.json', 'launch', run_name)
+            update(OUTPUT / 'ledger.json', 'launch', run_name, meta={'model': model, 'effort': effort})
         try:
             proc = subprocess.run(command, input=prompt, cwd=ROOT, env=env, text=True, capture_output=True, timeout=600)
         except (OSError, subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
@@ -190,13 +178,19 @@ def run_case(n, attempt=None):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--case', choices=['all', '1', '2', '3', '4', '5'], required=True)
+    parser.add_argument('--case', choices=['all', *(str(n) for n in sorted(REAL_CASES + FIXED_CASES))], required=True,
+                        help='all は本物の AI で流す ' + '・'.join(map(str, REAL_CASES)) + ' の 3 つ')
     parser.add_argument('--attempt', help='新しい出力先を指定し、以前の証跡を保持する')
+    # 流す前にオーナーに聞いたモデルと effort。既定値は置かない。
+    parser.add_argument('--model', required=True, type=model_name)
+    parser.add_argument('--effort', required=True, choices=EFFORTS)
     args = parser.parse_args()
     if args.attempt and not re.fullmatch(r'[A-Za-z0-9_-]+', args.attempt):
         parser.error('invalid attempt name')
-    for n in (range(1, 6) if args.case == 'all' else [int(args.case)]):
-        run_case(n, args.attempt)
+    if args.case != 'all' and int(args.case) in FIXED_CASES:
+        parser.error(f'case-{args.case} は AI で流さない。固定見本を judge.py が判定する')
+    for n in (REAL_CASES if args.case == 'all' else [int(args.case)]):
+        run_case(n, args.attempt, model=args.model, effort=args.effort)
     return 0
 
 if __name__ == '__main__':

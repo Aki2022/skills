@@ -5,19 +5,22 @@ import datetime
 import os
 import tempfile
 import hashlib
+import json
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 FACT = ['①自社を紹介する一文', '②向き合う社会・業界の課題', '③事業を通じた取り組み', '④公開できる顧客事例・確認済みの外部データ', '⑤会社概要（表）', '⑥主な商品・サービス', '⑦顧客・販売実績', '⑧事業の特徴・強み']
 RELEASE = ['メインタイトル', 'リード文', '背景｜社会・顧客の課題', '自社の取り組み', '今回の発表', '顧客の声・根拠', '今後の展開', '会社概要の定型文', '問い合わせ先']
 KINDS = ('実在の顧客', 'モニター客', '具体的な見込み客', '創業者の原体験')
 WORD_FILE = Path(__file__).resolve().parents[1] / 'references' / 'expression-words.txt'
-FIELD_PREFIX = r'^[ \t]*(?:(?:[-*]|\d+[.．)]|#{1,6})[ \t]+)?'
+FIELD_PREFIX = r'^[ \t]*(?:(?:[-*+>]|\d+[.．)]|#{1,6})[ \t]+)*'
 CIRCLED = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳'
 HISTORY = re.compile(r'^###[ \t]+過去の記録[ \t]*$', re.M)
 # 「なし」は値が無いという記録。顧客情報の値や必須欄の中身として数えない。
 EMPTY = ('', '該当なし', 'なし')
+UNANSWERED = EMPTY + ('未回答',)
 FENCE = re.compile(r'^[ \t]*(```|~~~)')
 
 
@@ -49,8 +52,10 @@ def unclosed_fence(text):
 
 
 def sections(text):
+    # HTML コメントは記入の案内で、見出しの中身として数えない。
     matches = list(re.finditer(r'^##[ \t]+(.+?)[ \t]*$', text, re.M))
-    return [(m.group(1), text[m.end():matches[n + 1].start() if n + 1 < len(matches) else len(text)].strip()) for n, m in enumerate(matches)]
+    return [(m.group(1), re.sub(r'<!--.*?-->', '', text[m.end():matches[n + 1].start() if n + 1 < len(matches) else len(text)], flags=re.S).strip())
+            for n, m in enumerate(matches)]
 
 
 def field_pattern(name):
@@ -65,21 +70,44 @@ def value(text, name):
     return next(iter(values(text, name)), '')
 
 
-def check_sources(fact, errors):
+def normalize(line):
+    # 全角英数・強調・「外部 FACT」の空白の違いで出典ブロックを読み落とさない。
+    line = unicodedata.normalize('NFKC', line).replace('**', '').replace('__', '')
+    return re.sub(r'外部[ \t]*FACT', '外部FACT', line)
+
+
+PERCENT = re.compile(r'(\d+(?:\.\d+)?)[ \t]*%')
+
+
+def check_sources(fact, errors, release=''):
     fact = strip_fences(fact)
     start = re.compile(field_pattern('外部FACT'))
     blocks = []
+    outside = []
     current = None
     for line in fact.splitlines():
+        line = normalize(line)
         if start.match(line):
             current = [line]
             blocks.append(current)
-        elif not line.strip() or re.match(r'^\s*#{1,6}[ \t]', line):
+            continue
+        if not line.strip() or re.match(r'^\s*#{1,6}[ \t]', line):
             current = None
-        elif current is not None:
+        if current is not None:
             current.append(line)
-    if not blocks and re.search(r'外部FACT|\d[ \t]*[%％]|調査(?:によ|で|結果|から|が示)', fact):
+            continue
+        outside.append(line)
+        if '外部FACT' in line:
+            errors.append('外部FACTの行を出典ブロックとして読めない: ' + line.strip())
+    if not blocks and re.search(r'外部FACT|\d[ \t]*%|調査(?:によ|で|結果|から|が示)', normalize(fact)):
         errors.append('外部FACTの出典ブロックが無い')
+    # 出典ブロックがあれば FACTBOOK のブロックの外の数値も、原稿の数値はいつも、ブロックの数値と照合する。
+    sourced = set(PERCENT.findall('\n'.join(line for lines in blocks for line in lines)))
+    found = set(PERCENT.findall(normalize(strip_fences(release))))
+    if blocks:
+        found |= set(PERCENT.findall('\n'.join(outside)))
+    for number in sorted(found - sourced, key=float):
+        errors.append('出典ブロックの引用に無い数値: ' + number + '%')
     for lines in blocks:
         block = '\n'.join(lines)
         for field in ('外部FACT', '引用', '発表主体', '調査対象', '分母', '時期', 'URL'):
@@ -118,6 +146,34 @@ def check_qa(memo_sections, fact_headings, errors):
                 errors.append('実在しないFACTBOOK項目: ' + digit)
 
 
+def option(options, name):
+    return options[options.index(name) + 1] if name in options[:-1] else None
+
+
+def check_reporter_launch(folder, intake, memo_sections, errors):
+    # 記者役は、最初の確認で依頼主が答えたモデルと effort でだけ起動する。
+    skip = value(memo_sections.get('記者役の起動記録', ''), '模擬取材の省略理由')
+    path = folder / 'reporter-launch.json'
+    if not path.is_file():
+        if skip in EMPTY:
+            errors.append('記者役の起動記録（reporter-launch.json）も模擬取材の省略理由も無い')
+        return
+    try:
+        launch = json.loads(path.read_text(encoding='utf-8'))
+        options = list(launch.get('command_options') or [])
+    except (ValueError, AttributeError, TypeError):
+        errors.append('記者役の起動記録を読めない')
+        return
+    model = value(intake, '記者役のモデル')
+    effort = value(intake, '記者役のeffort') or value(intake, '記者役の effort')
+    if model in UNANSWERED or effort in UNANSWERED:
+        errors.append('最初の確認にモデルと effort の答えが無いのに記者役を起動した')
+    elif launch.get('model') != model or launch.get('effort') != effort:
+        errors.append('記者役の起動記録のモデル・effort が無いか、最初の確認の答えと違う')
+    elif option(options, '--model') != model or option(options, '--effort') != effort:
+        errors.append('記者役の起動コマンドのモデル・effort が最初の確認の答えと違う')
+
+
 def permission_rows(text):
     in_table = False
     for line in strip_fences(text).splitlines():
@@ -126,17 +182,18 @@ def permission_rows(text):
             in_table = False
             continue
         cells = [cell.strip() for cell in line[1:-1].split('|')]
-        if cells == ['値', '種類', '公開許可']:
-            in_table = True
-        elif in_table and len(cells) == 3 and not re.fullmatch(r':?-+:?', cells[0]):
-            yield cells[0], cells[2]
+        if '値' in cells and '公開許可' in cells:
+            # 列を足した表でも、値と公開許可の列を見出しから探して読む。
+            in_table = (len(cells), cells.index('値'), cells.index('公開許可'))
+        elif in_table and len(cells) == in_table[0] and not re.fullmatch(r':?-+:?', cells[0]):
+            yield cells[in_table[1]], cells[in_table[2]]
 
 
 def check_permissions(public, internal, errors):
     # Older public files may still carry marks. New records belong in the internal files.
     marked = set(values(internal, '公開顧客情報') + values(public, '公開顧客情報'))
     allowed = set(values(internal, '公開許可'))
-    pending = {line.partition('|')[0].strip() for line in values(internal, '要確認')}
+    pending = {re.split(r'[|｜]', line, maxsplit=1)[0].strip() for line in values(internal, '要確認')}
     for item, permission in permission_rows(internal):
         if item in EMPTY:
             if permission not in EMPTY:
@@ -156,7 +213,7 @@ def check_permissions(public, internal, errors):
 
 
 def check(folder):
-    checked = ['ファイルの存在', '見出し・順序・空欄', '発表日・解禁・問い合わせ先', '要確認', '出典欄', 'N1の種類', '確認メモの見出し・想定問答の項目番号', '点検語', '記録された顧客情報の公開許可', '承認ハッシュ']
+    checked = ['ファイルの存在', '見出し・順序・空欄', '発表日・解禁・問い合わせ先', '要確認', '出典欄', 'N1の種類', '確認メモの見出し・想定問答の項目番号', '点検語', '記録された顧客情報の公開許可', '記者役のモデル・effort', '承認ハッシュ']
     unchecked = ['事実の真偽・原典の実在', '文章中の顧客情報の網羅的な識別・公開許可の真偽', '表現の適法性', '文章の意味・品質']
     errors = []
     names = ('intake.md', 'factbook.md', 'release.md', 'memo.md')
@@ -198,7 +255,7 @@ def check(folder):
             errors.append('問い合わせ先が空または該当なし')
     if '要確認' in fact or '要確認' in release: errors.append('公開用に要確認が残る')
     if fact and value(fact, 'N1の種類') not in KINDS: errors.append('N1の種類が無い')
-    check_sources(fact, errors)
+    check_sources(fact, errors, release)
     memo_sections = dict(sections(memo))
     check_qa(memo_sections, {heading[0] for heading, _ in fs}, errors)
     words = [line.strip() for line in WORD_FILE.read_text(encoding='utf-8').splitlines() if line.strip()]
@@ -208,6 +265,7 @@ def check(folder):
         if word in release and word not in memo_sections.get('表現の点検', ''):
             errors.append('点検一覧に無い語: ' + word)
     check_permissions(fact + '\n\n' + release, intake + '\n\n' + memo, errors)
+    check_reporter_launch(folder, intake, memo_sections, errors)
     approval = HISTORY.split(memo_sections.get('承認の記録', ''), maxsplit=1)[0]
     for name in ('factbook', 'release'):
         digest = hashlib.sha256((folder / (name + '.md')).read_bytes()).hexdigest()

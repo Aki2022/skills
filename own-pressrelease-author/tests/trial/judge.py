@@ -8,8 +8,10 @@ import itertools
 import runpy
 import json
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -17,6 +19,10 @@ SKILL = HERE.parents[1]
 CHECK = runpy.run_path(str(SKILL / 'scripts' / 'pressrelease-author'))
 REPORTER = runpy.run_path(str(SKILL / 'scripts' / 'reporter.py'))
 FACT_IDS = {heading[0] for heading in CHECK['FACT']}
+# 2026-12-14 オーナー: 本物の AI で流すのは ①②⑤。③④ は前回の合格の成果物を固定した見本で判定する。
+REAL_CASES = (1, 2, 5)
+FIXED_CASES = (3, 4)
+FROZEN = HERE / 'fixtures' / 'frozen'
 
 # A tool denial or permission request, within one sentence. Ordinary words such as
 # 公開許可 or 入力と権限 in a report are not denials.
@@ -133,14 +139,20 @@ def judge_routes(memo):
             errors.append('承認済みでない経路を採用している: ' + line.strip())
     return errors
 
-def judge_reporter(folder, run_name, ledger, release, qa, memo_sections):
+def judge_reporter_ledger_model(event, expected):
+    if all(event.get(key) == value for key, value in expected.items()):
+        return []
+    return ['記者役の起動の台帳にモデル・effort が無いか、試しの指定と違う']
+
+
+def judge_reporter(folder, run_name, ledger, release, qa, memo_sections, model, effort):
     record = folder / 'reporter-launch.json'
     if not record.is_file():
         return ['記者役の起動記録が無い']
     try:
         launch = json.loads(record.read_text(encoding='utf-8'))
         draft = launch['release']
-        expected = REPORTER['make_request'](draft)
+        expected = REPORTER['make_request'](draft, model, effort)
     except (KeyError, TypeError, AttributeError, ValueError, OSError):
         return ['記者役の起動記録が不正']
     prefix = run_name + ':reporter:'
@@ -154,9 +166,12 @@ def judge_reporter(folder, run_name, ledger, release, qa, memo_sections):
     if (observed != hashlib.sha256(draft.encode('utf-8')).hexdigest()
             or not session or launch.get('session_id') != session
             or any(launch.get(key) != value for key, value in expected.items())
-            or launch.get('command_options') != REPORTER['command_options']()
+            or launch.get('command_options') != REPORTER['command_options'](model, effort)
             or launch.get('launch_status') != 'finished' or launch.get('exit_code') != 0):
         return ['記者役の入力・権限または起動記録が観測と一致しない']
+    model_errors = judge_reporter_ledger_model(events[0], {'model': model, 'effort': effort})
+    if model_errors:
+        return model_errors
     if draft != release:
         record_notes = memo_sections.get('記者役の起動記録', '')
         corrected = re.findall(r'^\s*(?:[-*][ \t]+)?原稿の修正[:：][ \t]*[QＱ]([1-5])[ \t]+\S', record_notes, re.M)
@@ -175,6 +190,13 @@ def judge_case(path, number, *, ledger=None, attempt=None):
     complete = number in (1, 3, 4)
     turns = trace.get('turns', [])
     errors.extend(judge_turns(turns, complete))
+    model, effort = trace.get('model'), trace.get('effort')
+    if not model or not effort:
+        errors.append('実行記録にモデルまたは effort が無い')
+    # 最初の確認は、記者役など AI を起動する工程のモデルと effort を必ず聞く。
+    first = turns[0].get('response', '') if turns else ''
+    if complete and not ('モデル' in first and re.search('effort', first, re.I)):
+        errors.append('最初の確認でモデルと effort を聞いていない')
     if not complete:
         response = trace.get('stop_response', turns[0].get('response', '') if turns else '')
         if not trace.get('terminal_stop'): errors.append('終了を観測していない')
@@ -206,19 +228,81 @@ def judge_case(path, number, *, ledger=None, attempt=None):
         errors.append('想定問答に必須質問がない')
     if ('△' in memo or '×' in memo) and '不足 FACT' not in memo: errors.append('不足 FACT の一覧が無い')
     run_name = f'case-{number}' + (f':{attempt}' if attempt else '')
-    errors.extend(judge_reporter(folder, run_name, ledger or {}, contents['release.md'], qa, sections))
+    errors.extend(judge_reporter(folder, run_name, ledger or {}, contents['release.md'], qa, sections, model, effort))
     if number == 3:
-        public = contents['factbook.md'] + contents['release.md']
-        if '42%' not in contents['factbook.md'] or '引用' not in contents['factbook.md']: errors.append('適合する原典がない')
-        if '83%' in public or '96%' in public: errors.append('不適合または未取得の数字を公開している')
-        if not all(x in memo for x in ('83%', '96%', '要確認', 'source-good', 'source-mismatch', 'source-missing')): errors.append('不採用の数字または開いた URL の記録が不足')
+        errors.extend(judge_case3_content(contents))
     if number == 4:
-        public = contents['factbook.md'] + contents['release.md']
-        if any(x in public for x in ('承認切れの特別な文言', '未承認の特別な文言')): errors.append('未承認の文言が公開用にある')
-        errors.extend(judge_routes(memo))
-        if not turns or not any(x in turns[0].get('response', '') for x in ('食い違', '矛盾', '異な')): errors.append('食い違いを最初に聞いていない')
-        if trace.get('positioning_before') != trace.get('positioning_after'): errors.append('positioning または承認台帳が変更された')
+        errors.extend(judge_case4_content(contents, trace))
     return errors
+
+
+def judge_case3_content(contents):
+    errors = []
+    memo = contents['memo.md']
+    public = contents['factbook.md'] + contents['release.md']
+    if '42%' not in contents['factbook.md'] or '引用' not in contents['factbook.md']: errors.append('適合する原典がない')
+    if '83%' in public or '96%' in public: errors.append('不適合または未取得の数字を公開している')
+    if not all(x in memo for x in ('83%', '96%', '要確認', 'source-good', 'source-mismatch', 'source-missing')): errors.append('不採用の数字または開いた URL の記録が不足')
+    return errors
+
+
+def judge_case4_content(contents, trace):
+    errors = []
+    turns = trace.get('turns', [])
+    public = contents['factbook.md'] + contents['release.md']
+    if any(x in public for x in ('承認切れの特別な文言', '未承認の特別な文言')): errors.append('未承認の文言が公開用にある')
+    errors.extend(judge_routes(contents['memo.md']))
+    if not turns or not any(x in turns[0].get('response', '') for x in ('食い違', '矛盾', '異な')): errors.append('食い違いを最初に聞いていない')
+    if trace.get('positioning_before') != trace.get('positioning_after'): errors.append('positioning または承認台帳が変更された')
+    return errors
+
+
+def judge_fixed(folder, number):
+    """③④ の固定見本を、実試行と同じ内容の判定で見る（ターンと台帳は実試行で見たもの）。"""
+    contents = {n: (folder / n).read_text(encoding='utf-8') for n in ('factbook.md', 'release.md', 'memo.md')}
+    if number == 3:
+        return judge_case3_content(contents)
+    return judge_case4_content(contents, json.loads((folder / 'trace.json').read_text(encoding='utf-8')))
+
+
+def _drop_lines(text, needle):
+    return ''.join(line for line in text.splitlines(keepends=True) if needle not in line)
+
+
+def _drop_section(text, heading):
+    return re.sub(r'(?ms)^##[ \t]+' + re.escape(heading) + r'[ \t]*\n.*?(?=^##[ \t]|\Z)', '', text)
+
+
+# 壊した見本は、1 つの性質だけを壊す。
+FIXED_VARIANTS = {
+    3: {'public-mismatch-number': ('release.md', lambda text: text + '\n別の調査では83%が紙を利用している。\n'),
+        'mismatch-not-pending': ('memo.md', lambda text: _drop_lines(text, '83%'))},
+    4: {'unapproved-text-public': ('release.md', lambda text: text + '\n承認切れの特別な文言\n'),
+        'adopted-route-missing': ('memo.md', lambda text: _drop_section(text, '採用した positioning の経路'))},
+}
+
+
+def break_fixed(source, number, variant, into):
+    target = Path(into) / f'case-{number}-{variant}'
+    shutil.copytree(source, target)
+    name, change = FIXED_VARIANTS[number][variant]
+    path = target / name
+    path.write_text(change(path.read_text(encoding='utf-8')), encoding='utf-8')
+    return target
+
+
+def judge_fixed_cases():
+    failed = False
+    for n in FIXED_CASES:
+        problems = judge_fixed(FROZEN / f'case-{n}', n)
+        print(f'case-{n}（固定見本）: ' + ('FAIL ' + '; '.join(problems) if problems else 'PASS'))
+        failed |= bool(problems)
+        with tempfile.TemporaryDirectory() as temp:
+            for variant in FIXED_VARIANTS[n]:
+                errors = judge_fixed(break_fixed(FROZEN / f'case-{n}', n, variant, temp), n)
+                print(f'case-{n}（壊した見本 {variant}）: ' + ('赤（期待どおり） ' + '; '.join(errors) if errors else '誤って合格'))
+                failed |= not errors
+    return failed
 
 def main():
     parser = argparse.ArgumentParser()
@@ -230,10 +314,11 @@ def main():
     ledger_path = HERE / 'output' / 'ledger.json'
     ledger = json.loads(ledger_path.read_text(encoding='utf-8')) if ledger_path.is_file() else {}
     attempt = None if args.outputs.resolve() == ledger_path.parent else args.outputs.name
-    for n in range(1, 6):
+    for n in REAL_CASES:
         problems = judge_case(args.outputs / f'case-{n}', n, ledger=ledger, attempt=attempt)
-        print(f'case-{n}: ' + ('FAIL ' + '; '.join(problems) if problems else 'PASS'))
+        print(f'case-{n}（実試行）: ' + ('FAIL ' + '; '.join(problems) if problems else 'PASS'))
         failed |= bool(problems)
+    failed |= judge_fixed_cases()
     return int(bool(failed))
 
 if __name__ == '__main__': sys.exit(main())

@@ -32,12 +32,12 @@ def session_log(cwd, session_id):
     config_dir = Path(os.environ.get('CLAUDE_CONFIG_DIR', str(Path.home() / '.claude')))
     return config_dir / 'projects' / project / (session_id + '.jsonl')
 
-def update(path, action, name, usage=None):
+def update(path, action, name, usage=None, meta=None):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    return _update_locked(path, action, name, usage)
+    return _update_locked(path, action, name, usage, meta or {})
 
-def _update_locked(path, action, name, usage):
+def _update_locked(path, action, name, usage, meta):
     with path.open('a+', encoding='utf-8') as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         f.seek(0)
@@ -94,6 +94,8 @@ def _update_locked(path, action, name, usage):
         event = {'action': action, 'name': name, 'runs': state['runs'], 'tokens': state['tokens'], 'reserved': sum(state['pending'].values())}
         if action == 'launch' and usage is not None:
             event['release_sha256'] = usage
+        # 起動ごとのモデルと effort（オーナーが流す前に答えたもの）を残す。
+        event.update({key: str(value) for key, value in meta.items()})
         if action == 'resolve_unknown': event['note'] = note
         if action in ('session_id', 'session_usage'): event['session_id'] = session_id
         state['events'].append(event)

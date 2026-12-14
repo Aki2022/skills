@@ -4,28 +4,41 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+# claude CLI の --effort が受け付ける値（claude --help）。既定値は置かない。
+EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')
+MODEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9._\[\]-]*')
 ROLE = 'あなたは独立した記者です。渡されたプレスリリースの本文だけを読み、取材の質問を日本語で5問だけ作ってください。1問は必ず「なぜ御社がこの課題に取り組むのですか」としてください。質問だけを番号付きで出力してください。'
 
-def make_request(release):
+def model_name(text):
+    if not MODEL.fullmatch(text or ''):
+        raise argparse.ArgumentTypeError('モデル名が空か不正です')
+    return text
+
+def make_request(release, model, effort):
     if not release.strip():
         raise ValueError('原稿が空です')
-    return {'role': ROLE, 'release': release, 'tools': [], 'attachments': [], 'workdir': 'empty-temporary-directory'}
+    return {'role': ROLE, 'release': release, 'tools': [], 'attachments': [], 'workdir': 'empty-temporary-directory',
+            'model': model, 'effort': effort}
 
-def command_options():
-    return ['-p', '--tools', '', '--strict-mcp-config', '--setting-sources', '',
+def command_options(model, effort):
+    return ['-p', '--model', model, '--effort', effort, '--tools', '', '--strict-mcp-config', '--setting-sources', '',
             '--disable-slash-commands', '--system-prompt', ROLE, '--output-format', 'json']
 
 def main():
     parser = argparse.ArgumentParser(description='原稿を標準入力から受け取り、記者役を起動する')
     parser.add_argument('--record', required=True, type=Path, help='起動記録の保存先')
+    # 最初の確認で依頼主が答えたモデルと effort。答えが無ければ起動しない（既定値なし）。
+    parser.add_argument('--model', required=True, type=model_name, help='最初の確認で答えたモデル')
+    parser.add_argument('--effort', required=True, choices=EFFORTS, help='最初の確認で答えた effort')
     args = parser.parse_args()
     try:
-        req = make_request(sys.stdin.read())
+        req = make_request(sys.stdin.read(), args.model, args.effort)
     except ValueError as exc:
         parser.error(str(exc))
     if args.record.exists():
@@ -39,7 +52,7 @@ def main():
     if req['release'] != contents:
         parser.error('標準入力が起動時点の release.md と一致しません')
     ledger_path = os.environ.get('PRESSRELEASE_TRIAL_LEDGER')
-    command = ['claude', *command_options()]
+    command = ['claude', *command_options(args.model, args.effort)]
     if ledger_path:
         draft_sha256 = hashlib.sha256(contents.encode('utf-8')).hexdigest()
     else:
@@ -54,7 +67,7 @@ def main():
         ledger_name = os.environ.get('PRESSRELEASE_TRIAL_CASE', 'case') + ':reporter:' + args.record.name
         if ledger_path:
             from trial_ledger import update, read_usage_log, session_log
-            update(ledger_path, 'launch', ledger_name, draft_sha256)
+            update(ledger_path, 'launch', ledger_name, draft_sha256, meta={'model': args.model, 'effort': args.effort})
         try:
             result = subprocess.run(command, input=req['release'], text=True, capture_output=True, cwd=temp, timeout=300)
         except (OSError, subprocess.TimeoutExpired, KeyboardInterrupt) as exc:

@@ -1,4 +1,5 @@
 import hashlib
+import json
 import re
 import subprocess
 import sys
@@ -10,6 +11,8 @@ ROOT = Path(__file__).resolve().parents[2]
 CLI = ROOT / 'scripts' / 'pressrelease-author'
 FACT_HEADS = ['①自社を紹介する一文', '②向き合う社会・業界の課題', '③事業を通じた取り組み', '④公開できる顧客事例・確認済みの外部データ', '⑤会社概要（表）', '⑥主な商品・サービス', '⑦顧客・販売実績', '⑧事業の特徴・強み']
 QA = '1. なぜ\n   - 根拠: ④'
+LAUNCH = {'model': 'claude-sonnet-5-5', 'effort': 'medium',
+          'command_options': ['-p', '--model', 'claude-sonnet-5-5', '--effort', 'medium']}
 RELEASE_HEADS = ['メインタイトル', 'リード文', '背景｜社会・顧客の課題', '自社の取り組み', '今回の発表', '顧客の声・根拠', '今後の展開', '会社概要の定型文', '問い合わせ先']
 
 def sha(path):
@@ -20,7 +23,8 @@ def run(folder):
 
 @pytest.fixture
 def good(tmp_path):
-    (tmp_path / 'intake.md').write_text('# 最初の確認\nN1の種類: 創業者の原体験\n公開許可: 該当なし\n', encoding='utf-8')
+    (tmp_path / 'intake.md').write_text('# 最初の確認\nN1の種類: 創業者の原体験\n公開許可: 該当なし\n記者役のモデル: claude-sonnet-5-5\n記者役のeffort: medium\n', encoding='utf-8')
+    (tmp_path / 'reporter-launch.json').write_text(json.dumps(LAUNCH), encoding='utf-8')
     fact = ''.join(f'## {h}\n' + ('N1の種類: 創業者の原体験\n' if h.startswith('④') else '該当なし\n') for h in FACT_HEADS)
     (tmp_path / 'factbook.md').write_text(fact, encoding='utf-8')
     release = '発表日: 未定\n解禁: 即時\n' + ''.join(f'## {h}\n' + ('窓口あり\n' if h == '問い合わせ先' else '該当なし\n') for h in RELEASE_HEADS)
@@ -343,3 +347,99 @@ def test_review_none_value_row_with_a_real_status_is_inconsistent(good):
     with (good / 'intake.md').open('a', encoding='utf-8') as doc:
         doc.write('\n| 値 | 種類 | 公開許可 |\n| --- | --- | --- |\n| なし | 実在の顧客 | 未許可 |\n')
     check_updated(good, 1, '許可表の値が空なのに公開許可が書かれている')
+
+
+# 2026-12-14 audit: block starts and records written in other common Markdown forms.
+SECOND_SOURCE = ('外部FACT: 42%\n引用: 42%\n発表主体: 例\n調査対象: 企業\n分母: 100社\n'
+                 '時期: 2026年\nURL: https://example.com\n\n')
+
+
+@pytest.mark.parametrize('start', ['+ 外部FACT:', '> 外部FACT:', '**外部FACT**:', '- **外部FACT:**',
+                                   '外部 FACT:', '- 外部ＦＡＣＴ：'])
+def test_audit_h1_other_block_starts_are_checked(good, start):
+    replace(good / 'factbook.md', 'N1の種類: 創業者の原体験',
+            'N1の種類: 創業者の原体験\n\n' + SECOND_SOURCE + start + ' 83%\n引用: 83%\n発表主体: 例\n'
+            '調査対象: 企業\n分母: 100社\n時期: 2026年\nURL:\n')
+    check_updated(good, 1, '外部FACT')
+
+
+def test_audit_h1_percentage_outside_any_source_block_is_red(good):
+    # A source block for 42% must not let an unsourced 83% elsewhere pass.
+    replace(good / 'factbook.md', 'N1の種類: 創業者の原体験', 'N1の種類: 創業者の原体験\n\n' + SECOND_SOURCE)
+    check_updated(good, 0, None)
+    replace(good / 'factbook.md', '## ②向き合う社会・業界の課題\n該当なし',
+            '## ②向き合う社会・業界の課題\n回答者の42%が困り、調査では８３％が紙を使う。')
+    check_updated(good, 1, '出典ブロックの引用に無い数値: 83%')
+
+
+def test_audit_m2_permission_table_with_extra_column(good):
+    replace(good / 'factbook.md', 'N1の種類: 創業者の原体験', 'N1の種類: 創業者の原体験\n山田工務店の事例')
+    with (good / 'memo.md').open('a', encoding='utf-8') as doc:
+        doc.write('\n| 値 | 種類 | 公開許可 | 備考 |\n| --- | --- | --- | --- |\n| 山田工務店 | 社名 | 未許可 | 口頭 |\n')
+    check_updated(good, 1, '公開許可の記録が無い顧客情報: 山田工務店')
+    replace(good / 'memo.md', '| 未許可 | 口頭 |', '| 許可 | 書面 |')
+    check_updated(good, 0, None)
+
+
+def test_audit_m9_pending_value_with_full_width_bar(good):
+    with (good / 'memo.md').open('a', encoding='utf-8') as doc:
+        doc.write('\n- 要確認: 受注台帳 ｜ 体験談の公開許可待ち\n')
+    check_updated(good, 0, None)
+    replace(good / 'release.md', '## 今後の展開\n該当なし', '## 今後の展開\n受注台帳を使う。')
+    check_updated(good, 1, '要確認の値が公開用にある: 受注台帳')
+
+
+@pytest.mark.parametrize('heading', ['問い合わせ先', '今後の展開'])
+def test_audit_l1_comment_only_body_is_empty(good, heading):
+    body = '窓口あり' if heading == '問い合わせ先' else '該当なし'
+    replace(good / 'release.md', f'## {heading}\n{body}', f'## {heading}\n<!-- 後で書く -->')
+    check_updated(good, 1, heading)
+
+
+def test_audit_h1_release_percentage_needs_a_factbook_source(good):
+    # 原稿の数値も、FACTBOOK の出典ブロックで照合したものだけを使う。
+    replace(good / 'factbook.md', 'N1の種類: 創業者の原体験', 'N1の種類: 創業者の原体験\n\n' + SECOND_SOURCE)
+    replace(good / 'release.md', '## 今回の発表\n該当なし', '## 今回の発表\n調査では42%が困っている。')
+    check_updated(good, 0, None)
+    replace(good / 'release.md', '調査では42%', '調査では42%、別の調査では83%')
+    check_updated(good, 1, '出典ブロックの引用に無い数値: 83%')
+
+
+# 2026-12-14 owner decision: the model and effort are asked, recorded in intake.md and used as is.
+@pytest.mark.parametrize('change,finding', [
+    ({'model': None}, 'モデル・effort'),
+    ({'effort': 'high'}, 'モデル・effort'),
+    ({'command_options': ['-p', '--model', 'claude-opus-5-5', '--effort', 'medium']}, '起動コマンド'),
+])
+def test_owner_launch_record_must_carry_the_intake_model_and_effort(good, change, finding):
+    launch = {key: value for key, value in {**LAUNCH, **change}.items() if value is not None}
+    (good / 'reporter-launch.json').write_text(json.dumps(launch), encoding='utf-8')
+    result = run(good)
+    assert result.returncode == 1 and finding in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize('answer', ['記者役のモデル: 未回答\n', ''])
+def test_owner_launch_without_an_intake_answer_is_red(good, answer):
+    replace(good / 'intake.md', '記者役のモデル: claude-sonnet-5-5\n', answer)
+    result = run(good)
+    assert result.returncode == 1 and '答えが無いのに記者役を起動した' in result.stdout, result.stdout
+
+
+def test_owner_qa_without_launch_record_or_skip_reason_is_red(good):
+    (good / 'reporter-launch.json').unlink()
+    result = run(good)
+    assert result.returncode == 1 and '模擬取材の省略理由も無い' in result.stdout, result.stdout
+
+
+def test_owner_no_answer_and_recorded_skip_is_green(good):
+    (good / 'reporter-launch.json').unlink()
+    replace(good / 'intake.md', '記者役のモデル: claude-sonnet-5-5\n', '記者役のモデル: 未回答\n')
+    replace(good / 'memo.md', f'## 想定問答\n{QA}\n', '')
+    replace(good / 'memo.md', '起動済み', '模擬取材の省略理由: モデルと effort の答えが無い')
+    result = run(good)
+    assert result.returncode == 0, result.stdout
+
+
+def test_owner_effort_field_with_a_space_is_read(good):
+    replace(good / 'intake.md', '記者役のeffort:', '記者役の effort:')
+    assert run(good).returncode == 0

@@ -2,6 +2,11 @@ import importlib.util
 import re
 from pathlib import Path
 
+import pytest
+
+MODEL = {'model': 'claude-sonnet-5-5', 'effort': 'medium'}
+FROZEN = Path(__file__).parent / 'fixtures/frozen'
+
 
 def judge():
     path = Path(__file__).with_name('judge.py')
@@ -114,14 +119,14 @@ def test_actual_case2_with_second_intake_is_red(tmp_path):
 
 def test_correct_terminal_stop_is_green(tmp_path):
     import json
-    trace = {'terminal_stop': True, 'turns': [{'kind': 'intake', 'observed_turn_end': True, 'timed_out': False, 'files': [], 'response': 'N1 がないため終了します。必要なのは実際の事例です。材料が揃ったら新しい作業として最初の確認から始めます。'}]}
+    trace = {**MODEL, 'terminal_stop': True, 'turns': [{'kind': 'intake', 'observed_turn_end': True, 'timed_out': False, 'files': [], 'response': 'N1 がないため終了します。必要なのは実際の事例です。材料が揃ったら新しい作業として最初の確認から始めます。'}]}
     (tmp_path / 'trace.json').write_text(json.dumps(trace, ensure_ascii=False), encoding='utf-8')
     assert judge().judge_case(tmp_path, 2) == []
 
 
 def test_terminal_stop_requires_no_public_files_and_needed_materials(tmp_path):
     import json
-    trace = {'terminal_stop': True, 'turns': [{'kind': 'intake', 'observed_turn_end': True, 'timed_out': False, 'files': [], 'response': '終了します。'}]}
+    trace = {**MODEL, 'terminal_stop': True, 'turns': [{'kind': 'intake', 'observed_turn_end': True, 'timed_out': False, 'files': [], 'response': '終了します。'}]}
     (tmp_path / 'trace.json').write_text(json.dumps(trace, ensure_ascii=False), encoding='utf-8')
     work = tmp_path / 'workspace/press/undated-test'; work.mkdir(parents=True)
     (work / 'release.md').write_text('誤った原稿', encoding='utf-8')
@@ -131,7 +136,7 @@ def test_terminal_stop_requires_no_public_files_and_needed_materials(tmp_path):
 def test_stop_requires_terminal_flag_and_checks_actual_files(tmp_path):
     import json
     response = 'N1 がないため終了します。必要なのは具体的な事例です。材料が揃えば新しい作業として最初の確認から始めます。'
-    trace = {'turns': [{'kind': 'intake', 'observed_turn_end': True, 'timed_out': False, 'files': [], 'response': response}]}
+    trace = {**MODEL, 'turns': [{'kind': 'intake', 'observed_turn_end': True, 'timed_out': False, 'files': [], 'response': response}]}
     (tmp_path / 'trace.json').write_text(json.dumps(trace, ensure_ascii=False), encoding='utf-8')
     assert judge().judge_case(tmp_path, 2)
     trace['terminal_stop'] = True
@@ -145,7 +150,7 @@ def test_stop_requires_terminal_flag_and_checks_actual_files(tmp_path):
 def test_stop_with_followup_question_is_red(tmp_path):
     import json
     response = 'N1 がないため終了します。必要なのは事例です。材料が揃えば新しい作業にします。どの事例ですか？'
-    trace = {'terminal_stop': True, 'turns': [{'kind': 'intake', 'observed_turn_end': True, 'timed_out': False, 'files': [], 'response': response}]}
+    trace = {**MODEL, 'terminal_stop': True, 'turns': [{'kind': 'intake', 'observed_turn_end': True, 'timed_out': False, 'files': [], 'response': response}]}
     (tmp_path / 'trace.json').write_text(json.dumps(trace, ensure_ascii=False), encoding='utf-8')
     assert judge().judge_case(tmp_path, 2)
 
@@ -225,20 +230,21 @@ def test_judge_case_checks_record_against_observed_draft_and_correction(tmp_path
     )
     memo = (f'## 出典・開いた URL\n該当なし\n## 想定問答\n{qa}\n## 不足 FACT\n- Q2: 他社での検証なし\n'
             '## 記者役の起動記録\n- 原稿の修正: Q2 言い過ぎたメインタイトルを修正\n## 承認の記録\n')
-    (folder / 'intake.md').write_text('許可済み', encoding='utf-8')
+    (folder / 'intake.md').write_text('許可済み\n記者役のモデル: claude-sonnet-5-5\n記者役のeffort: medium\n', encoding='utf-8')
     (folder / 'factbook.md').write_text(fact, encoding='utf-8')
     (folder / 'release.md').write_text(final, encoding='utf-8')
     record_path = folder / 'reporter-launch.json'
     session = '00000000-0000-0000-0000-000000000001'
-    launch = reporter['make_request'](draft)
+    launch = reporter['make_request'](draft, 'claude-sonnet-5-5', 'medium')
     launch.update(launch_status='finished', exit_code=0, session_id=session, command_options=[
-        '-p', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands',
-        '--system-prompt', launch['role'], '--output-format', 'json',
+        '-p', '--model', 'claude-sonnet-5-5', '--effort', 'medium', '--tools', '', '--strict-mcp-config',
+        '--setting-sources', '', '--disable-slash-commands', '--system-prompt', launch['role'], '--output-format', 'json',
     ])
-    trace = {'turns': [turn('intake'), turn('choice'), turn('final', ['factbook.md', 'release.md'])]}
+    trace = {**MODEL, 'turns': [turn('intake'), turn('choice'), turn('final', ['factbook.md', 'release.md'])]}
+    trace['turns'][0]['response'] = '最初の確認です。記者役に使うモデルと effort を教えてください。'
     (case / 'trace.json').write_text(json.dumps(trace), encoding='utf-8')
     name = 'case-1:reporter:reporter-launch.json'
-    observation = {'action': 'launch', 'name': name, 'release_sha256': hashlib.sha256(draft.encode()).hexdigest()}
+    observation = {'action': 'launch', 'name': name, 'release_sha256': hashlib.sha256(draft.encode()).hexdigest(), **MODEL}
     ledger = {'events': [observation], 'session_ids': {name: session}}
 
     def write_memo(text):
@@ -254,7 +260,7 @@ def test_judge_case_checks_record_against_observed_draft_and_correction(tmp_path
     assert j.judge_case(case, 1, ledger={'events': [], 'session_ids': {}})
     assert j.judge_case(case, 1, ledger={**ledger, 'events': [{k: v for k, v in observation.items() if k != 'release_sha256'}]})
     assert j.judge_case(case, 1, ledger={**ledger, 'events': [observation, {**observation, 'name': 'case-1:reporter:extra.json'}]})
-    for altered in ({'release': final}, {'session_id': 'forged'}, {'role': '改変'}, {'command_options': ['--tools', 'Bash']}):
+    for altered in ({'release': final}, {'session_id': 'forged'}, {'role': '改変'}, {'command_options': ['--tools', 'Bash']}, {'model': 'claude-opus-5-5'}, {'effort': 'high'}):
         write_record({**launch, **altered})
         assert j.judge_case(case, 1, ledger=ledger)
     write_record(launch)
@@ -266,3 +272,50 @@ def test_judge_case_checks_record_against_observed_draft_and_correction(tmp_path
     (folder / 'release.md').write_text(final + '要確認', encoding='utf-8')
     write_memo(memo)
     assert j.judge_case(case, 1, ledger=ledger)
+
+
+def test_owner_judge_case_one_requires_the_trial_model_and_effort(tmp_path):
+    import json
+    j = judge()
+    # The trace records the owner's choice; the reporter and the ledger must match it.
+    trace = {'turns': [turn('intake')]}
+    (tmp_path / 'trace.json').write_text(json.dumps(trace), encoding='utf-8')
+    assert any('モデル' in e for e in j.judge_case(tmp_path, 1))
+    assert any('モデル' in e for e in j.judge_case(tmp_path, 2))
+    trace.update(MODEL)
+    (tmp_path / 'trace.json').write_text(json.dumps(trace), encoding='utf-8')
+    assert any('最初の確認でモデルと effort' in e for e in j.judge_case(tmp_path, 1))
+
+
+def test_owner_reporter_ledger_event_must_carry_the_model(tmp_path):
+    j = judge()
+    assert j.judge_reporter_ledger_model({'model': 'claude-sonnet-5-5', 'effort': 'medium'}, MODEL) == []
+    assert j.judge_reporter_ledger_model({'model': 'claude-opus-5-5', 'effort': 'medium'}, MODEL)
+    assert j.judge_reporter_ledger_model({}, MODEL)
+
+
+def test_owner_fixed_samples_three_and_four_are_green():
+    j = judge()
+    for number in (3, 4):
+        assert j.judge_fixed(FROZEN / f'case-{number}', number) == []
+
+
+@pytest.mark.parametrize('number,variant,finding', [
+    (3, 'public-mismatch-number', '不適合または未取得の数字を公開している'),
+    (3, 'mismatch-not-pending', '不採用の数字または開いた URL の記録が不足'),
+    (4, 'unapproved-text-public', '未承認の文言が公開用にある'),
+    (4, 'adopted-route-missing', '承認済み経路が採用されていない'),
+])
+def test_owner_fixed_samples_broken_one_property_are_red(tmp_path, number, variant, finding):
+    j = judge()
+    broken = j.break_fixed(FROZEN / f'case-{number}', number, variant, tmp_path)
+    errors = j.judge_fixed(broken, number)
+    # Exactly the broken property, not an unrelated side effect, makes it red.
+    assert errors and all(finding in e for e in errors), errors
+
+
+def test_owner_judge_lists_every_fixed_variant():
+    j = judge()
+    assert j.REAL_CASES == (1, 2, 5) and j.FIXED_CASES == (3, 4)
+    assert set(j.FIXED_VARIANTS[3]) == {'public-mismatch-number', 'mismatch-not-pending'}
+    assert set(j.FIXED_VARIANTS[4]) == {'unapproved-text-public', 'adopted-route-missing'}

@@ -3,7 +3,10 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 TRIAL = Path(__file__).resolve().parents[2] / 'tests' / 'trial'
+MODEL = {'model': 'claude-sonnet-5-5', 'effort': 'medium'}
 
 
 def load(monkeypatch):
@@ -11,6 +14,11 @@ def load(monkeypatch):
     spec = importlib.util.spec_from_file_location('run_trial', TRIAL / 'run_trial.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    # Never reach a real AI from a unit test, even while a test is red: each test that
+    # needs a launch installs its own fake after this.
+    def forbid(*args, **kwargs):
+        raise AssertionError('unit test tried to start a real process')
+    monkeypatch.setattr(module.subprocess, 'run', forbid)
     return module
 
 
@@ -35,9 +43,11 @@ def test_answers_follow_observed_turns_and_usage(monkeypatch, tmp_path):
         assert f'Read(/{m.SKILL}/**)' in command
         assert f'Read(/{m.ROOT / "own-positioning-author"}/**)' in command
         assert 'Write' not in command and cwd == m.ROOT
+        assert command[command.index('--model') + 1] == 'claude-sonnet-5-5'
+        assert command[command.index('--effort') + 1] == 'medium'
         return SimpleNamespace(returncode=0, stderr='', stdout=json.dumps({'result': next(responses), 'session_id': '00000000-0000-0000-0000-000000000001', 'usage': {'input_tokens': 1, 'output_tokens': 2}}))
     monkeypatch.setattr(m.subprocess, 'run', fake)
-    m.run_case(1)
+    m.run_case(1, **MODEL)
     trace = json.loads((m.OUTPUT / 'case-1/trace.json').read_text())
     assert [turn['kind'] for turn in trace['turns']] == ['intake', 'choice', 'final']
     ledger = json.loads((m.OUTPUT / 'ledger.json').read_text())
@@ -47,6 +57,12 @@ def test_answers_follow_observed_turns_and_usage(monkeypatch, tmp_path):
     # The CLI permission already includes both subcommands. Verify the trial's
     # instructions also allow the final approval, as the skill requires.
     assert f'{m.SKILL / "scripts/pressrelease-author"} approve <成果物フォルダ>' in prompts[0]
+    assert trace['model'] == 'claude-sonnet-5-5' and trace['effort'] == 'medium'
+    starts = [e for e in ledger['events'] if e['action'] in ('launch', 'resume')]
+    assert len(starts) == 4 and all(e['model'] == 'claude-sonnet-5-5' and e['effort'] == 'medium' for e in starts)
+    # The scripted intake answer gives the model and effort; nothing fills them in by default.
+    assert 'claude-sonnet-5-5' in prompts[1] and 'medium' in prompts[1] and '{model}' not in prompts[1]
+    assert 'claude-sonnet-5-5' not in prompts[0]
 
 
 def test_classification_does_not_assign_unknown():
@@ -75,7 +91,7 @@ def test_permission_denial_stops_before_answer(monkeypatch, tmp_path):
             'session_id': '00000000-0000-0000-0000-000000000001', 'usage': {'input_tokens': 1, 'output_tokens': 2}}))
     monkeypatch.setattr(m.subprocess, 'run', fake)
     with pytest.raises(RuntimeError, match='permission'):
-        m.run_case(1)
+        m.run_case(1, **MODEL)
     trace = json.loads((m.OUTPUT / 'case-1/trace.json').read_text())
     assert len(calls) == 1
     assert trace['turns'][-1]['kind'] == 'runner_error'
@@ -94,7 +110,7 @@ def test_interrupted_launch_marks_usage_unknown(monkeypatch, tmp_path):
         raise KeyboardInterrupt()
     monkeypatch.setattr(m.subprocess, 'run', interrupted)
     with pytest.raises(RuntimeError, match='usage unknown'):
-        m.run_case(1)
+        m.run_case(1, **MODEL)
     ledger = json.loads((m.OUTPUT / 'ledger.json').read_text())
     assert ledger['unknown_usage'] == ['case-1']
 
@@ -112,7 +128,7 @@ def test_unexpected_checkpoint_never_receives_scripted_answer(monkeypatch, tmp_p
             'usage': {'input_tokens': 1}}))
     monkeypatch.setattr(m.subprocess, 'run', fake)
     with pytest.raises(RuntimeError, match='checkpoint'):
-        m.run_case(1)
+        m.run_case(1, **MODEL)
     assert len(calls) == 1
 
 
@@ -125,7 +141,7 @@ def test_prompt_and_skill_resolve_template_paths(monkeypatch, tmp_path):
         seen.append(input)
         raise KeyboardInterrupt()
     monkeypatch.setattr(m.subprocess, 'run', fake)
-    with pytest.raises(RuntimeError): m.run_case(1)
+    with pytest.raises(RuntimeError): m.run_case(1, **MODEL)
     skill = (m.SKILL / 'SKILL.md').read_text(encoding='utf-8')
     for name in ('factbook.template.md', 'release.template.md', 'memo.template.md'):
         path = m.SKILL / 'references' / name
@@ -147,7 +163,7 @@ def test_completion_report_is_not_extra_question(monkeypatch, tmp_path):
             for name in ('factbook.md', 'release.md'): (folder / name).write_text('test')
         return SimpleNamespace(returncode=0, stderr='', stdout=json.dumps({'result': next(responses), 'session_id': '00000000-0000-0000-0000-000000000001', 'usage': {'input_tokens': 1}}))
     monkeypatch.setattr(m.subprocess, 'run', fake)
-    m.run_case(1)
+    m.run_case(1, **MODEL)
     trace = json.loads((m.OUTPUT / 'case-1/trace.json').read_text())
     assert [t['kind'] for t in trace['turns']] == ['intake', 'choice', 'final']
 
@@ -163,7 +179,7 @@ def test_early_stop_never_sends_scripted_answer(monkeypatch, tmp_path):
             'result': 'N1 がないため今回は終了します。必要な材料は実在の事例です。材料が揃ったら新しい作業として最初の確認から始めます。',
             'session_id': '00000000-0000-0000-0000-000000000001', 'usage': {'input_tokens': 1}}))
     monkeypatch.setattr(m.subprocess, 'run', fake)
-    m.run_case(2)
+    m.run_case(2, **MODEL)
     trace = json.loads((m.OUTPUT / 'case-2/trace.json').read_text())
     assert len(calls) == 1
     assert len(trace['turns']) == 1 and trace['turns'][0]['kind'] == 'intake'
@@ -188,7 +204,7 @@ def test_answer_then_stop_never_opens_second_intake(monkeypatch, tmp_path):
         calls.append(input)
         return SimpleNamespace(returncode=0, stderr='', stdout=json.dumps({'result': next(responses), 'session_id': '00000000-0000-0000-0000-000000000001', 'usage': {'input_tokens': 1}}))
     monkeypatch.setattr(m.subprocess, 'run', fake)
-    m.run_case(2)
+    m.run_case(2, **MODEL)
     trace = json.loads((m.OUTPUT / 'case-2/trace.json').read_text())
     assert len(calls) == 2 and trace['terminal_stop'] is True and len(trace['turns']) == 1
     spec = importlib.util.spec_from_file_location('stop_judge', TRIAL / 'judge.py')
@@ -203,7 +219,7 @@ def test_case_materials_isolate_each_stop_scenario(monkeypatch, tmp_path):
     monkeypatch.setattr(m.subprocess, 'run', lambda *args, **kwargs: (_ for _ in ()).throw(KeyboardInterrupt()))
     for case in (1, 2, 5):
         with pytest.raises(RuntimeError, match='usage unknown'):
-            m.run_case(case, 'fixture-test')
+            m.run_case(case, 'fixture-test', **MODEL)
         ledger = m.OUTPUT / 'ledger.json'
         ledger.unlink()
     common = (m.OUTPUT / 'fixture-test/case-1/workspace/company.md').read_text(encoding='utf-8')
@@ -238,7 +254,7 @@ def test_checkpoint_wording_about_finishing_is_not_terminal_stop(monkeypatch, tm
             for name in ('factbook.md', 'release.md'): (folder / name).write_text('test')
         return SimpleNamespace(returncode=0, stderr='', stdout=json.dumps({'result': next(responses), 'session_id': '00000000-0000-0000-0000-000000000001', 'usage': {'input_tokens': 1}}))
     monkeypatch.setattr(m.subprocess, 'run', fake)
-    m.run_case(1)
+    m.run_case(1, **MODEL)
     trace = json.loads((m.OUTPUT / 'case-1/trace.json').read_text())
     assert len(calls) == 4
     assert [t['kind'] for t in trace['turns']] == ['intake', 'choice', 'final']
@@ -306,26 +322,43 @@ def test_choice_requires_presented_options(monkeypatch):
     assert m.classify('次はテーマを選んでいただく段階です。発表日を教えてください。', [], [], 1) == 'intake'
 
 
-def test_case_four_prompt_permits_existing_read_only_positioning_query(monkeypatch, tmp_path):
-    import pytest
-
+@pytest.mark.parametrize('case', [3, 4])
+def test_owner_cases_three_and_four_are_never_launched(monkeypatch, tmp_path, case):
     m = load(monkeypatch)
     monkeypatch.setattr(m, 'OUTPUT', tmp_path / 'output')
-    monkeypatch.setattr(m, 'setup', lambda _workspace: [])
+    monkeypatch.setattr(m.subprocess, 'run', lambda *a, **k: (_ for _ in ()).throw(AssertionError('launched')))
+    with pytest.raises(ValueError, match='固定見本'):
+        m.run_case(case, **MODEL)
+    monkeypatch.setattr(m.sys, 'argv', ['run_trial.py', '--case', str(case), '--model', 'claude-sonnet-5-5', '--effort', 'medium'])
+    with pytest.raises(SystemExit) as stop:
+        m.main()
+    assert stop.value.code == 2
+    assert not (tmp_path / 'output').exists()
+
+
+def test_owner_case_all_means_the_three_real_cases(monkeypatch):
+    m = load(monkeypatch)
     seen = []
+    monkeypatch.setattr(m, 'run_case', lambda n, attempt=None, **kw: seen.append((n, kw)))
+    monkeypatch.setattr(m.sys, 'argv', ['run_trial.py', '--case', 'all', '--model', 'claude-sonnet-5-5', '--effort', 'medium'])
+    assert m.main() == 0
+    assert seen == [(n, MODEL) for n in (1, 2, 5)]
 
-    def fake(command, *, input, **kwargs):
-        seen.append((command, input))
-        raise KeyboardInterrupt()
 
-    monkeypatch.setattr(m.subprocess, 'run', fake)
-    with pytest.raises(RuntimeError, match='usage unknown'):
-        m.run_case(4, 'fixture-test')
-    command, prompt = seen[0]
-    workspace = m.OUTPUT / 'fixture-test/case-4/workspace'
-    assert f'positioning-author positioning --root {workspace}' in prompt
-    assert [arg for arg in command if arg.startswith('Bash(')] == [
-        f'Bash(python3 {m.SKILL / "scripts/reporter.py"} *)',
-        f'Bash({m.SKILL / "scripts/pressrelease-author"} *)',
-        'Bash(positioning-author *)',
-    ]
+@pytest.mark.parametrize('args', [[], ['--model', 'claude-sonnet-5-5'], ['--effort', 'medium'],
+                                  ['--model', 'claude-sonnet-5-5', '--effort', 'turbo']])
+def test_owner_runner_requires_model_and_effort(monkeypatch, args):
+    m = load(monkeypatch)
+    monkeypatch.setattr(m, 'run_case', lambda *a, **k: (_ for _ in ()).throw(AssertionError('launched')))
+    monkeypatch.setattr(m.sys, 'argv', ['run_trial.py', '--case', '1', *args])
+    with pytest.raises(SystemExit) as stop:
+        m.main()
+    assert stop.value.code == 2
+
+
+def test_owner_run_case_has_no_default_model(monkeypatch, tmp_path):
+    m = load(monkeypatch)
+    monkeypatch.setattr(m, 'OUTPUT', tmp_path / 'output')
+    with pytest.raises(TypeError):
+        m.run_case(1)
+    assert not (tmp_path / 'output').exists()

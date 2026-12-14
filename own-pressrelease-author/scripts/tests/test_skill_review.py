@@ -36,3 +36,17 @@ def test_review_skill_names_artifact_folder_when_resuming():
     intro = SKILL.read_text().split('## 言葉', 1)[0]
     resume = next(sentence for sentence in intro.split('。') if '中断時' in sentence)
     assert '<成果物フォルダ>' in resume and 'intake.md' in resume, resume
+
+
+
+def test_owner_intake_always_asks_model_and_effort_and_reporter_uses_them():
+    skill = SKILL.read_text()
+    workflow = skill.split('## 進め方', 1)[1]
+    intake = workflow.split('3. **途中の選択', 1)[0]
+    assert 'モデルと effort' in intake and '既定値' in intake
+    assert '記者役のモデル:' in skill and '記者役のeffort:' in skill
+    assert '--model <記者役のモデル> --effort <記者役のeffort>' in workflow
+    assert '模擬取材の省略理由: モデルと effort の答えが無い' in workflow
+    template = (ROOT / 'references' / 'intake.template.md').read_text()
+    assert '記者役のモデル:' in template and '記者役のeffort:' in template
+    assert '<skill-dir>/references/intake.template.md' in skill.split('## 言葉', 1)[0]

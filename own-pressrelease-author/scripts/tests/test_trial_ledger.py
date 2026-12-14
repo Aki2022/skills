@@ -84,3 +84,13 @@ def test_cumulative_session_log_is_not_double_counted(tmp_path):
     state = json.loads(path.read_text())
     assert state['tokens'] == 150 and state['session_ids']['main'] == session
     assert state['pending'] == {}
+
+
+
+def test_owner_launch_and_resume_events_record_model_and_effort(tmp_path):
+    path = tmp_path / 'ledger.json'
+    meta = {'model': 'claude-sonnet-5-5', 'effort': 'medium'}
+    ledger.update(path, 'launch', 'case-1', meta=meta)
+    ledger.update(path, 'resume', 'case-1', meta=meta)
+    events = json.loads(path.read_text())['events']
+    assert [(e['action'], e['model'], e['effort']) for e in events] == [('launch', 'claude-sonnet-5-5', 'medium'), ('resume', 'claude-sonnet-5-5', 'medium')]

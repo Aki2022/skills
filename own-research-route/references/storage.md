@@ -48,4 +48,4 @@ vault の自動バックアップ（夜間のジョブ）が話題フォルダ�
 {"run": 1, "started_at": "2026-12-12T12:00:00+00:00", "status": "running", "methods": ["gemini-deep-research"], "gemini_conversation_url": "", "saved_files": []}
 ```
 
-`status` は running・complete・interrupted。出さない（作業フォルダにだけ置く）。実行ごとの取得の一覧は `runs/<run-id>.json`（`run_check.py` が作る）。
+`status` は running・complete・interrupted。出さない（作業フォルダにだけ置く）。実行ごとの取得の一覧は `runs/<run-id>.json`（`run_check.py` が作る）。一覧には依頼者が選んだ `model`・`effort` と、見せた見込み `estimate` も入る（`--begin` で必須）。

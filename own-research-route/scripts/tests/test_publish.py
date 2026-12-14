@@ -782,6 +782,45 @@ def test_once_the_human_removes_it_from_the_vault_the_publish_goes_through(env):
     assert "sources/a.md" not in vault_files(env)
 
 
+def test_a_scanner_hit_stays_withheld_on_later_runs_even_if_the_scanner_then_passes(env):
+    # vibe-guard's judge can clear a hit on a later run; the file must not slip into the vault on that run
+    env["scanner"] = fake_scanner(env["tmp"], deny=["alpha body"])
+    (env["work"] / "report.draft.md").write_text(
+        report_md(claims=[("b", "確認済み", f"{TOPIC}#2", "pdf text about beta")], extra="- a.md は vault に出していない\n"), encoding="utf-8"
+    )
+    go(env)
+    env["scanner"] = fake_scanner(env["tmp"])  # now passes everything
+    go(env)  # no draft: originals only
+    assert "sources/a.md" not in vault_files(env)
+    e = entry(env, "sources/a.md")
+    assert e["status"] == "withheld" and e["reason"] == "scanner"
+    go(env, plan=True)
+    assert entry(env, "sources/a.md")["reason"] == "scanner"
+
+
+def test_release_lifts_the_carried_over_hit_but_the_scan_still_runs(env):
+    env["scanner"] = fake_scanner(env["tmp"], deny=["alpha body"])
+    (env["work"] / "report.draft.md").write_text(
+        report_md(claims=[("b", "確認済み", f"{TOPIC}#2", "pdf text about beta")], extra="- a.md は vault に出していない\n"), encoding="utf-8"
+    )
+    go(env)
+    go(env, release=["a.md"])  # the scanner still hits: still withheld
+    assert "sources/a.md" not in vault_files(env)
+    env["scanner"] = fake_scanner(env["tmp"])
+    redraft(env, report_md(claims=[("b", "確認済み", f"{TOPIC}#2", "pdf text about beta")]))
+    go(env, release=["a.md"])  # the human decided, and the scan passes now
+    assert "sources/a.md" in vault_files(env)
+
+
+def test_a_report_that_says_a_published_file_is_not_in_the_vault_stops(env):
+    (env["work"] / "report.draft.md").write_text(
+        report_md(claims=[("b", "確認済み", f"{TOPIC}#2", "pdf text about beta")], extra="- a.md は vault に出していない\n"), encoding="utf-8"
+    )
+    with pytest.raises(publish.PublishError, match="a.md"):
+        go(env)
+    assert vault_files(env) == []
+
+
 def test_plan_only_warns_about_a_withheld_file_already_in_the_vault(env):
     go(env)
     env["scanner"] = fake_scanner(env["tmp"], deny=["alpha body"])

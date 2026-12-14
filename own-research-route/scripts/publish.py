@@ -238,7 +238,7 @@ def _scan(argv: list[str], c: Candidate, work: Path, topic: str, data_root: Path
     return (msg[0] if msg else f"終了コード {out.returncode}")[:200]
 
 
-def _preflight(cands: list[Candidate], by_file: dict[str, list[dict]], work: Path, topic: str, loc, scanner_argv, hold, release) -> None:
+def _preflight(cands: list[Candidate], by_file: dict[str, list[dict]], work: Path, topic: str, loc, scanner_argv, hold, release, carried=frozenset()) -> None:
     names = {c.name for c in cands} | {c.vault_path for c in cands if c.vault_path} | {Path(c.vault_path).name for c in cands if c.vault_path}
     for opt, values in (("--hold", hold), ("--release", release)):
         for v in values:
@@ -273,6 +273,10 @@ def _preflight(cands: list[Candidate], by_file: dict[str, list[dict]], work: Pat
             c.detail = "先頭が --- の本文は frontmatter として読まれる（vault 全体の夜間の検査に当たる）"
             continue
         c.warnings = warns
+        if c.file in carried and not released:
+            c.status, c.reason = "withheld", "scanner"
+            c.detail = "前の実行で検査に当たった（vibe-guard の判定器は実行ごとに答えが変わりうるので持ち越す。依頼者が決めたら --release で外す）"
+            continue
         hit = _scan(scanner_argv, c, work, topic, loc.root)
         if hit:
             c.status, c.reason, c.detail = "withheld", "scanner", hit
@@ -440,7 +444,10 @@ def run(
             _check_draft_base(topic, report.marker_base, _vault_report_sha(vault, topic))
         by_file = _attach_ledger(work, cands)
         counter = _assign_ids(topic, cands, previous)
-        _preflight(cands, by_file, work, topic, loc, scanner_argv, list(hold), list(release))
+        carried = frozenset(
+            e["file"] for e in previous.get("entries", []) if e.get("status") == "withheld" and e.get("reason") == "scanner"
+        )
+        _preflight(cands, by_file, work, topic, loc, scanner_argv, list(hold), list(release), carried)
         entries = _entries(cands, vault, final=not plan)
         result.withheld = [e for e in entries if e["status"] == "withheld"]
         for e in entries:

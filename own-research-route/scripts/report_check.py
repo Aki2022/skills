@@ -164,6 +164,14 @@ def check_report(text: str, topic: str, entries: list[dict], work_dir: Path, *, 
             problems.append(f"vault に出していない {e['file']} が報告書に書かれていない（未解決の点に書く）")
     if withheld and WITHHELD_PHRASE not in text:
         problems.append(f"vault に出していない資料があるのに、報告書に「{WITHHELD_PHRASE}」と書かれていない")
+    # 逆向き: 出す（出した）資料を「vault に出していない」と書いていれば食い違い
+    not_in_vault_lines = [l for l in text.splitlines() if WITHHELD_PHRASE in l]
+    for e in entries:
+        if e.get("status") == "withheld" or not e.get("vault_path") or e.get("kind") == "調査報告書":
+            continue
+        name = Path(e["file"]).name
+        if any(re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", l) for l in not_in_vault_lines):
+            problems.append(f"{e['file']} は vault に出す（出した）のに、報告書は「{WITHHELD_PHRASE}」と書いている")
     if problems:
         raise ReportCheckError(problems)
     notice = "確認済みの主張は 0 件（何も確認されていない）" if confirmed == 0 else ""

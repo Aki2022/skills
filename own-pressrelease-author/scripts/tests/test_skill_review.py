@@ -50,3 +50,17 @@ def test_owner_intake_always_asks_model_and_effort_and_reporter_uses_them():
     template = (ROOT / 'references' / 'intake.template.md').read_text()
     assert '記者役のモデル:' in template and '記者役のeffort:' in template
     assert '<skill-dir>/references/intake.template.md' in skill.split('## 言葉', 1)[0]
+
+
+def test_reporter_step_runs_the_command_alone_and_reads_the_record_separately():
+    # 2026-12-14 Sonnet 5.5 の試しで、記者役の起動を変数代入と `; echo` `; cat` につないだ
+    # 複合コマンドにして許可の規則で拒否された。手順 6 が単独実行を求めていることを固定する。
+    import re
+    workflow = SKILL.read_text().split('## 進め方', 1)[1]
+    step = re.search(r'(?m)^6\. (.*)$', workflow).group(1)
+    command = re.search(r'`(python3 <skill-dir>/scripts/reporter\.py [^`]*)`', step).group(1)
+    assert not re.search(r'[;&|$]', command), command
+    assert '単独の 1 コマンドで実行' in step
+    for connector in ('変数代入', '`;`', '`&&`', 'パイプ', '`cat`'):
+        assert connector in step, connector
+    assert re.search(r'reporter-launch\.json` は実行後に別の読み取りで確認', step)

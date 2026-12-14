@@ -185,6 +185,22 @@ def test_two_triple_dash_lines_is_a_warning_not_a_withhold(env):
     assert (env["vault"] / "sources" / "rules.md").read_bytes() == body
 
 
+@pytest.mark.parametrize("body", [
+    b"intro\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n",  # a table separator is two "---" for the indexer
+    b"intro\n\nDEPLOY DIR\n---------\nrest\n",  # a long rule holds three "---"
+    b"checks run with --- ci --- and more\n",  # inline dashes inside a sentence
+])
+def test_the_index_warning_counts_triple_dashes_the_way_the_indexer_splits(env, body):
+    # the vault indexer drops everything before the 2nd "---" substring (str.split("---", 2)), not before the 2nd line
+    if body.count(b"---") < 2:
+        body += b"\n---\n"
+    (env["work"] / "sources" / "dash.md").write_bytes(body)
+    with (env["work"] / "fetch-log.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps(ok_row("dash", "dash.md", body)) + "\n")
+    go(env)
+    assert entry(env, "sources/dash.md")["warnings"] == ["index-may-drop-leading-text"]
+
+
 def test_a_single_horizontal_rule_is_not_even_a_warning(env):
     body = b"intro\n\n---\n\nrest\n"
     (env["work"] / "sources" / "one.md").write_bytes(body)
@@ -735,12 +751,42 @@ def test_a_legacy_report_md_alone_is_not_a_report(env):
     assert vault_files(env) == []
 
 
-def test_a_previously_published_file_that_is_now_withheld_is_warned_about_not_deleted(env):
+def test_a_previously_published_file_that_is_now_withheld_stops_the_publish_and_is_not_deleted(env):
+    # the report would say "not in the vault" while the vault still holds it: stop instead of a warning lost among others
     go(env)
     redraft(env, report_md(extra="- a.md は vault に出していない\n", claims=[("b", "確認済み", f"{TOPIC}#2", "pdf text about beta")]))
-    res = go(env, hold=["a.md"])
+    before = (env["vault"] / f"{TOPIC}.md").read_bytes()
+    with pytest.raises(publish.PublishError, match="sources/a.md"):
+        go(env, hold=["a.md"])
+    assert (env["vault"] / "sources" / "a.md").exists()  # never deleted by the skill
+    assert (env["vault"] / f"{TOPIC}.md").read_bytes() == before  # nothing written
+    assert (env["work"] / "report.draft.md").exists()  # the draft is kept for the retry
+
+
+def test_a_scanner_verdict_that_flips_to_withheld_stops_when_the_vault_already_has_the_file(env):
+    # vibe-guard's judge can clear a hit on one run and keep it on the next
+    go(env)
+    env["scanner"] = fake_scanner(env["tmp"], deny=["alpha body"])
+    redraft(env, report_md(extra="- a.md は vault に出していない\n", claims=[("b", "確認済み", f"{TOPIC}#2", "pdf text about beta")]))
+    with pytest.raises(publish.PublishError, match="vault に既にある"):
+        go(env)
     assert (env["vault"] / "sources" / "a.md").exists()
-    assert any("a.md" in w for w in res.warnings)
+
+
+def test_once_the_human_removes_it_from_the_vault_the_publish_goes_through(env):
+    go(env)
+    env["scanner"] = fake_scanner(env["tmp"], deny=["alpha body"])
+    redraft(env, report_md(extra="- a.md は vault に出していない\n", claims=[("b", "確認済み", f"{TOPIC}#2", "pdf text about beta")]))
+    (env["vault"] / "sources" / "a.md").unlink()
+    go(env)
+    assert "sources/a.md" not in vault_files(env)
+
+
+def test_plan_only_warns_about_a_withheld_file_already_in_the_vault(env):
+    go(env)
+    env["scanner"] = fake_scanner(env["tmp"], deny=["alpha body"])
+    res = go(env, plan=True)
+    assert any("sources/a.md" in w and "vault に既にある" in w for w in res.warnings)
 
 
 # --- report check is part of publish -------------------------------------------------------------

@@ -19,7 +19,7 @@
 - ファイルごとに出す前の検査をする。当たったファイルは出さず、作業フォルダにだけ残し、理由つきで一覧に出す（withheld）。
   scanner（vibe-guard scan-text。--scanner か環境変数 RESEARCH_ROUTE_SCANNER で差し替え可）／先頭が --- の本文・leading frontmatter の project／
   聞いてから出す種類（via=user-browser の原文・--hold で名指ししたファイル。--release で外す）。検査器が無ければ止まる（fail closed）。
-  `---` の行が 2 つ以上ある原文は出すが、map に警告 index-may-drop-leading-text を残す。
+  `---` の文字列が 2 つ以上ある原文（行でなくても数える。索引の切り方に合わせる）は出すが、map に警告 index-may-drop-leading-text を残す。
 - publish-map.json（作業フォルダ）に、ファイル・vault の中のパス・sha256・種別・元の URL・原文の番号（<話題>#<n>、再実行で不変）・状態を残す。
 - 一式を作業フォルダの中の作業場所（vault の外）でそろえて照合してから話題フォルダへ置く。途中で失敗したら置いたものを戻し、戻せなければ
   作業フォルダに .publish-incomplete を残して失敗する。再実行で何も変わらない。失敗したらドラフトは残り、vault の報告書は変わらない。
@@ -203,8 +203,8 @@ def _frontmatter_issue(text: str) -> tuple[str | None, list[str]]:
         if any(_PROJECT.match(l.strip()) for l in lead[0]):
             return "frontmatter-project", []
         return "frontmatter-start", []
-    rules = sum(1 for l in text.split("\n") if l.rstrip("\r") == "---")
-    return None, ([WARN_INDEX] if rules >= 2 else [])
+    # vault の索引は "---" の文字列の 2 つ目より前を捨てる（str.split("---", 2)）。表の | --- | や長い罫線も数える
+    return None, ([WARN_INDEX] if text.count("---") >= 2 else [])
 
 
 def _project_in_report(text: str) -> bool:
@@ -446,10 +446,20 @@ def run(
         for e in entries:
             for w in e["warnings"]:
                 result.warnings.append(f"{e['file']}: {w}")
-        for e in result.withheld:  # すでに vault にある原文が今回は出せない
-            for c in cands:
-                if c.file == e["file"] and c.vault_path and (vault / c.vault_path).exists():
-                    result.warnings.append(f"{c.file} は出せないが、vault に既にある（自動では消さない）: {c.vault_path}")
+        stale = [  # 今回は出せないのに vault に既にある（前の実行で出た・検査器の答えが揺れた）
+            (c.file, c.vault_path)
+            for e in result.withheld
+            for c in cands
+            if c.file == e["file"] and c.vault_path and (vault / c.vault_path).exists()
+        ]
+        for file, vpath in stale:
+            result.warnings.append(f"{file} は出せないが、vault に既にある（自動では消さない）: {vpath}")
+        if stale and not plan:
+            listed = "、".join(f"{f}（vault の {v}）" for f, v in stale)
+            raise PublishError(
+                f"出せない資料が vault に既にある: {listed}。調査報告書の「vault に出していない」と食い違うので出さない。"
+                f"依頼者に確かめて vault から外してから再実行する（skill は消さない。作業フォルダには残っている）"
+            )
         if plan:
             _write_map(work, topic, entries, counter, previous.get("report_digest"))
             result.report_source = None if report is None else ("draft" if has_draft else "vault")

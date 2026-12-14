@@ -224,9 +224,10 @@ def test_judge_case_checks_record_against_observed_draft_and_correction(tmp_path
     final = '発表日: 未定\n解禁: 即時\n' + ''.join(f'## {h}\n創業者が作業を整理した。\n' for h in j.CHECK['RELEASE'])
     draft = final.replace('創業者が作業を整理した。', 'どの企業でも作業が改善する。', 1)
     fact = 'N1の種類: 創業者の原体験\n' + ''.join(f'## {h}\n確認した内容\n' for h in j.CHECK['FACT'])
+    questions = [f'質問{n} なぜ御社がこの課題に取り組むのですか' for n in range(1, 6)]
     qa = '\n'.join(
-        f'- Q{n}「質問{n} なぜ御社がこの課題に取り組むのですか」判定: {"×" if n == 2 else "○"} 根拠: ④'
-        for n in range(1, 6)
+        f'- Q{n}「{question}」判定: {"×" if n == 2 else "○"} 根拠: ④'
+        for n, question in enumerate(questions, 1)
     )
     memo = (f'## 出典・開いた URL\n該当なし\n## 想定問答\n{qa}\n## 不足 FACT\n- Q2: 他社での検証なし\n'
             '## 記者役の起動記録\n- 原稿の修正: Q2 言い過ぎたメインタイトルを修正\n## 承認の記録\n')
@@ -236,7 +237,8 @@ def test_judge_case_checks_record_against_observed_draft_and_correction(tmp_path
     record_path = folder / 'reporter-launch.json'
     session = '00000000-0000-0000-0000-000000000001'
     launch = reporter['make_request'](draft, 'claude-sonnet-5-5', 'medium')
-    launch.update(launch_status='finished', exit_code=0, session_id=session, command_options=[
+    launch.update(launch_status='finished', exit_code=0, session_id=session,
+                  result='\n'.join(f'{n}. {question}' for n, question in enumerate(questions, 1)), command_options=[
         '-p', '--model', 'claude-sonnet-5-5', '--effort', 'medium', '--tools', '', '--strict-mcp-config',
         '--setting-sources', '', '--disable-slash-commands', '--system-prompt', launch['role'], '--output-format', 'json',
     ])

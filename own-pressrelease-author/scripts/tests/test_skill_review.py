@@ -64,3 +64,16 @@ def test_reporter_step_runs_the_command_alone_and_reads_the_record_separately():
     for connector in ('変数代入', '`;`', '`&&`', 'パイプ', '`cat`'):
         assert connector in step, connector
     assert re.search(r'reporter-launch\.json` は実行後に別の読み取りで確認', step)
+
+
+def test_review2_h3_step_6_has_the_failed_launch_path_and_verbatim_questions():
+    # 2026-12-14 第 2 回外部レビュー H3: 起動が失敗した時に AI が自分で 5 問を書く道を塞ぐ。
+    import re
+    workflow = SKILL.read_text().split('## 進め方', 1)[1]
+    step = re.search(r'(?m)^6\. (.*)$', workflow).group(1)
+    failed = step[step.index('記者役の起動が失敗した'):]
+    for phrase in ('`launch_status` が `finished` でない', '`exit_code` が 0 でない', '`result` が空',
+                   '2 回目を起動せず', '道具は 2 回目を断る', '`模擬取材の省略理由: <失敗の内容>`',
+                   '「想定問答」は省略するか「該当なし」とする', '質問を代わりに作らない'):
+        assert phrase in failed, phrase
+    assert '`result` の質問と一字一句同じ' in step

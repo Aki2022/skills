@@ -45,3 +45,7 @@ positioning-author migrate-approvals --root . [--write]  # 原子と矢印ごと
 - `references/contract.md` — スキーマ版 5 の原子・矢印・経路・承認の契約、承認依頼の保存先、検査の code。
 - `references/schema/info_arch.v5.schema.json`（読む形）・`info_arch.v4.schema.json`（警告つきで読む旧い形）。
 - `fixtures/positioning-red-cases.json` — 要件 5・要件 2・要件 15 の失格条件と赤ケースの対応表。outline を持つ `infoarch-author check` と、outline 無しの `check --strict` の両方で走らせる（要件 15 は outline が要るので infoarch の側だけ）。自己テストは `uv run --no-project --with-requirements <skill>/scripts/tests/requirements.txt -- pytest -q <skill>/scripts/tests`。
+
+## プレスリリースからの直す候補
+
+`own-pressrelease-author` は positioning と承認台帳を読み取り専用で扱う。その報告の「`own-positioning-author` で直す候補」を受け取ったら、既存の positioning と根拠を確認し、食い違いをオーナーに示して、この skill の通常の変更・検査・経路ごとの承認手順で直す。リリースから自動で書き戻さない。

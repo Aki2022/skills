@@ -1,0 +1,14 @@
+[
+  {
+    "key": "ia:path:val-0001",
+    "value_hash": "0ae233b9d4324a8648b8c8d271b173f0d4531962365c4ebdc2158e8f9d14d86d",
+    "approver": "fixture-owner",
+    "date": "2026-12-12"
+  },
+  {
+    "key": "ia:path:val-0002",
+    "value_hash": "4554b07e2c87eebcefc4eda55e9ce0431d98887fc90a900704b697f4124a3646",
+    "approver": "fixture-owner",
+    "date": "2026-12-12"
+  }
+]

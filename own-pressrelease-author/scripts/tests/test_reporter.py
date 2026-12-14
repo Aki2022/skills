@@ -131,3 +131,26 @@ def test_owner_reporter_refuses_to_launch_without_model_and_effort(tmp_path, mon
                             env={**os.environ, 'PATH': str(tmp_path) + os.pathsep + os.environ['PATH']})
     assert result.returncode == 2, result.stdout + result.stderr
     assert not record.exists() and not marker.exists()
+
+
+def test_review2_h3_reporter_refuses_a_second_launch(tmp_path, monkeypatch):
+    # 失敗した起動の後に 2 回目を起動しない。記録があれば道具が断り、AI を起動しない。
+    import json
+    import os
+    import subprocess
+    import sys
+
+    monkeypatch.delenv('PRESSRELEASE_TRIAL_LEDGER', raising=False)
+    marker = tmp_path / 'launched'
+    fake = tmp_path / 'claude'
+    fake.write_text(f'#!/bin/sh\ntouch {marker}\nexit 99\n', encoding='utf-8')
+    fake.chmod(0o755)
+    (tmp_path / 'release.md').write_text('原稿本文', encoding='utf-8')
+    record = tmp_path / 'reporter-launch.json'
+    record.write_text(json.dumps({'launch_status': 'starting'}), encoding='utf-8')
+    result = subprocess.run([sys.executable, str(SCRIPT), *MODEL, '--record', str(record)], input='原稿本文',
+                            capture_output=True, text=True,
+                            env={**os.environ, 'PATH': str(tmp_path) + os.pathsep + os.environ['PATH']})
+    assert result.returncode != 0 and '起動記録が既にあります' in result.stderr, result.stdout + result.stderr
+    assert not marker.exists()
+    assert json.loads(record.read_text()) == {'launch_status': 'starting'}

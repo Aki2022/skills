@@ -5,10 +5,12 @@ import datetime
 import os
 import tempfile
 import hashlib
+import importlib.util
 import json
 import re
 import sys
 import unicodedata
+from decimal import Decimal
 from pathlib import Path
 
 FACT = ['①自社を紹介する一文', '②向き合う社会・業界の課題', '③事業を通じた取り組み', '④公開できる顧客事例・確認済みの外部データ', '⑤会社概要（表）', '⑥主な商品・サービス', '⑦顧客・販売実績', '⑧事業の特徴・強み']
@@ -76,7 +78,93 @@ def normalize(line):
     return re.sub(r'外部[ \t]*FACT', '外部FACT', line)
 
 
-PERCENT = re.compile(r'(\d+(?:\.\d+)?)[ \t]*%')
+# 外部 FACT の多くは %・割・倍・「N人に1人」・「N分の1」・万/億の件数で書かれる。どれも出典の引用と照合する。
+NUM = r'\d+(?:\.\d+)?'
+COUNT_UNIT = r'(?:社|人|名|件|円|台|世帯|店舗|校)'
+KANJI_DIGITS = {c: n for n, c in enumerate('〇一二三四五六七八九')}
+KANJI_RUN = re.compile('[〇一二三四五六七八九十百千]+')
+RATIOS = [
+    (re.compile(rf'({NUM})[ \t]*(?:%|パーセント|percent)', re.I), lambda m: decimal(m[1]) + '%'),
+    (re.compile(rf'({NUM})[ \t]*割(?:[ \t]*(\d)[ \t]*分)?'),
+     lambda m: decimal(str(Decimal(m[1]) * 10 + int(m[2] or 0))) + '%'),
+    (re.compile(rf'({NUM})[ \t]*倍'), lambda m: decimal(m[1]) + '倍'),
+    (re.compile(rf'(\d+)[ \t]*(人|名|社|件|台|世帯|店舗|校)[ \t]*(に|中)[ \t]*(\d+)[ \t]*\2'),
+     lambda m: f'{m[1]}{m[2]}{m[3]}{m[4]}{m[2]}'),
+    (re.compile(r'(\d+)[ \t]*分の[ \t]*(\d+)'), lambda m: f'{m[1]}分の{m[2]}'),
+]
+COUNT = (re.compile(rf'(?:({NUM})[ \t]*億[ \t]*(?:({NUM})[ \t]*万)?|({NUM})[ \t]*万)[ \t]*({COUNT_UNIT})'),
+         lambda m: decimal(str(Decimal(m[1] or 0) * 10 ** 8 + Decimal(m[2] or m[3] or 0) * 10 ** 4)) + m[4])
+# 会社概要と問い合わせ先は自社の基本情報。資本金などの万・億の金額を外部 FACT として数えない（割合は数える）。
+PROFILE = ('⑤会社概要（表）', '会社概要の定型文', '問い合わせ先')
+
+
+def decimal(text):
+    return format(Decimal(text).normalize(), 'f')
+
+
+def kanji_number(run):
+    if not any(c in run for c in '十百千'):
+        return ''.join(str(KANJI_DIGITS[c]) for c in run)
+    total, digit = 0, None
+    for c in run:
+        if c in KANJI_DIGITS:
+            digit = KANJI_DIGITS[c]
+        else:
+            total += (1 if digit is None else digit) * {'十': 10, '百': 100, '千': 1000}[c]
+            digit = None
+    return str(total + (digit or 0))
+
+
+def numbers(text, counts=True):
+    """割合・件数の表現を {正規化した値: 原文での書き方} で返す。全角・漢数字・桁区切りの揺れをそろえる。"""
+    text = unicodedata.normalize('NFKC', text)
+    text = re.sub(r'(?:https?|file)://\S+', ' ', text)  # URL の %20 などを数値と読まない。
+    text = KANJI_RUN.sub(lambda m: kanji_number(m.group()), text)
+    text = re.sub(r'(?<=\d),(?=\d{3}(?!\d))', '', text)
+    found = {}
+    for pattern, key in RATIOS + ([COUNT] if counts else []):
+        for match in pattern.finditer(text):
+            found.setdefault(key(match), re.sub(r'[ \t]', '', match.group()))
+    return found
+
+
+def claims(text, exempt=PROFILE):
+    found, heading = {}, None
+    for line in text.splitlines():
+        title = re.match(r'^##[ \t]+(.+?)[ \t]*$', line)
+        if title:
+            # 出典ブロックの読み取りで NFKC 済みの見出し（⑤→5）とも同じに比べる。
+            heading = unicodedata.normalize('NFKC', title.group(1))
+        counts = heading not in {unicodedata.normalize('NFKC', name) for name in exempt}
+        for key, shown in numbers(line, counts=counts).items():
+            found.setdefault(key, shown)
+    return found
+
+
+SOURCE_FIELDS = ('外部FACT', '引用', '発表主体', '調査対象', '分母', '時期', 'URL')
+META_FIELDS = ('発表主体', '調査対象', '分母', '時期', 'URL')
+
+
+def split_block(lines):
+    """出典ブロックを、引用（と続きの行）・出典の説明欄・それ以外の主張に分ける。"""
+    quoted, claimed = [], []
+    in_quote, quote_indent, open_bracket = False, 0, False
+    for line in lines:
+        field = next((name for name in SOURCE_FIELDS if re.match(field_pattern(name), line)), None)
+        indent = len(line) - len(line.lstrip(' \t'))
+        if field is None and in_quote and (open_bracket or indent > quote_indent):
+            quoted.append(line)
+            open_bracket = open_bracket and '」' not in line
+            continue
+        in_quote = field == '引用'
+        if in_quote:
+            body = re.sub(field_pattern('引用'), '', line, count=1)
+            quoted.append(body)
+            quote_indent = indent
+            open_bracket = body.count('「') > body.count('」')
+        elif field not in META_FIELDS:
+            claimed.append(line)
+    return quoted, claimed
 
 
 def check_sources(fact, errors, release=''):
@@ -99,44 +187,64 @@ def check_sources(fact, errors, release=''):
         outside.append(line)
         if '外部FACT' in line:
             errors.append('外部FACTの行を出典ブロックとして読めない: ' + line.strip())
-    if not blocks and re.search(r'外部FACT|\d[ \t]*%|調査(?:によ|で|結果|から|が示)', normalize(fact)):
+    outside_claims = claims('\n'.join(outside))
+    if not blocks and (outside_claims or re.search(r'外部FACT|調査(?:によ|で|結果|から|が示)', normalize(fact))):
         errors.append('外部FACTの出典ブロックが無い')
-    # 出典ブロックがあれば FACTBOOK のブロックの外の数値も、原稿の数値はいつも、ブロックの数値と照合する。
-    sourced = set(PERCENT.findall('\n'.join(line for lines in blocks for line in lines)))
-    found = set(PERCENT.findall(normalize(strip_fences(release))))
+    # 出典として数えるのは `引用:` とその続きの行だけ。見出し行・出典の説明・足された行の数値は出典つきにしない。
+    sourced, found = {}, claims(normalize(strip_fences(release)))
+    for lines in blocks:
+        quoted, claimed = split_block(lines)
+        sourced.update(numbers('\n'.join(quoted)))
+        for key, shown in numbers('\n'.join(claimed)).items():
+            found.setdefault(key, shown)
     if blocks:
-        found |= set(PERCENT.findall('\n'.join(outside)))
-    for number in sorted(found - sourced, key=float):
-        errors.append('出典ブロックの引用に無い数値: ' + number + '%')
+        for key, shown in outside_claims.items():
+            found.setdefault(key, shown)
+    for key in sorted(set(found) - set(sourced)):
+        errors.append('出典ブロックの引用に無い数値: ' + found[key])
     for lines in blocks:
         block = '\n'.join(lines)
-        for field in ('外部FACT', '引用', '発表主体', '調査対象', '分母', '時期', 'URL'):
+        for field in SOURCE_FIELDS:
             if value(block, field) in EMPTY:
                 errors.append('外部FACTの出典欄が空: ' + field)
 
 
-def check_qa(memo_sections, fact_headings, errors):
+QUESTION = re.compile(r'^([ \t]*)(?:\d+[.．、)]|[-*]|#{3,6}[ \t]+[QＱ]\d+[.．、:：]?)'
+                      r'[ \t]+(?!答え[ \t]*[:：]|判定[ \t]*[:：]|根拠[ \t]*[:：])(\S[^\n]*?)[ \t]*$', re.M)
+# 記者役の出力は「1. 質問」の番号付きの行（reporter.py の役割指示）。
+REPORTER_QUESTION = re.compile(r'^[ \t]*(?:[QＱ][ \t]*)?\d+[ \t]*[.．、)）][ \t]*(\S[^\n]*?)[ \t]*$', re.M)
+
+
+def question_text(text):
+    # 1 行に判定・根拠を続けた形（- Q1「質問」判定: ○ 根拠: ④）は、括弧の中を質問として読む。
+    text = re.split(r'[ \t　]*(?:答え|判定|根拠)[ \t　]*[:：]', text, maxsplit=1)[0].strip()
+    quoted = re.fullmatch(r'(?:[QＱ]\d+[.．:：]?[ \t]*)?「(.*)」', text)
+    return quoted.group(1) if quoted else text
+
+
+def check_qa(memo_sections, fact_headings, errors, launch=('none', None)):
     for heading in ('記者役の起動記録', '出典・開いた URL'):
         if heading not in memo_sections:
             errors.append('確認メモの見出しが無い: ' + heading)
         elif not re.sub(r'<!--.*?-->', '', memo_sections[heading], flags=re.S).strip():
             errors.append('確認メモの見出しが空: ' + heading)
     skip = value(memo_sections.get('記者役の起動記録', ''), '模擬取材の省略理由')
+    state, reporter_questions = launch
     qa = [body for heading, body in memo_sections.items() if heading.startswith('想定問答')]
+    asked = []
     if not qa:
         if skip in EMPTY:
             errors.append('確認メモの想定問答の見出し、または模擬取材の省略理由が無い')
-        return
-    question = re.compile(r'^([ \t]*)(?:\d+[.．、)]|[-*]|#{3,6}[ \t]+[QＱ]\d+[.．、:：]?)'
-                          r'[ \t]+(?!答え[ \t]*[:：]|判定[ \t]*[:：]|根拠[ \t]*[:：])\S', re.M)
     for body in qa:
-        matches = list(question.finditer(body))
+        matches = list(QUESTION.finditer(body))
         if not matches:
             if skip in EMPTY or body not in EMPTY:
                 errors.append('想定問答に番号付きの質問が無い')
             continue
         indent = min(len(match.group(1)) for match in matches)
-        starts = [match.start() for match in matches if len(match.group(1)) == indent]
+        top = [match for match in matches if len(match.group(1)) == indent]
+        asked += [question_text(match.group(2)) for match in top]
+        starts = [match.start() for match in top]
         for index, (start, end) in enumerate(zip(starts, starts[1:] + [len(body)]), 1):
             reference = re.search(r'(?:^|[ \t　])根拠[ \t　]*[:：][ \t　]*([^\n]*)', body[start:end], re.M)
             numbers = set(re.findall(f'[{CIRCLED}]', reference.group(1) if reference else ''))
@@ -144,26 +252,41 @@ def check_qa(memo_sections, fact_headings, errors):
                 errors.append(f'想定問答{index}の根拠番号が無い')
             for digit in sorted(numbers - fact_headings):
                 errors.append('実在しないFACTBOOK項目: ' + digit)
+    # 想定問答の問いは、成功した記者役の起動の result の質問だけ。AI が書いた問いを記者役の問いとして通さない。
+    if state == 'ok' and reporter_questions and asked != reporter_questions:
+        errors.append('想定問答の質問が記者役の質問（起動記録の result）と一字一句同じではない')
+    elif state == 'failed' and asked:
+        errors.append('記者役の起動が成功していないのに想定問答に質問がある')
+    elif state == 'none' and asked:
+        errors.append('記者役の起動記録が無いのに想定問答に質問がある')
 
 
 def option(options, name):
     return options[options.index(name) + 1] if name in options[:-1] else None
 
 
+def reporter_module():
+    spec = importlib.util.spec_from_file_location('pressrelease_reporter', Path(__file__).resolve().parent / 'reporter.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def check_reporter_launch(folder, intake, memo_sections, errors):
+    """起動記録を照合し、('none' | 'failed' | 'ok', 記者役の質問) を返す。"""
     # 記者役は、最初の確認で依頼主が答えたモデルと effort でだけ起動する。
     skip = value(memo_sections.get('記者役の起動記録', ''), '模擬取材の省略理由')
     path = folder / 'reporter-launch.json'
     if not path.is_file():
         if skip in EMPTY:
             errors.append('記者役の起動記録（reporter-launch.json）も模擬取材の省略理由も無い')
-        return
+        return 'none', None
     try:
         launch = json.loads(path.read_text(encoding='utf-8'))
         options = list(launch.get('command_options') or [])
     except (ValueError, AttributeError, TypeError):
         errors.append('記者役の起動記録を読めない')
-        return
+        return 'failed', None
     model = value(intake, '記者役のモデル')
     effort = value(intake, '記者役のeffort') or value(intake, '記者役の effort')
     if model in UNANSWERED or effort in UNANSWERED:
@@ -172,6 +295,30 @@ def check_reporter_launch(folder, intake, memo_sections, errors):
         errors.append('記者役の起動記録のモデル・effort が無いか、最初の確認の答えと違う')
     elif option(options, '--model') != model or option(options, '--effort') != effort:
         errors.append('記者役の起動コマンドのモデル・effort が最初の確認の答えと違う')
+    # reporter.py が記録する入力・権限の欄を、道具の仕様（原稿と固定の役割だけ、道具・添付なし）と照合する。
+    reporter = reporter_module()
+    spec = reporter.make_request('原稿', str(launch.get('model')), str(launch.get('effort')))
+    for field in ('role', 'tools', 'attachments', 'workdir'):
+        if launch.get(field, None) != spec[field]:
+            errors.append('記者役の起動記録が仕様と違う: ' + field)
+    command = reporter.command_options(str(launch.get('model')), str(launch.get('effort')))
+    if options not in (command, command + ['--no-session-persistence']):
+        errors.append('記者役の起動記録が仕様と違う: command_options')
+    draft = launch.get('release')
+    if not isinstance(draft, str) or [heading for heading, _ in sections(draft)] != RELEASE:
+        errors.append('記者役の起動記録の入力が原稿だけではない（release の見出しが原稿の型と違う）')
+    exit_code, result = launch.get('exit_code'), launch.get('result')
+    if not (launch.get('launch_status') == 'finished' and type(exit_code) is int and exit_code == 0
+            and isinstance(result, str) and result.strip()):
+        if skip in EMPTY:
+            errors.append(f"記者役の起動が成功していない（launch_status: {launch.get('launch_status')}、"
+                          f"exit_code: {exit_code}、result: {'あり' if isinstance(result, str) and result.strip() else '空'}）"
+                          'のに模擬取材の省略理由が無い')
+        return 'failed', None
+    questions = REPORTER_QUESTION.findall(result)
+    if not questions:
+        errors.append('記者役の出力（起動記録の result）から番号付きの記者役の質問を取り出せない')
+    return 'ok', questions
 
 
 def permission_rows(text):
@@ -213,8 +360,8 @@ def check_permissions(public, internal, errors):
 
 
 def check(folder):
-    checked = ['ファイルの存在', '見出し・順序・空欄', '発表日・解禁・問い合わせ先', '要確認', '出典欄', 'N1の種類', '確認メモの見出し・想定問答の項目番号', '点検語', '記録された顧客情報の公開許可', '記者役のモデル・effort', '承認ハッシュ']
-    unchecked = ['事実の真偽・原典の実在', '文章中の顧客情報の網羅的な識別・公開許可の真偽', '表現の適法性', '文章の意味・品質']
+    checked = ['ファイルの存在', '見出し・順序・空欄', '発表日・解禁・問い合わせ先', '要確認', '出典欄', 'N1の種類', '確認メモの見出し・想定問答の項目番号', '点検語', '記録された顧客情報の公開許可', '記者役の起動記録（モデル・effort・起動の成否・役割・道具・添付・作業場所・起動コマンド・入力の見出し・想定問答の質問との一致）', '承認ハッシュ']
+    unchecked = ['事実の真偽・原典の実在', '記者役の起動記録の欄のうち usage・session_id・error', '文章中の顧客情報の網羅的な識別・公開許可の真偽', '表現の適法性', '文章の意味・品質']
     errors = []
     names = ('intake.md', 'factbook.md', 'release.md', 'memo.md')
     if not folder.is_dir():
@@ -257,7 +404,8 @@ def check(folder):
     if fact and value(fact, 'N1の種類') not in KINDS: errors.append('N1の種類が無い')
     check_sources(fact, errors, release)
     memo_sections = dict(sections(memo))
-    check_qa(memo_sections, {heading[0] for heading, _ in fs}, errors)
+    launch = check_reporter_launch(folder, intake, memo_sections, errors)
+    check_qa(memo_sections, {heading[0] for heading, _ in fs}, errors, launch)
     words = [line.strip() for line in WORD_FILE.read_text(encoding='utf-8').splitlines() if line.strip()]
     if not words:
         raise ValueError('表現の点検の語リストが空です')
@@ -265,7 +413,6 @@ def check(folder):
         if word in release and word not in memo_sections.get('表現の点検', ''):
             errors.append('点検一覧に無い語: ' + word)
     check_permissions(fact + '\n\n' + release, intake + '\n\n' + memo, errors)
-    check_reporter_launch(folder, intake, memo_sections, errors)
     approval = HISTORY.split(memo_sections.get('承認の記録', ''), maxsplit=1)[0]
     for name in ('factbook', 'release'):
         digest = hashlib.sha256((folder / (name + '.md')).read_bytes()).hexdigest()

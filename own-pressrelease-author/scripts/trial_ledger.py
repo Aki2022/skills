@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 LIMIT = 56
-TOKEN_LIMIT = 10_000_000
+TOKEN_LIMIT = 11_000_000
 TOKEN_RESERVE = 1_300_000
 
 def read_usage_log(path):

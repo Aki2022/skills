@@ -49,18 +49,48 @@ def test_unknown_usage_prevents_future_launches(tmp_path):
 def test_next_launch_reserves_tokens(tmp_path):
     path = tmp_path / 'ledger.json'
     ledger.update(path, 'launch', 'first')
-    ledger.update(path, 'usage', 'first', 8_700_001)
+    # 11M（オーナー承認 2026-12-14）: 9,700,001 + 予約 1,300,000 は上限を 1 超える。
+    ledger.update(path, 'usage', 'first', 9_700_001)
     with pytest.raises(RuntimeError, match='トークン上限'):
         ledger.update(path, 'launch', 'next')
+
+
+def test_launch_at_the_token_ceiling_is_allowed(tmp_path):
+    # 累計と予約の和がちょうど 11,000,000 なら通る（10M のままなら断られる）。
+    path = tmp_path / 'ledger.json'
+    ledger.update(path, 'launch', 'first')
+    ledger.update(path, 'usage', 'first', 9_700_000)
+    ledger.update(path, 'launch', 'next')
+    assert json.loads(path.read_text())['pending'] == {'next': 1_300_000}
 
 
 def test_inflight_reservations_prevent_overspend(tmp_path):
     path = tmp_path / 'ledger.json'
     ledger.update(path, 'launch', 'first')
-    ledger.update(path, 'usage', 'first', 7_500_000)
+    ledger.update(path, 'usage', 'first', 8_400_001)
     ledger.update(path, 'resume', 'first')
     with pytest.raises(RuntimeError, match='トークン上限'):
         ledger.update(path, 'launch', 'reporter')
+
+
+def test_reporter_launch_during_a_resumed_case_fits_the_ceiling(tmp_path):
+    # 本体の予約中に記者役を起動する: 8,400,000 + 1,300,000 + 1,300,000 = 11,000,000 は通る。
+    path = tmp_path / 'ledger.json'
+    ledger.update(path, 'launch', 'first')
+    ledger.update(path, 'usage', 'first', 8_400_000)
+    ledger.update(path, 'resume', 'first')
+    ledger.update(path, 'launch', 'reporter')
+    assert sum(json.loads(path.read_text())['pending'].values()) == 2_600_000
+
+
+def test_token_ceiling_has_a_single_source():
+    # 上限は trial_ledger.py だけに置く。runner や reporter に重複定義を作らない。
+    skill = Path(__file__).parents[2]
+    offenders = [str(f.relative_to(skill)) for f in skill.rglob('*.py')
+                 if f.name != 'trial_ledger.py' and not f.name.startswith('test_')
+                 and 'output' not in f.relative_to(skill).parts
+                 and re.search(r'TOKEN_LIMIT\s*=|1[01]_?000_?000', f.read_text(encoding='utf-8'))]
+    assert offenders == []
 
 
 def test_unknown_can_be_resolved_with_documented_reserve(tmp_path):

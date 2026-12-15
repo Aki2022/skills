@@ -268,3 +268,50 @@ def test_cli_fails_on_a_malformed_marker(tmp_path):
     (w / "report.draft.md").write_text("<!-- own-research-route:draft base=zz -->\n" + report_md(), encoding="utf-8")
     r = run_cli(root)
     assert r.returncode == 1 and "マーカー" in r.stderr
+
+
+# --- 使った手順（報告の冒頭の決まった欄。2026-12-15 以降の報告書で必須） ---------------------------------------------
+
+PROC_HEAD = "## 使った手順\n\n| 手順 | 実施 | 本数・モデル・エフォート | 省略・変更の理由 |\n|---|---|---|---|\n"
+
+
+def with_procedure(rows, date="2026-12-15"):
+    body = PROC_HEAD + "".join(f"| {' | '.join(r)} |\n" for r in rows) + "\n"
+    return report_md(front={"date": date}).replace("## 使い方の注意", body + "## 使い方の注意", 1)
+
+
+def test_a_new_report_without_the_procedure_section_fails(work):
+    assert "使った手順" in problems_of(work, text=report_md(front={"date": "2026-12-15"}))
+
+
+def test_an_older_report_is_not_required_to_have_it(work):
+    assert check(work, text=report_md(front={"date": "2026-12-14"})).confirmed == 1
+
+
+def test_a_report_with_an_unreadable_date_is_held_to_the_new_rule(work):
+    assert "使った手順" in problems_of(work, text=report_md(front={"date": "someday"}))
+
+
+def test_the_procedure_section_with_rows_passes(work):
+    text = with_procedure([("imozuru 検索役", "実施", "4 本・model-x・low", "—"), ("原文の読解", "実施", "本体・model-y・high", "—")])
+    assert check(work, text=text).confirmed == 1
+
+
+def test_the_procedure_section_needs_at_least_one_row(work):
+    assert "使った手順" in problems_of(work, text=with_procedure([]))
+
+
+@pytest.mark.parametrize("state", ["省略", "変更"])
+@pytest.mark.parametrize("reason", ["", "—", "-"])
+def test_a_skipped_or_changed_step_needs_a_reason(work, state, reason):
+    text = with_procedure([("imozuru 検索役", state, "0 本", reason)])
+    assert "imozuru 検索役" in problems_of(work, text=text)
+
+
+def test_a_skipped_step_with_a_reason_passes(work):
+    text = with_procedure([("imozuru 検索役", "省略", "0 本", "論点が 1 つで、検索は本体で足りた")])
+    assert check(work, text=text).confirmed == 1
+
+
+def test_an_unknown_state_in_the_procedure_fails(work):
+    assert "実施" in problems_of(work, text=with_procedure([("imozuru 検索役", "たぶん", "4 本", "—")]))

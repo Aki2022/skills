@@ -4,7 +4,8 @@
   report_check.py <topic> [--allow-no-confirmed]
 
 必須: front matter（title・kind: research-report・question・date・methods・status・repos は list）、使い方の注意・実行の記録（表に 1 行以上）・
-主張の表の節。主張の表の列は 主張 | 状態 | 根拠 | 引用。状態が 確認済み の行は、根拠（`<topic>#<n>`）が publish-map.json にあり、
+主張の表の節。date が 2026-12-15 以降（と読めない日付）の報告書は、冒頭の「使った手順」の表（手順 | 実施 | 本数・モデル・エフォート |
+省略・変更の理由）に 1 行以上が要り、実施が 省略・変更 の行は理由が要る。主張の表の列は 主張 | 状態 | 根拠 | 引用。状態が 確認済み の行は、根拠（`<topic>#<n>`）が publish-map.json にあり、
 生成レポートでも vault に出ていない資料でもなく、引用が対応する作業フォルダの原文の中にそのまま（前後の空白を除いて）在ること。
 主張の行が 0 件は失敗。確認済みが 0 件も失敗（--allow-no-confirmed を付けたときだけ、何も確認されていないと表示して通す）。
 vault に出していない資料は、報告書の本文にファイル名と「vault に出していない」が書かれていること。
@@ -30,6 +31,10 @@ CLAIM_COLUMNS = ["主張", "状態", "根拠", "引用"]
 CONFIRMED, UNCONFIRMED = "確認済み", "未確認"
 WITHHELD_PHRASE = "vault に出していない"
 GENERATED = "生成レポート"
+PROCEDURE = "使った手順"
+PROCEDURE_STATES = ("実施", "省略", "変更")
+PROCEDURE_ROLLOUT = "2026-12-15"  # この日付以降（と読めない日付）の報告書は「使った手順」の節が必須
+_NO_REASON = {"", "—", "-", "–", "なし"}
 REQUIRED_KEYS = ("title", "kind", "question", "date", "methods", "status")
 
 
@@ -86,6 +91,27 @@ def _table(section: list[str]):
     return header, body
 
 
+def _procedure_problems(lines: list[str], date) -> list[str]:
+    date_text = str(date or "")
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_text) and date_text < PROCEDURE_ROLLOUT:
+        return []
+    sec = _section(lines, PROCEDURE)
+    tbl = _table(sec) if sec is not None else None
+    if tbl is None or not tbl[1] or len(tbl[0]) < 4:
+        return [f"{PROCEDURE}の節に、手順 | 実施 | 本数・モデル・エフォート | 省略・変更の理由 の表と 1 行以上が要る（報告の冒頭に置く。省略した手順も行に書く）"]
+    problems = []
+    for raw, cells in tbl[1]:
+        if len(cells) < 4:
+            problems.append(f"{PROCEDURE}の行の列数が足りない: {raw.strip()}")
+            continue
+        step, state, reason = cells[0], cells[1], cells[3]
+        if state not in PROCEDURE_STATES:
+            problems.append(f"{PROCEDURE}の行「{step}」: 実施の欄が {' / '.join(PROCEDURE_STATES)} でない: {state!r}")
+        elif state != "実施" and reason.strip() in _NO_REASON:
+            problems.append(f"{PROCEDURE}の行「{step}」: {state}したのに理由が無い")
+    return problems
+
+
 def check_report(text: str, topic: str, entries: list[dict], work_dir: Path, *, allow_no_confirmed: bool = False) -> Result:
     problems: list[str] = []
     lead = _frontmatter.leading_block(text)
@@ -101,6 +127,7 @@ def check_report(text: str, topic: str, entries: list[dict], work_dir: Path, *, 
     if not isinstance(fm.get("repos"), list):
         problems.append("front matter の repos が list でない（無ければ [] と書く）")
     lines = text.split("\n")
+    problems.extend(_procedure_problems(lines, fm.get("date")))
     if _section(lines, "使い方の注意") is None:
         problems.append("使い方の注意の節が無い")
     run = _section(lines, "実行の記録")

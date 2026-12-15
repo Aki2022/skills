@@ -239,10 +239,17 @@ Before archive:
    belong to this session's work; leave the rest in the report. When the report's
    R1 + R2 + R7 exceeds ten or the index is still over its ceiling, write a sweep
    (`--sweep`) and hand the checklist to the human as this session's one question.
+   When the repository has the package-skill sync script (`sync-package-skills.cjs`, in
+   its own scripts directory; this skill does not bundle it), `--fix` also regenerates
+   the copies packaged from its docs (`A7_packaged_copies_rewritten`); a `FAILED:` line
+   in the summary is a stop condition, not a note.
 8. Run `validate_repo_docs.py <repo path>`. Name the repository rather than
    relying on the current directory: reached through an orchestrator, the current
    directory is a different repository, whose docs would validate clean and be
-   reported as this one's result. Check the `validated:` line it prints.
+   reported as this one's result. Check the `validated:` line it prints. When the
+   repository has that sync script, also run it with `node` and `--check` from the
+   repository root and require exit 0: it is the drift gate CI runs, and no validator
+   covers these copies.
 9. Archive the work unit and update `docs/00_index.md`. The archive scripts accept an issue/
    workstream id, `.md` filename, or path, stage the document/index changes before applying them,
    and roll back both files if a later replacement fails. They print the removal count plus the

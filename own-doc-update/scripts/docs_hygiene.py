@@ -5,7 +5,9 @@ Two kinds of output, never mixed up:
 
 * ``--fix`` applies **mechanical** repairs whose correctness needs no judgment —
   archive what says it is complete, move narrative out of the routing index,
-  normalize status spellings, add missing front matter from git dates.
+  normalize status spellings, add missing front matter from git dates, and
+  regenerate the copies a repository packages from its docs (when it has
+  ``scripts/sync-package-skills.cjs``; see ``sync_packaged_copies``).
 * ``--report`` writes **candidates** that need a human or agent decision to
   ``docs/log/hygiene-YYYYMMDD.md`` — stale issues, dead references, history
   mixed into guides, non-canonical directories, baseline debt.
@@ -775,6 +777,50 @@ def sync_updated_at(root: Path, fix: bool, result: dict) -> None:
         if fix:
             path.write_text(set_scalar(path.read_text(), "updated_at", last))
     result["A5_updated_at_synced"] = {"count": len(items), "items": items}
+
+
+# ------------------------------------------- packaged copies follow their sources
+
+NODE = "node"
+PACKAGE_SYNC = "scripts/sync-package-skills.cjs"
+
+
+def packaged_copies(root: Path) -> dict[str, bytes]:
+    """Bytes of every packaged skill file, so a rewrite counts what it actually changed."""
+    return {rel(root, path): path.read_bytes()
+            for path in sorted(root.glob("packages/*/skills/**/*")) if path.is_file()}
+
+
+def sync_packaged_copies(root: Path, fix: bool, result: dict) -> None:
+    """Regenerate the copies a repository packages from its docs, after every other fix.
+
+    A5 and the archive pass change docs; the copies packaged from those docs then
+    drift, and the repository's own drift check fails in CI. Seen 2026-12-14: four
+    catalogued docs moved, their copies were not regenerated, and PR #633 went red.
+    Opt-in by file presence: a repository without the script is untouched. A failure
+    is recorded and printed by summary_text, never dropped.
+    """
+    script = root / PACKAGE_SYNC
+    if not fix or not script.is_file():
+        return
+    before = packaged_copies(root)
+    try:
+        write = subprocess.run([NODE, str(script), "--write"], cwd=root,
+                               capture_output=True, encoding="utf-8", errors="replace")
+        check = subprocess.run([NODE, str(script), "--check"], cwd=root,
+                               capture_output=True, encoding="utf-8", errors="replace")
+    except OSError as error:
+        result["A7_packaged_copies_rewritten"] = {
+            "count": 0, "items": [], "failed": f"{NODE} unavailable: {error}"}
+        return
+    after = packaged_copies(root)
+    items = [name for name, data in after.items() if before.get(name) != data]
+    entry: dict = {"count": len(items), "items": items}
+    failed = [f"{label} rc={proc.returncode}: {(proc.stderr or proc.stdout).strip()[-200:]}"
+              for label, proc in (("--write", write), ("--check", check)) if proc.returncode]
+    if failed:
+        entry["failed"] = "; ".join(failed)
+    result["A7_packaged_copies_rewritten"] = entry
 
 
 # ------------------------------------------------------------------- R1..R7
@@ -1610,6 +1656,8 @@ def summary_text(result: dict) -> str:
     out = [f"docs_hygiene: {result['repo']} ({'fix' if result['fix'] else 'dry-run'})"]
     for key, value in result["fixes"].items():
         out.append(f"  {key}: {value['count']}")
+        if value.get("failed"):
+            out.append(f"    FAILED: {value['failed']}")
     for key, value in result["report"].items():
         out.append(f"  {key}: {value['count']}")
     if result.get("report_path"):
@@ -1638,6 +1686,8 @@ def run(repo: str | Path, fix: bool, report: bool, today: Optional[date] = None)
     archive_complete(root, fix, fixes)
     regenerate_routes(root, fix, fixes)
     move_index_narrative(root, fix, today, fixes)
+    # Last: every doc change above must be on disk before the copies are regenerated.
+    sync_packaged_copies(root, fix, fixes)
 
     rep = result["report"]
     report_issues(root, today, rep)

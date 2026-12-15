@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
@@ -1064,3 +1065,102 @@ class GitOutputDecodingTest(unittest.TestCase):
 
             self.assertIsNotNone(out)
             self.assertIn("resolved", out)
+
+
+def sync_stub(write_fails: bool = False) -> str:
+    """Stand-in for scripts/sync-package-skills.cjs: the same CLI, one catalogued copy."""
+    write = (
+        'process.stderr.write("stub write failed\\n"); process.exit(1);'
+        if write_fails else
+        "fs.mkdirSync(path.dirname(copy), { recursive: true });"
+        " fs.writeFileSync(copy, fs.readFileSync(source));"
+    )
+    return f"""\
+const fs = require("fs");
+const path = require("path");
+const source = "docs/specs/architecture.md";
+const copy = "packages/marketing-core/skills/references/specs/architecture.md";
+const mode = process.argv[2];
+if (mode === "--write") {{
+  {write}
+}} else if (mode === "--check") {{
+  if (!fs.existsSync(copy) || !fs.readFileSync(copy).equals(fs.readFileSync(source))) {{
+    process.stderr.write(copy + " differs from " + source + "\\n");
+    process.exit(1);
+  }}
+}} else {{
+  process.exit(2);
+}}
+"""
+
+
+def stub_check(root: Path) -> int:
+    return subprocess.run(["node", "scripts/sync-package-skills.cjs", "--check"],
+                          cwd=root, capture_output=True).returncode
+
+
+class PackagedCopyTest(HygieneFixture):
+    """A5 moves updated_at in a catalogued doc; the copy the repository packages from
+    that doc must move with it in the same --fix run. 2026-12-14: PR #633's required
+    check went red on exactly this drift, because the copy was never regenerated."""
+
+    SOURCE = "docs/specs/architecture.md"
+    COPY = "packages/marketing-core/skills/references/specs/architecture.md"
+
+    def make_packaged_repo(self, write_fails: bool = False) -> Path:
+        root = self.make_repo()
+        source = root / self.SOURCE
+        source.write_text("---\nupdated_at: 2026-08-01\n---\n\n# Architecture\n\nv1\n")
+        copy = root / self.COPY
+        copy.parent.mkdir(parents=True)
+        copy.write_text(source.read_text())
+        (root / "scripts").mkdir()
+        (root / "scripts/sync-package-skills.cjs").write_text(sync_stub(write_fails))
+        git(root, "add", ".")
+        git(root, "commit", "-q", "-m", "catalogued doc and copy", when="2026-08-01T00:00:00")
+        # A content change, synced into the copy; updated_at still says 2026-08-01.
+        for path in (source, copy):
+            path.write_text(path.read_text().replace("v1", "v2"))
+        git(root, "add", ".")
+        git(root, "commit", "-q", "-m", "content change", when="2026-09-10T00:00:00")
+        return root
+
+    def test_fix_rewrites_the_copy_when_it_syncs_the_source(self):
+        root = self.make_packaged_repo()
+        self.assertEqual(stub_check(root), 0)  # starts green: any drift is made by --fix
+        report = MODULE.run(root, fix=True, report=False, today=date(2026, 9, 19))
+        self.assertEqual(report["fixes"]["A5_updated_at_synced"]["count"], 1)
+        self.assertIn("updated_at: 2026-09-10", (root / self.SOURCE).read_text())
+        self.assertIn("updated_at: 2026-09-10", (root / self.COPY).read_text())
+        self.assertEqual(stub_check(root), 0)
+        entry = report["fixes"]["A7_packaged_copies_rewritten"]
+        self.assertEqual(entry["count"], 1)
+        self.assertEqual(entry["items"], [self.COPY])
+        self.assertNotIn("failed", entry)
+
+    def test_dry_run_does_not_touch_the_copies(self):
+        root = self.make_packaged_repo()
+        report = MODULE.run(root, fix=False, report=False, today=date(2026, 9, 19))
+        self.assertNotIn("A7_packaged_copies_rewritten", report["fixes"])
+        self.assertIn("updated_at: 2026-08-01", (root / self.COPY).read_text())
+
+    def test_repository_without_the_script_is_untouched(self):
+        root = self.make_packaged_repo()
+        (root / "scripts/sync-package-skills.cjs").unlink()
+        report = MODULE.run(root, fix=True, report=False, today=date(2026, 9, 19))
+        self.assertEqual(report["fixes"]["A5_updated_at_synced"]["count"], 1)
+        self.assertNotIn("A7_packaged_copies_rewritten", report["fixes"])
+
+    def test_a_failing_write_is_reported_not_swallowed(self):
+        root = self.make_packaged_repo(write_fails=True)
+        report = MODULE.run(root, fix=True, report=False, today=date(2026, 9, 19))
+        entry = report["fixes"]["A7_packaged_copies_rewritten"]
+        self.assertIn("--write rc=1", entry["failed"])
+        self.assertIn("stub write failed", entry["failed"])
+        self.assertIn("FAILED", MODULE.summary_text(report))
+
+    def test_missing_node_is_reported(self):
+        root = self.make_packaged_repo()
+        with patch.object(MODULE, "NODE", "/nonexistent/node"):
+            report = MODULE.run(root, fix=True, report=False, today=date(2026, 9, 19))
+        self.assertIn("unavailable", report["fixes"]["A7_packaged_copies_rewritten"]["failed"])

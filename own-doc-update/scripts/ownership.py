@@ -66,7 +66,8 @@ def valid_due(value: str) -> bool:
 
 def due_required(created_at: str, strict: bool) -> bool:
     """Whether a gap in due is an error for a file created on `created_at` (else a warning)."""
-    return strict or (bool(created_at) and created_at[:10] >= DUE_ROLLOUT_DATE)
+    # A file that does not say when it was created cannot claim to predate the rule.
+    return strict or not created_at or created_at[:10] >= DUE_ROLLOUT_DATE
 
 
 def scalar(front_matter: dict, key: str) -> str:
@@ -186,7 +187,7 @@ class Model:
         out = []
         for doc in self.issues.values():
             if doc.owner is None:
-                if self.strict or is_post_rollout(doc.created):
+                if self.strict or is_post_rollout(doc.created) or not doc.created:
                     out.append(doc)
             elif doc.owner != "none" and doc.owner not in self.workstreams:
                 out.append(doc)
@@ -215,8 +216,8 @@ def load_model(root: Path, parse_front_matter: Callable[[Path], Optional[dict]])
         if not folder.is_dir():
             continue
         for path in sorted(folder.glob("*.md")):
-            # README explains the directory; it is not a managed workstream.
-            if kind == "ws" and path.name == "README.md":
+            # README explains the directory; it is not a managed workstream or issue.
+            if path.name == "README.md":
                 continue
             fm = parse_front_matter(path) or {}
             content = path.read_text()

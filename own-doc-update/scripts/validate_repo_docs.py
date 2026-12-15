@@ -1471,11 +1471,26 @@ def validate_ownership(root: Path, errors: list[str], warnings: list[str],
     active_span = own.heading_span(index_text, own.HEADINGS[own.ACTIVE_ISSUES])
     active_text = index_text[active_span[0]:active_span[1]] if active_span else ""
 
+    # A link elsewhere (Current Focus, Completed) is not a route; an index with no such section at all
+    # is judged on the whole file, so a repository using another heading is not flooded with orphans.
+    ws_span = own.heading_span(index_text, own.HEADINGS[own.ACTIVE_WORKSTREAMS])
+    ws_route_text = index_text[ws_span[0]:ws_span[1]] if ws_span else index_text
+
     def in_active_issues(issue_id: str) -> bool:
         return bool(find_index_entry_lines(active_text, "docs/issues", issue_id))
 
+    excused = [0]  # legacy gaps the exemption let through as warnings
+
     def need(is_new: bool, message: str) -> None:
+        if not is_new:
+            excused[0] += 1
         (errors if is_new else warnings).append(message)
+
+    def enforced_for(created: str) -> bool:
+        # no created_at means no claim to the exemption
+        return own.is_post_rollout(created) or strict or not created
+
+    overdue: list[tuple[str, str]] = []  # (due, id)
 
     def check_due(rel: str, due: str, created: str, kind: str) -> None:
         required = own.due_required(created, strict)
@@ -1488,17 +1503,16 @@ def validate_ownership(root: Path, errors: list[str], warnings: list[str],
         elif state == "invalid":
             errors.append(f"{rel}: due must be a real YYYY-MM-DD date, got '{due}'")
         elif state == "overdue":
-            days = (today - datetime.date.fromisoformat(due)).days
-            warnings.append(f"{rel}: due {due} is overdue by {days} days — "
-                            "finish it, or set a new date and say why in the Log")
+            overdue.append((due, Path(rel).stem))
 
     for doc in model.issues.values():
-        enforced = own.is_post_rollout(doc.created) or strict
+        enforced = enforced_for(doc.created)
         rel = doc.rel
         if doc.owner is None:
             need(enforced, f"{rel}: workstream is not declared — set `workstream: WS-...` (owned) "
                            "or `workstream: none` (standalone)")
             if not enforced and not in_active_issues(doc.doc_id):
+                excused[0] += 1
                 warnings.append(f"{rel}: not routed from Active Issues or any workstream")
             check_due(rel, doc.due, doc.created, "an issue")
             continue
@@ -1523,14 +1537,14 @@ def validate_ownership(root: Path, errors: list[str], warnings: list[str],
             )
 
     for ws in model.workstreams.values():
-        enforced = own.is_post_rollout(ws.created) or strict
+        enforced = enforced_for(ws.created)
         rel = ws.rel
         if not ws.priority:
             need(enforced, f"{rel}: priority is required for a workstream (high|medium|low)")
         elif ws.priority not in own.PRIORITIES:
             errors.append(f"{rel}: priority must be high, medium or low, got '{ws.priority}'")
         check_due(rel, ws.due, ws.created, "a workstream")
-        if not find_index_entry_lines(index_text, "docs/workstreams", ws.doc_id):
+        if not find_index_entry_lines(ws_route_text, "docs/workstreams", ws.doc_id):
             need(enforced, f"{rel}: workstream is not routed from {index_rel} "
                            "(create_workstream.py writes the row; docs_hygiene.py --fix regenerates it)")
 
@@ -1556,6 +1570,20 @@ def validate_ownership(root: Path, errors: list[str], warnings: list[str],
             errors.append(f"{rel}: Split Issues lists {issue_id}, which {reason}")
         if not (owned ^ listed) and block != own.split_rows(model, ws.doc_id):
             warnings.append(f"{rel}: generated Split Issues list is stale — run docs_hygiene.py --fix")
+
+    if overdue:
+        overdue.sort()
+        shown = ", ".join(f"{item} ({due})" for due, item in overdue[:5])
+        more = f", and {len(overdue) - 5} more" if len(overdue) > 5 else ""
+        warnings.append(
+            f"{index_rel}: {len(overdue)} overdue (past due) items, oldest first: {shown}{more} — "
+            "full list in docs_hygiene.py R11; finish each, or set a new date and say why in its Log"
+        )
+    if not strict and excused[0] == 0 and (model.issues or model.workstreams):
+        warnings.append(
+            f"{index_rel}: no legacy gap is excused any more — add `{own.LEGACY_EXEMPTION_KEY}: none` to this "
+            "file's front matter so none can come back as an old file"
+        )
 
     for doc in model.issues.values():
         if doc.owner in model.workstreams and in_active_issues(doc.doc_id):

@@ -181,35 +181,50 @@ class WorkstreamRoutingTest(unittest.TestCase):
 
 
 class OverdueTest(unittest.TestCase):
-    def build(self, due):
+    """One aggregated warning (on the index) lists what is past due; R11 carries the full detail."""
+
+    def build(self, late_due, ok_due=FUTURE):
         root = T.make_repo()
-        T.write_issue(root, "ISSUE-20000101-s", T.PRE, fm=f"workstream: none\npriority: low\ndue: {due}\n")
-        T.write_ws(root, "WS-20000101-w", T.PRE, fm=f"priority: low\ndue: {due}\n")
-        T.write_index(root, "- [ISSUE-20000101-s](issues/ISSUE-20000101-s.md) — s",
-                      "- [WS-20000101-w](workstreams/WS-20000101-w.md) — w")
+        T.write_issue(root, "ISSUE-20000101-late", T.PRE, fm=f"workstream: none\npriority: low\ndue: {late_due}\n")
+        T.write_issue(root, "ISSUE-20000101-ok", T.PRE, fm=f"workstream: none\npriority: low\ndue: {ok_due}\n")
+        T.write_ws(root, "WS-20000101-late", T.PRE, fm=f"priority: low\ndue: {late_due}\n")
+        T.write_ws(root, "WS-20000101-ok", T.PRE, fm=f"priority: low\ndue: {ok_due}\n")
+        T.write_index(root, "- [ISSUE-20000101-late](issues/ISSUE-20000101-late.md) — s\n"
+                            "- [ISSUE-20000101-ok](issues/ISSUE-20000101-ok.md) — s",
+                      "- [WS-20000101-late](workstreams/WS-20000101-late.md) — w\n"
+                      "- [WS-20000101-ok](workstreams/WS-20000101-ok.md) — w")
         return root
 
-    FILES = ("docs/issues/ISSUE-20000101-s.md", "docs/workstreams/WS-20000101-w.md")
-
-    def test_a_passed_due_is_a_warning_on_the_file_never_an_error(self):
-        # an error would turn unrelated PRs red the day a date passes
-        root = self.build("2026-12-14")
+    def overdue(self, root):
         errors, warnings = validate(root)
-        for rel in self.FILES:
-            self.assertTrue(about(warnings, rel, "overdue"), (rel, warnings))
-            self.assertEqual(about(errors, rel, "overdue"), [], rel)
+        self.assertEqual([e for e in errors if "overdue" in e], [])  # never an error
+        return [w for w in warnings if "overdue" in w or "past due" in w]
+
+    def test_a_passed_due_is_one_warning_naming_only_the_late_items(self):
+        found = self.overdue(self.build("2026-12-14"))
+        self.assertEqual(len(found), 1, found)
+        self.assertTrue(found[0].startswith("docs/00_index.md: "), found)
+        for late in ("ISSUE-20000101-late", "WS-20000101-late"):
+            self.assertIn(late, found[0])
+        for ok in ("ISSUE-20000101-ok", "WS-20000101-ok"):
+            self.assertNotIn(ok, found[0])
 
     def test_due_today_is_not_overdue(self):
-        root = self.build("2026-12-15")
-        _, warnings = validate(root)
-        for rel in self.FILES:
-            self.assertEqual(about(warnings, rel, "overdue"), [], rel)
+        self.assertEqual(self.overdue(self.build("2026-12-15")), [])
 
-    def test_a_future_due_is_not_overdue(self):
-        root = self.build(FUTURE)
-        _, warnings = validate(root)
-        for rel in self.FILES:
-            self.assertEqual(about(warnings, rel, "overdue"), [], rel)
+    def test_a_long_list_is_capped_and_points_at_r11(self):
+        root = T.make_repo()
+        rows = []
+        for n in range(12):
+            issue = f"ISSUE-2000010{n // 10}-l{n}"
+            T.write_issue(root, issue, T.PRE, fm="workstream: none\npriority: low\ndue: 2026-12-01\n")
+            rows.append(f"- [{issue}](issues/{issue}.md) — s")
+        T.write_index(root, "\n".join(rows))
+        found = self.overdue(root)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("12", found[0])
+        self.assertIn("R11", found[0])
+        self.assertLess(len(found[0]), 600)
 
 
 class HygieneDueReportTest(unittest.TestCase):
@@ -281,6 +296,73 @@ class CreateScriptsRequireADueTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("--due", result.stderr)
         self.assertEqual(list((root / "docs/issues").glob("*.md")), [])
+
+
+class MissingCreatedAtTest(unittest.TestCase):
+    """A file with no created_at must not be able to claim the legacy exemption."""
+
+    def strip_created(self, path):
+        text = path.read_text()
+        path.write_text("\n".join(l for l in text.split("\n") if not l.startswith("created_at:")))
+
+    def test_an_issue_with_no_created_at_and_no_route_or_due_is_an_error(self):
+        root = T.make_repo()
+        self.strip_created(T.write_issue(root, "ISSUE-20990101-x", T.POST))
+        errors, _ = validate(root)
+        rel = "docs/issues/ISSUE-20990101-x.md"
+        self.assertTrue(about(errors, rel, "workstream"), errors)
+        self.assertTrue(about(errors, rel, "due"), errors)
+
+    def test_a_workstream_with_no_created_at_and_no_due_is_an_error(self):
+        root = T.make_repo()
+        self.strip_created(T.write_ws(root, "WS-20990101-w", T.POST))
+        errors, _ = validate(root)
+        self.assertTrue(about(errors, "docs/workstreams/WS-20990101-w.md", "due"), errors)
+
+
+class WorkstreamRouteIsTheActiveSectionTest(unittest.TestCase):
+    def test_a_link_outside_active_workstreams_is_not_a_route(self):
+        root = T.make_repo()
+        T.write_ws(root, "WS-20990101-w", T.POST, fm=f"priority: low\ndue: {FUTURE}\n")
+        index = root / "docs/00_index.md"
+        index.write_text(index.read_text() + "\n## Completed (archive)\n\n"
+                         "- [WS-20990101-w](workstreams/WS-20990101-w.md) — old\n")
+        errors, _ = validate(root)
+        self.assertTrue(about(errors, "docs/workstreams/WS-20990101-w.md", "route"), errors)
+
+
+class IssuesReadmeTest(unittest.TestCase):
+    def test_issues_readme_is_not_loaded_as_an_issue(self):
+        root = T.make_repo()
+        (root / "docs/issues/README.md").write_text("# Issues\n\nThis file explains the directory.\n")
+        model = ownership.load_model(root, T.VALIDATOR.parse_front_matter)
+        self.assertNotIn("README", model.issues)
+
+
+class LockInNudgeTest(unittest.TestCase):
+    """When nothing is excused any more, say so: the repository can now lock the exemption out."""
+
+    def test_a_clean_repository_without_opt_out_is_nudged_to_set_it(self):
+        root = T.make_repo()
+        T.write_issue(root, "ISSUE-20990101-s", T.POST, fm=f"workstream: none\npriority: low\ndue: {FUTURE}\n")
+        route_standalone(root, "ISSUE-20990101-s")
+        _, warnings = validate(root)
+        self.assertTrue(about(warnings, "docs/00_index.md", "legacy_exemption"), warnings)
+
+    def test_no_nudge_while_a_legacy_gap_is_still_excused(self):
+        root = T.make_repo()
+        T.write_issue(root, "ISSUE-20000101-s", T.PRE, fm="workstream: none\npriority: low\ndue: none\n")
+        route_standalone(root, "ISSUE-20000101-s")
+        _, warnings = validate(root)
+        self.assertEqual(about(warnings, "docs/00_index.md", "legacy_exemption"), [])
+
+    def test_no_nudge_once_opted_out(self):
+        root = T.make_repo()
+        T.write_issue(root, "ISSUE-20990101-s", T.POST, fm=f"workstream: none\npriority: low\ndue: {FUTURE}\n")
+        route_standalone(root, "ISSUE-20990101-s")
+        make_strict(root)
+        _, warnings = validate(root)
+        self.assertEqual(about(warnings, "docs/00_index.md", "legacy_exemption"), [])
 
 
 if __name__ == "__main__":

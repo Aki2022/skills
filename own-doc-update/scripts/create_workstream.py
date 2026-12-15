@@ -71,11 +71,12 @@ def main() -> None:
     impact.add_argument("--no-guide-reason", help="Why the initial issue changes no implemented behavior")
     # Set by the session that drafts the workstream; the index row is generated from them.
     parser.add_argument("--priority", required=True, choices=ownership.PRIORITIES)
-    parser.add_argument("--due", required=True, help="YYYY-MM-DD, or none when there is truly no deadline")
+    parser.add_argument("--due", required=True,
+                        help="YYYY-MM-DD, the date a human next decides to finish, extend or drop it (`none` is not a due date)")
     args = parser.parse_args()
 
     if not ownership.valid_due(args.due):
-        parser.error("--due must be YYYY-MM-DD or none")
+        parser.error("--due must be a real YYYY-MM-DD date (`none` is not a due date)")
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", args.confirmed_at):
         parser.error("--confirmed-at must be YYYY-MM-DD")
     date_str = args.date or date.today().strftime("%Y%m%d")

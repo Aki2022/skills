@@ -8,6 +8,7 @@ module has no import cycle with validate_repo_docs.
 """
 from __future__ import annotations
 
+import datetime as dt
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,6 +18,18 @@ from typing import Callable, Optional
 # (SPEC: existing issues are never force-migrated). The day after the merge: anything
 # created up to the merge day came from a create_issue.py that had no ownership flags.
 ROLLOUT_DATE = "2026-09-24"
+
+# A due date is mandatory for every active workstream and issue (owned or standalone), and
+# `due: none` is not one: an item with no date is exactly the item nobody ever looks at.
+# Files created on/after this date fail validation without it; older ones warn by name until
+# the repository opts out of the exemption (below) after clearing them. The date is the
+# day after the rule shipped, so nothing already merged turns red.
+DUE_ROLLOUT_DATE = "2026-12-16"
+
+# Index front matter `legacy_exemption: none` removes the age exemption for ownership, routing
+# and due: every file is held to the new-file rules. A repository sets it once it is clean, and
+# from then on a gap cannot come back as "old file".
+LEGACY_EXEMPTION_KEY = "legacy_exemption"
 
 PRIORITIES = ("high", "medium", "low")
 DUE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -41,7 +54,19 @@ def is_post_rollout(created_at: str) -> bool:
 
 
 def valid_due(value: str) -> bool:
-    return value == "none" or bool(DUE_RE.match(value))
+    """A real calendar date. `none` is not a due date; neither is 2026-02-30."""
+    if not DUE_RE.match(value or ""):
+        return False
+    try:
+        dt.date.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
+def due_required(created_at: str, strict: bool) -> bool:
+    """Whether a gap in due is an error for a file created on `created_at` (else a warning)."""
+    return strict or (bool(created_at) and created_at[:10] >= DUE_ROLLOUT_DATE)
 
 
 def scalar(front_matter: dict, key: str) -> str:
@@ -151,6 +176,7 @@ class Model:
     archived_issue_ids: set[str] = field(default_factory=set)
     workstreams: dict[str, Doc] = field(default_factory=dict)
     archived_ws_ids: set[str] = field(default_factory=set)
+    strict: bool = False  # index front matter `legacy_exemption: none`
 
     def owned_by(self, ws_id: str) -> list[Doc]:
         return sorted((d for d in self.issues.values() if d.owner == ws_id), key=lambda d: d.doc_id)
@@ -160,7 +186,7 @@ class Model:
         out = []
         for doc in self.issues.values():
             if doc.owner is None:
-                if is_post_rollout(doc.created):
+                if self.strict or is_post_rollout(doc.created):
                     out.append(doc)
             elif doc.owner != "none" and doc.owner not in self.workstreams:
                 out.append(doc)
@@ -177,6 +203,9 @@ def _title(content: str, fallback: str) -> str:
 
 def load_model(root: Path, parse_front_matter: Callable[[Path], Optional[dict]]) -> Model:
     model = Model()
+    index_path = root / "docs/00_index.md"
+    if index_path.is_file():
+        model.strict = scalar(parse_front_matter(index_path) or {}, LEGACY_EXEMPTION_KEY) == "none"
     for kind, folder, active, archived in (
         ("issue", root / "docs/issues", model.issues, model.archived_issue_ids),
         ("ws", root / "docs/workstreams", model.workstreams, model.archived_ws_ids),
@@ -217,7 +246,7 @@ def _row(link: str, label: str, parts: list[str]) -> str:
 
 def split_rows(model: Model, ws_id: str, exclude: set[str] = frozenset()) -> list[str]:
     return [
-        _row(f"../issues/{d.doc_id}.md", d.doc_id, [d.title, f"due {d.due}" if d.due and d.due != "none" else ""])
+        _row(f"../issues/{d.doc_id}.md", d.doc_id, [d.title, f"due {d.due}" if valid_due(d.due) else ""])
         for d in model.owned_by(ws_id)
         if d.doc_id not in exclude
     ]
@@ -225,7 +254,7 @@ def split_rows(model: Model, ws_id: str, exclude: set[str] = frozenset()) -> lis
 
 def active_issue_rows(model: Model, exclude: set[str] = frozenset()) -> list[str]:
     return [
-        _row(f"issues/{d.doc_id}.md", d.doc_id, [d.title, d.priority, f"due {d.due}" if d.due else ""])
+        _row(f"issues/{d.doc_id}.md", d.doc_id, [d.title, d.priority, f"due {d.due}" if valid_due(d.due) else ""])
         for d in model.standalone()
         if d.doc_id not in exclude
     ]
@@ -242,10 +271,32 @@ def unassigned_rows(model: Model) -> list[str]:
 def earliest_due(model: Model, ws: Doc) -> tuple[str, str]:
     """(date, source id) — the nearest dated `due` of the WS and its owned issues, or ("", "")."""
     candidates = [(ws.due, ws.doc_id)] + [(d.due, d.doc_id) for d in model.owned_by(ws.doc_id)]
-    dated = sorted((due, src) for due, src in candidates if DUE_RE.match(due or ""))
-    if dated:
-        return dated[0]
-    return ("none", ws.doc_id) if ws.due == "none" else ("", "")
+    dated = sorted((due, src) for due, src in candidates if valid_due(due))
+    return dated[0] if dated else ("", "")
+
+
+def due_state(due: str, today: dt.date) -> str:
+    """"" when the date is real and not yet passed; else missing | none | invalid | overdue."""
+    if not due:
+        return "missing"
+    if due == "none":
+        return "none"
+    if not valid_due(due):
+        return "invalid"
+    return "overdue" if dt.date.fromisoformat(due) < today else ""
+
+
+def due_findings(model: Model, today: dt.date) -> list[dict]:
+    """Every active issue and workstream whose due is absent, `none`, malformed or already past.
+
+    Age-blind on purpose: the validator may excuse a legacy file, but the report must still count it.
+    """
+    out = []
+    for doc in list(model.workstreams.values()) + list(model.issues.values()):
+        state = due_state(doc.due, today)
+        if state:
+            out.append({"file": doc.rel, "state": state, "due": doc.due})
+    return sorted(out, key=lambda item: item["file"])
 
 
 def workstream_rows(model: Model) -> list[str]:

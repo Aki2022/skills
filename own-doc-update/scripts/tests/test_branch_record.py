@@ -136,7 +136,7 @@ class CreateIssueBranchTest(unittest.TestCase):
     def create(self, root: Path) -> Path:
         result = subprocess.run(
             [sys.executable, str(SCRIPTS / "create_issue.py"), "sample-slug",
-             "--repo", str(root), "--standalone", "--priority", "low", "--due", "none",
+             "--repo", str(root), "--standalone", "--priority", "low", "--due", "2099-12-31",
              "--no-guide-reason", "test", "--verify-machine", "true",
              "--next-action", "run the test"],
             capture_output=True, text=True, timeout=30,
@@ -188,7 +188,7 @@ class MissingBranchWarningTest(unittest.TestCase):
         root = CreateIssueBranchTest().make_repo()
         result = subprocess.run(
             [sys.executable, str(SCRIPTS / "create_issue.py"), "sample-slug",
-             "--repo", str(root), "--standalone", "--priority", "low", "--due", "none",
+             "--repo", str(root), "--standalone", "--priority", "low", "--due", "2099-12-31",
              "--no-guide-reason", "test", "--verify-machine", "true",
              "--next-action", "run the test"],
             capture_output=True, text=True, timeout=30,

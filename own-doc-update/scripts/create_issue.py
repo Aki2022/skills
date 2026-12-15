@@ -56,13 +56,17 @@ def main():
     owner.add_argument("--workstream", help="Owning workstream id, e.g. WS-20260923-example")
     owner.add_argument("--standalone", action="store_true", help="Not under any workstream's envelope")
     parser.add_argument("--priority", choices=ownership.PRIORITIES, help="Required with --standalone")
-    parser.add_argument("--due", help="YYYY-MM-DD or none; required with --standalone")
+    parser.add_argument(
+        "--due",
+        help="YYYY-MM-DD, the date a human next decides to finish, extend or drop it. Required with "
+             "--standalone; with --workstream it defaults to the workstream's due. `none` is not a due date.",
+    )
     args = parser.parse_args()
 
     if args.standalone and (not args.priority or not args.due):
-        parser.error("--standalone requires --priority and --due (use --due none when there is no deadline)")
+        parser.error("--standalone requires --priority and --due (a YYYY-MM-DD date; `none` is not a due date)")
     if args.due and not ownership.valid_due(args.due):
-        parser.error("--due must be YYYY-MM-DD or none")
+        parser.error("--due must be a real YYYY-MM-DD date (`none` is not a due date)")
 
     slug = args.slug.lower().replace(" ", "-")
     if not re_slug_ok(slug):
@@ -93,6 +97,15 @@ def main():
         if not ws_path.is_file():
             print(f"Error: {args.workstream} is not an active workstream ({ws_path} not found)", file=sys.stderr)
             sys.exit(1)
+        if not args.due:
+            # An owned issue is held to a date too; it defaults to its workstream's, written out
+            # so the file says it rather than leaving a reader to look it up.
+            inherited = ownership.scalar(parse_front_matter(ws_path) or {}, "due")
+            if not ownership.valid_due(inherited):
+                print(f"Error: {args.workstream} has no due date to inherit — pass --due YYYY-MM-DD "
+                      "(and give the workstream one)", file=sys.stderr)
+                sys.exit(1)
+            args.due = inherited
 
     today_iso = date.today().isoformat()
     title = args.title or slug.replace("-", " ").title()
@@ -145,7 +158,8 @@ def main():
 
     ownership_lines = f"workstream: {args.workstream or 'none'}\n"
     if args.standalone:
-        ownership_lines += f"priority: {args.priority}\ndue: {args.due}\n"
+        ownership_lines += f"priority: {args.priority}\n"
+    ownership_lines += f"due: {args.due}\n"
     content = content.replace('workstream: ""\n', "", 1)
     content = content.replace("status: active\n", f"status: active\n{ownership_lines}", 1)
 

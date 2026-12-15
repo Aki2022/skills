@@ -41,11 +41,11 @@ Default to one workstream file with embedded issue blocks. Split it only when in
 Ownership is decided by whose authorization envelope and next human gate an issue runs under — not by whether it has its own file, branch, or PR (SPEC-doc-governance, biz_ops).
 
 - Every file in `docs/issues/` declares `workstream: WS-…` or `workstream: none`; that field is the only source of truth. An owned issue is routed from its workstream's `## Split Issues`; only `none` (standalone) issues are routed from the index's Active Issues.
-- Standalone issues and workstreams carry `priority: high|medium|low` and `due: YYYY-MM-DD` (or `due: none` when there is truly no deadline — never an invented date), set by the session that drafts them.
+- Every active workstream and issue — owned or standalone — carries `due: YYYY-MM-DD`, set by the session that drafts it. `due: none` is not a due date, and neither is an absent one: an item with no date is the item nobody looks at, so it cannot exist. The date is when a human next decides to finish, extend or drop the item, not a prediction of completion; renewing it needs a reason in the Log. Standalone issues and workstreams also carry `priority: high|medium|low`. An owned issue inherits its workstream's `due` at creation (`create_issue.py --workstream` writes it out; `--due` overrides).
 - Lists between `own-doc-update:generated` markers are derived from front matter. Do not edit them; `create_issue.py`, `create_workstream.py`, `archive_issue.py` and `docs_hygiene.py --fix` rewrite them. The Active Workstreams row shows the earliest `due` of the workstream and its owned issues, with its source.
 - Orphans are prevented at the three operations that can create them: creation requires the ownership choice and writes the route row, issue archive drops the row from both the index and the owning workstream, and workstream archive refuses while an active issue still declares it. `docs_hygiene.py --fix` is the backstop: it repairs what front matter determines and lists the rest under Unassigned Issues without rewriting the declared owner.
-- Files created before `ownership.ROLLOUT_DATE` only warn when a field is missing and stay routed as standalone; adding `workstream:` to them is optional, and is what moves them out of Active Issues.
-- Validator errors name the file whose change caused them (the pre-commit hook blocks only errors on staged files). Overdue dates are not checked; humans read them in the index.
+- Files created before `ownership.ROLLOUT_DATE` (routing) or `ownership.DUE_ROLLOUT_DATE` (due) only warn when a field is missing, and each such warning names the file. The exemption is a debt, not a status: a repository clears it and then sets `legacy_exemption: none` in the `docs/00_index.md` front matter, which holds every file to the new-file rules (an undeclared issue or a work unit with no route or no real `due` becomes an error, and an undeclared issue is listed under Unassigned Issues). `docs_hygiene.py` R11 counts every gap regardless of age or opt-out, so an excused file is still seen at every close-session.
+- Validator errors name the file whose change caused them (the pre-commit hook blocks only errors on staged files). A passed `due` is a warning on that file and a count in R11, never an error: an error would turn unrelated PRs red the day a date passes. Act on it by finishing the item or by setting a new date with the reason in the Log.
 
 ## Create a workstream
 
@@ -307,13 +307,13 @@ Templates in `references/`:
 Scripts in `scripts/`:
 
 - `init_repo_docs.py [repo]`
-- `create_workstream.py <slug> --issue <slug> --scope <text> --confirmed-at YYYY-MM-DD --next-human-gate <name> --autonomous <text> --confirm-first <text> (--verify-machine <text> | --verify-human <text>) (--guide <GUIDE-id> | --no-guide-reason <text>) --priority <high|medium|low> --due <YYYY-MM-DD|none> [--merge-policy <text>] [--gated-on <text>] [--repo <repo>]`
+- `create_workstream.py <slug> --issue <slug> --scope <text> --confirmed-at YYYY-MM-DD --next-human-gate <name> --autonomous <text> --confirm-first <text> (--verify-machine <text> | --verify-human <text>) (--guide <GUIDE-id> | --no-guide-reason <text>) --priority <high|medium|low> --due <YYYY-MM-DD> [--merge-policy <text>] [--gated-on <text>] [--repo <repo>]`
   Writes the generated Active Workstreams row in the same run.
   The interview's confirmed boundaries are required arguments: envelope
   (`--autonomous`, `--confirm-first`), acceptance (`--verify-*`), and — when the
   initial issue is not immediately runnable — `--gated-on <reason>`. A file created
   without them validates red, and executors treat the missing record as a gate.
-- `create_issue.py <slug> (--workstream <WS-id> | --standalone --priority <high|medium|low> --due <YYYY-MM-DD|none>) (--verify-machine <text> | --verify-human <text>) (--guide <GUIDE-id> | --no-guide-reason <text>) --next-action <text> [--title <title>] [--repo <repo>]`
+- `create_issue.py <slug> (--workstream <WS-id> [--due <YYYY-MM-DD>] | --standalone --priority <high|medium|low> --due <YYYY-MM-DD>) (--verify-machine <text> | --verify-human <text>) (--guide <GUIDE-id> | --no-guide-reason <text>) --next-action <text> [--title <title>] [--repo <repo>]`
   Pass a slug, not a full issue id — the `ISSUE-<date>-` prefix is added for you.
   The guide decision, the acceptance decision and `--next-action` are required, as
   the first two are for `create_workstream.py`: name the guide this issue must
@@ -353,7 +353,8 @@ Scripts in `scripts/`:
   reviews. R9 reports the context budget (digest drops, oversized docs, hot-set size).
   A6 regenerates the ownership lists from front matter and drops the hand-written rows
   they replace; R10 counts where every active issue is routed from (orphans and
-  unassigned issues, zero included).
+  unassigned issues, zero included); R11 counts active issues and workstreams whose `due`
+  is absent, `none`, malformed or already passed (age-blind, zero included).
   Without `--fix` it is a dry run that counts. It uses git dates and never an LLM, so it
   is safe to run across every governed repository. Exit 2 when the repository has
   no `docs/00_index.md`. Do not run `--fix` against a deliberately shaped fixture

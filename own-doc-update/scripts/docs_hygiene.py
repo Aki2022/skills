@@ -263,6 +263,25 @@ def report_reachability(root: Path, report: dict) -> None:
     }
 
 
+def report_due(root: Path, report: dict, today: date) -> None:
+    """R11: active issues and workstreams whose due is absent, `none`, malformed or already past.
+
+    Counted regardless of age or the repository's legacy exemption, so a gap the validator excuses
+    still shows up here every close-session — zero included.
+    """
+    sys.path.insert(0, str(SCRIPTS_DIR))
+    import ownership  # type: ignore
+
+    model = ownership.load_model(root, parse_front_matter)
+    items = ownership.due_findings(model, today)
+    report["R11_due"] = {
+        "count": len(items),
+        "items": items,
+        "rule": "every active issue and workstream carries a real YYYY-MM-DD due; a missing or `none` due "
+                "is a gap, a passed one is overdue — renew it with a reason in the Log, or finish or archive it",
+    }
+
+
 # ------------------------------------------------------------ A2 index narrative
 
 def is_routing_line(line: str) -> bool:
@@ -1698,6 +1717,7 @@ def run(repo: str | Path, fix: bool, report: bool, today: Optional[date] = None)
     report_baselines(root, rep)
     report_context_budget(root, rep)
     report_reachability(root, rep)
+    report_due(root, rep, today)
 
     if report:
         # The review is deterministic and takes seconds, so it runs with every

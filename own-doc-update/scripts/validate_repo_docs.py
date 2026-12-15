@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime
 import os
 import re
 import sys
@@ -994,7 +995,7 @@ def validate_design_references(root: Path, errors: list[str]) -> None:
         errors.append(f"{reference}: design back-reference is not listed by {config_rel} spec")
 
 
-def validate_repo(repo: str | Path) -> tuple[list[str], list[str]]:
+def validate_repo(repo: str | Path, today: Optional[datetime.date] = None) -> tuple[list[str], list[str]]:
     root = Path(repo).resolve()
     errors: list[str] = []
     warnings: list[str] = []
@@ -1401,7 +1402,7 @@ def validate_repo(repo: str | Path) -> tuple[list[str], list[str]]:
                         continue
                     warnings.append(f"{rel}: {key} ref not found: {reference}")
 
-    validate_ownership(root, errors, warnings)
+    validate_ownership(root, errors, warnings, today)
     validate_relative_links(root, errors, warnings)
     validate_design_references(root, errors)
     validate_spec_placement(root, errors, warnings)
@@ -1443,13 +1444,17 @@ def validate_dictionary(root: Path, errors: list[str], warnings: list[str], date
         warnings.append(f"{dic.DICTIONARY_DIR}: {e['id']} の期限 {e['expires']} が過ぎている（値を確かめて更新する）")
 
 
-def validate_ownership(root: Path, errors: list[str], warnings: list[str]) -> None:
-    """Issue ownership and routing (SPEC-doc-governance, Workstream Model).
+def validate_ownership(root: Path, errors: list[str], warnings: list[str],
+                       today: Optional[datetime.date] = None) -> None:
+    """Issue ownership, routing and due dates (SPEC-doc-governance, Workstream Model).
 
     Every message starts with the path of the file whose change causes it, because the
     pre-commit hook blocks only errors on staged files: a new issue without a route is the
     issue's error, a hand-deleted split-list row is the workstream's, an owned issue left
-    in Active Issues is the index's. Files created before ownership.ROLLOUT_DATE only warn.
+    in Active Issues is the index's. Files created before ownership.ROLLOUT_DATE (routing)
+    or ownership.DUE_ROLLOUT_DATE (due) only warn, unless the index opts out of the exemption
+    with `legacy_exemption: none`, which holds every file to the new-file rules.
+    A passed due is only ever a warning: an error would turn unrelated PRs red the day a date passes.
     """
     scripts_dir = str(Path(__file__).resolve().parent)
     if scripts_dir not in sys.path:
@@ -1457,31 +1462,62 @@ def validate_ownership(root: Path, errors: list[str], warnings: list[str]) -> No
     import ownership as own
     from index_entries import find_index_entry_lines
 
+    today = today or datetime.date.today()
     model = own.load_model(root, parse_front_matter)
+    strict = model.strict
     index_rel = "docs/00_index.md"
     index_path = root / index_rel
     index_text = index_path.read_text() if index_path.is_file() else ""
     active_span = own.heading_span(index_text, own.HEADINGS[own.ACTIVE_ISSUES])
     active_text = index_text[active_span[0]:active_span[1]] if active_span else ""
 
+    # A link elsewhere (Current Focus, Completed) is not a route; an index with no such section at all
+    # is judged on the whole file, so a repository using another heading is not flooded with orphans.
+    ws_span = own.heading_span(index_text, own.HEADINGS[own.ACTIVE_WORKSTREAMS])
+    ws_route_text = index_text[ws_span[0]:ws_span[1]] if ws_span else index_text
+
     def in_active_issues(issue_id: str) -> bool:
         return bool(find_index_entry_lines(active_text, "docs/issues", issue_id))
 
+    excused = [0]  # legacy gaps the exemption let through as warnings
+
     def need(is_new: bool, message: str) -> None:
+        if not is_new:
+            excused[0] += 1
         (errors if is_new else warnings).append(message)
 
+    def enforced_for(created: str) -> bool:
+        # no created_at means no claim to the exemption
+        return own.is_post_rollout(created) or strict or not created
+
+    overdue: list[tuple[str, str]] = []  # (due, id)
+
+    def check_due(rel: str, due: str, created: str, kind: str) -> None:
+        required = own.due_required(created, strict)
+        state = own.due_state(due, today)
+        if state == "missing":
+            need(required, f"{rel}: due is required for {kind} (YYYY-MM-DD)")
+        elif state == "none":
+            need(required, f"{rel}: due: none is not a deadline for {kind} — set YYYY-MM-DD "
+                           "(the date a human next decides to finish, extend or drop it)")
+        elif state == "invalid":
+            errors.append(f"{rel}: due must be a real YYYY-MM-DD date, got '{due}'")
+        elif state == "overdue":
+            overdue.append((due, Path(rel).stem))
+
     for doc in model.issues.values():
-        new = own.is_post_rollout(doc.created)
+        enforced = enforced_for(doc.created)
         rel = doc.rel
         if doc.owner is None:
-            need(new, f"{rel}: workstream is not declared — set `workstream: WS-...` (owned) "
-                      "or `workstream: none` (standalone)")
-            if not new and not in_active_issues(doc.doc_id):
+            need(enforced, f"{rel}: workstream is not declared — set `workstream: WS-...` (owned) "
+                           "or `workstream: none` (standalone)")
+            if not enforced and not in_active_issues(doc.doc_id):
+                excused[0] += 1
                 warnings.append(f"{rel}: not routed from Active Issues or any workstream")
+            check_due(rel, doc.due, doc.created, "an issue")
             continue
-        if doc.due and not own.valid_due(doc.due):
-            errors.append(f"{rel}: due must be YYYY-MM-DD or none, got '{doc.due}'")
         if doc.owner != "none":
+            check_due(rel, doc.due, doc.created, "an owned issue")
             if doc.owner not in model.workstreams:
                 state = "archived" if doc.owner in model.archived_ws_ids else "missing"
                 errors.append(
@@ -1490,11 +1526,10 @@ def validate_ownership(root: Path, errors: list[str], warnings: list[str]) -> No
                 )
             continue
         if not doc.priority:
-            need(new, f"{rel}: priority is required for a standalone issue (high|medium|low)")
+            need(enforced, f"{rel}: priority is required for a standalone issue (high|medium|low)")
         elif doc.priority not in own.PRIORITIES:
             errors.append(f"{rel}: priority must be high, medium or low, got '{doc.priority}'")
-        if not doc.due:
-            need(new, f"{rel}: due is required for a standalone issue (YYYY-MM-DD or none)")
+        check_due(rel, doc.due, doc.created, "a standalone issue")
         if not in_active_issues(doc.doc_id):
             errors.append(
                 f"{rel}: standalone issue is not routed from Active Issues in {index_rel} "
@@ -1502,16 +1537,16 @@ def validate_ownership(root: Path, errors: list[str], warnings: list[str]) -> No
             )
 
     for ws in model.workstreams.values():
-        new = own.is_post_rollout(ws.created)
+        enforced = enforced_for(ws.created)
         rel = ws.rel
         if not ws.priority:
-            need(new, f"{rel}: priority is required for a workstream (high|medium|low)")
+            need(enforced, f"{rel}: priority is required for a workstream (high|medium|low)")
         elif ws.priority not in own.PRIORITIES:
             errors.append(f"{rel}: priority must be high, medium or low, got '{ws.priority}'")
-        if not ws.due:
-            need(new, f"{rel}: due is required for a workstream (YYYY-MM-DD or none)")
-        elif not own.valid_due(ws.due):
-            errors.append(f"{rel}: due must be YYYY-MM-DD or none, got '{ws.due}'")
+        check_due(rel, ws.due, ws.created, "a workstream")
+        if not find_index_entry_lines(ws_route_text, "docs/workstreams", ws.doc_id):
+            need(enforced, f"{rel}: workstream is not routed from {index_rel} "
+                           "(create_workstream.py writes the row; docs_hygiene.py --fix regenerates it)")
 
         owned = {d.doc_id for d in model.owned_by(ws.doc_id)}
         block = own.read_block(ws.content, own.SPLIT)
@@ -1535,6 +1570,20 @@ def validate_ownership(root: Path, errors: list[str], warnings: list[str]) -> No
             errors.append(f"{rel}: Split Issues lists {issue_id}, which {reason}")
         if not (owned ^ listed) and block != own.split_rows(model, ws.doc_id):
             warnings.append(f"{rel}: generated Split Issues list is stale — run docs_hygiene.py --fix")
+
+    if overdue:
+        overdue.sort()
+        shown = ", ".join(f"{item} ({due})" for due, item in overdue[:5])
+        more = f", and {len(overdue) - 5} more" if len(overdue) > 5 else ""
+        warnings.append(
+            f"{index_rel}: {len(overdue)} overdue (past due) items, oldest first: {shown}{more} — "
+            "full list in docs_hygiene.py R11; finish each, or set a new date and say why in its Log"
+        )
+    if not strict and excused[0] == 0 and (model.issues or model.workstreams):
+        warnings.append(
+            f"{index_rel}: no legacy gap is excused any more — add `{own.LEGACY_EXEMPTION_KEY}: none` to this "
+            "file's front matter so none can come back as an old file"
+        )
 
     for doc in model.issues.values():
         if doc.owner in model.workstreams and in_active_issues(doc.doc_id):

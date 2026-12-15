@@ -180,20 +180,24 @@ class IssueOwnershipValidationTest(unittest.TestCase):
         self.assertTrue(any("priority" in e for e in errs), errs)
         self.assertTrue(any("due" in e for e in errs), errs)
 
-    def test_due_none_is_accepted_and_bad_values_are_rejected(self):
+    def test_due_none_and_bad_values_are_rejected(self):
         root = make_repo()
         write_issue(root, "ISSUE-20990101-s", POST, fm="workstream: none\npriority: high\ndue: none\n")
         write_issue(root, "ISSUE-20990101-t", POST, fm="workstream: none\npriority: urgent\ndue: soon\n")
+        write_issue(root, "ISSUE-20990101-u", POST, fm="workstream: none\npriority: high\ndue: 2099-12-31\n")
         write_index(root, "- [ISSUE-20990101-s](issues/ISSUE-20990101-s.md) — s\n"
-                          "- [ISSUE-20990101-t](issues/ISSUE-20990101-t.md) — t")
-        self.assertEqual(errors_for(root, "docs/issues/ISSUE-20990101-s.md"), [])
+                          "- [ISSUE-20990101-t](issues/ISSUE-20990101-t.md) — t\n"
+                          "- [ISSUE-20990101-u](issues/ISSUE-20990101-u.md) — u")
+        none_errs = errors_for(root, "docs/issues/ISSUE-20990101-s.md")
+        self.assertTrue(any("due" in e for e in none_errs), none_errs)
         bad = errors_for(root, "docs/issues/ISSUE-20990101-t.md")
         self.assertTrue(any("priority" in e for e in bad), bad)
         self.assertTrue(any("due" in e for e in bad), bad)
+        self.assertEqual(errors_for(root, "docs/issues/ISSUE-20990101-u.md"), [])
 
     def test_standalone_not_routed_from_active_issues_is_an_error_on_the_issue(self):
         root = make_repo()
-        write_issue(root, "ISSUE-20990101-s", POST, fm="workstream: none\npriority: low\ndue: none\n")
+        write_issue(root, "ISSUE-20990101-s", POST, fm="workstream: none\npriority: low\ndue: 2099-12-31\n")
         errs = errors_for(root, "docs/issues/ISSUE-20990101-s.md")
         self.assertTrue(any("Active Issues" in e for e in errs), errs)
 
@@ -235,7 +239,7 @@ class CreateScriptsTest(unittest.TestCase):
 
     def test_create_issue_for_a_workstream_writes_owner_and_split_row(self):
         root = make_repo()
-        write_ws(root, "WS-20000101-w", PRE)
+        write_ws(root, "WS-20000101-w", PRE, fm="priority: low\ndue: 2099-12-31\n")
         result = run("create_issue.py", "x", "--date", "20260923", "--repo", str(root),
                      "--workstream", "WS-20000101-w", *ISSUE_BASE)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -271,11 +275,11 @@ class CreateScriptsTest(unittest.TestCase):
         missing = run("create_workstream.py", "w", "--repo", str(root), *WS_BASE)
         self.assertNotEqual(missing.returncode, 0)
         result = run("create_workstream.py", "w", "--date", "20260923", "--repo", str(root),
-                     "--priority", "medium", "--due", "none", *WS_BASE)
+                     "--priority", "medium", "--due", "2099-12-31", *WS_BASE)
         self.assertEqual(result.returncode, 0, result.stderr)
         ws = (root / "docs/workstreams/WS-20260923-w.md").read_text()
         self.assertIn("priority: medium", ws)
-        self.assertIn("due: none", ws)
+        self.assertIn("due: 2099-12-31", ws)
         self.assertIsNotNone(ownership.read_block(ws, ownership.SPLIT))
         rows = ownership.read_block((root / "docs/00_index.md").read_text(), ownership.ACTIVE_WORKSTREAMS)
         self.assertTrue(rows and "WS-20260923-w" in rows[0], rows)
@@ -289,7 +293,7 @@ def ready_to_archive(path: Path) -> None:
 class ArchiveScriptsTest(unittest.TestCase):
     def make_ws(self, root: Path, slug: str) -> Path:
         result = run("create_workstream.py", slug, "--date", "20260923", "--repo", str(root),
-                     "--priority", "low", "--due", "none", *WS_BASE)
+                     "--priority", "low", "--due", "2099-12-31", *WS_BASE)
         self.assertEqual(result.returncode, 0, result.stderr)
         return root / f"docs/workstreams/WS-20260923-{slug}.md"
 
@@ -334,7 +338,7 @@ class HygieneRoutesTest(unittest.TestCase):
         write_ws(root, "WS-20000101-w", PRE, fm="priority: high\ndue: 2026-12-31\n")
         write_issue(root, "ISSUE-20000101-a", PRE, fm="workstream: WS-20000101-w\ndue: 2026-10-01\n")
         write_issue(root, "ISSUE-20000101-b", PRE, fm="workstream: WS-20000101-gone\n")
-        write_issue(root, "ISSUE-20000101-s", PRE, fm="workstream: none\npriority: low\ndue: none\n")
+        write_issue(root, "ISSUE-20000101-s", PRE, fm="workstream: none\npriority: low\ndue: 2099-12-31\n")
         write_issue(root, "ISSUE-20000101-legacy", PRE)
         write_index(
             root,
@@ -390,7 +394,7 @@ class IndexBudgetLeavesGeneratedBlocksTest(unittest.TestCase):
 
     def test_budget_pass_keeps_generated_rows_and_markers(self):
         root = make_repo()
-        write_issue(root, "ISSUE-20000101-s", PRE, fm="workstream: none\npriority: low\ndue: none\n",
+        write_issue(root, "ISSUE-20000101-s", PRE, fm="workstream: none\npriority: low\ndue: 2099-12-31\n",
                     title="S " + "x" * 150)
         long_rows = "\n".join(
             f"| [ISSUE-2000010{i}-h{j}](issues/ISSUE-2000010{i}-h{j}.md) | " + "長い説明" * 60 + " |"

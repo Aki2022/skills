@@ -119,6 +119,15 @@ at most two splits or condensations per close-session), and commits docs/ with t
 of every decision. Nothing waits for a human tick; the review re-lists what the budget
 left for the next close-session. Skip it only for a deliberately shaped fixture repository.
 
+Then, when the repository ships copies of its docs (it has `sync-package-skills.cjs` in
+its own scripts directory), run that script's drift check with `node` and `--check` from
+the repository root. `docs_hygiene --fix` regenerates those copies (report line
+`A7_packaged_copies_rewritten`), but own-docs-maintain edits docs after it, so this check
+runs after both. On a non-zero exit, run `--write` and then `--check` again. If it still
+fails, stop and report the error; do not start Step 3. No validator covers these copies,
+and CI's required check is where a miss turns red (2026-12-14: PR #633). Say so and skip
+this when the repository has no such script.
+
 Before leaving this step, check three lines in every work unit this session touched —
 they are what the next session resumes from, and the validator warns when they are
 missing: `## Current Status` opens with `as of <today> — <one sentence>`; `## Next

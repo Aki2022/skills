@@ -198,7 +198,8 @@ ADC は **mise が宣言している `GOOGLE_APPLICATION_CREDENTIALS` のパス*
 追記する（値はホームを `{{env.HOME}}` で書く）。環境別ファイルは基本の値を上書きする層として読み、
 SA か ADC のパスを宣言していればその環境の組を作る（stage と prod で SA と ADC を分ける repo に対応）。
 同じ ADC のパスに別々の SA が当たるとき（基本の 2 ファイルが別々の SA を指す場合を含む）・パスを展開できないときは、
-何も書かずに exit 1 で止まる。書く前に対象だけ確かめるときは `refresh_adc.sh --list`
+何も書かずに exit 1 で止まる。疎通確認の失敗は種類で分け、ユーザー認証の失効（RAPT・`invalid_grant`）は失効と表示して exit 1、
+権限の問題と判別できない失敗は警告で終える（後者は gcloud のエラーの先頭行を出す）。書く前に対象だけ確かめるときは `refresh_adc.sh --list`
 （ADC も設定ファイルも書かない。gcloud も source ADC も要らない。出力は repo・SA・設定ファイル・ADC のパス）。
 
 > 2026-12-12 まで、宣言を無視して `<repo>_adc.json` に書き、そのファイルで疎通確認して ✅ を出していた。
@@ -301,4 +302,6 @@ CLI は SA だが SDK だけユーザーになる場合は Step 6.5 の per-repo
 | CLI は SA だが SDK だけユーザー/別 SA で動く                                                          | `GOOGLE_APPLICATION_CREDENTIALS` 未設定 or 指す ADC が古い                   | mise 設定を確認し `refresh_adc.sh` を再実行                                                                                          |
 | `application_default_credentials.json must be authorized_user ... got 'impersonated_service_account'` | active gcloud config の `auth/impersonate_service_account` が ADC 作成に混入 | `re-auth.sh --force` を使う（永続設定を検出し、ADC は一時 `CLOUDSDK_CONFIG` で作る）                                                 |
 | `mise run reauth` が ADC ログインの確認プロンプトで止まる（`EOF` / 非対話で失敗）                     | gcloud がシム経由で、`.mise.toml` の `[env]` が再注入されている              | `resolve_gcloud.sh` が実体を選ぶ。`bash -c 'source resolve_gcloud.sh; resolve_gcloud'` が `/shims/` を含まないか確認                 |
+| `refresh_adc.sh` の疎通確認が `❌ …ユーザー認証が失効している` で exit 1 | 土台のログインが失効（RAPT / `invalid_grant`）。ADC は書き直したが元が死んでいる | 表示どおり `re-auth.sh --force`（ブラウザで承認 1 回）。2026-12-17 までは「IAM 反映待ち」の警告のまま「完了」で終わっていた |
+| `refresh_adc.sh` の疎通確認が `⚠️ …権限の問題` | IAM の反映待ち、または TokenCreator 未付与（ログインの問題ではない） | Step 5 のリトライを待つ。それでも出るなら Step 4 を再実行 |
 | `gcloud: No such file or directory`                                                                   | constrained shell の PATH に Google Cloud SDK が無い                         | `re-auth.sh` / `refresh_adc.sh` の自動検出を使う。手動なら SDK の bin を PATH に追加                                                 |

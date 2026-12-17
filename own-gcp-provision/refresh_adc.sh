@@ -123,17 +123,36 @@ chmod 600 "$GLOBAL_ADC"
 echo "  ✅ グローバル ADC = authorized_user (impersonate なし)"
 
 # 疎通確認
+# 失敗は種類で表示を分ける。失効（RAPT・invalid_grant）を「IAM 反映待ち」と見せると、
+# ログインが死んだまま「完了」で終わる（2026-12-17 の ISSUE-20260731-improve-adc-reauth-detection）。
+#   失効   → exit 1（土台のログインからやり直す手順を出す）
+#   権限   → 警告（付与の反映待ちは新しい SA で普通に起きる）
+#   不明   → 警告（gcloud のエラーの先頭行を出す）
 echo ""
 echo "=== 疎通確認 (各 per-repo ADC で access token 取得) ==="
-printf '%s' "$GENERATED" | while IFS='|' read -r REPO_NAME SA_EMAIL ADC_PATH; do
+HEALTH_ERR="$(mktemp)"
+trap 'rm -f "$HEALTH_ERR"' EXIT
+EXPIRED=0
+while IFS='|' read -r REPO_NAME SA_EMAIL ADC_PATH; do
   [ -z "$REPO_NAME" ] && continue
   if GOOGLE_APPLICATION_CREDENTIALS="$ADC_PATH" \
-     "$GCLOUD_BIN" auth application-default print-access-token >/dev/null 2>&1; then
+     "$GCLOUD_BIN" auth application-default print-access-token >/dev/null 2>"$HEALTH_ERR"; then
     echo "  ✅ ${REPO_NAME}: OK ($(basename "$ADC_PATH"))"
+  elif grep -Eqi 'invalid_rapt|invalid_grant|Reauthentication failed|reauth related error' "$HEALTH_ERR"; then
+    echo "  ❌ ${REPO_NAME}: ユーザー認証が失効している ($(basename "$ADC_PATH")。RAPT / invalid_grant)"
+    EXPIRED=1
+  elif grep -Eqi 'getAccessToken|PERMISSION_DENIED|iam\.serviceAccounts' "$HEALTH_ERR"; then
+    echo "  ⚠️  ${REPO_NAME}: 権限の問題 ($(basename "$ADC_PATH")。IAM の反映待ち、または TokenCreator 未付与。ログインの問題ではない)"
   else
-    echo "  ⚠️  ${REPO_NAME}: トークン取得失敗 ($(basename "$ADC_PATH")。IAM 反映待ち or TokenCreator 未付与)"
+    echo "  ⚠️  ${REPO_NAME}: トークン取得失敗 ($(basename "$ADC_PATH")。原因を判別できない。gcloud のエラー: $(head -n 1 "$HEALTH_ERR" | cut -c1-200))"
   fi
-done
+done < <(printf '%s' "$GENERATED")   # パイプにしない: while の中で EXPIRED を立てて外で読むため
 
-echo ""
+if [ "$EXPIRED" = 1 ]; then
+  echo ""
+  echo "❌ ユーザー認証が失効している。ADC は書き直したが、元のログインが死んでいるので使えない。"
+  echo "   土台のログインからやり直す（ブラウザの承認が 1 回要る）: bash ${SCRIPT_DIR}/re-auth.sh --force"
+  exit 1
+fi
+
 echo "完了。各リポジトリで 'cd' すると mise が ADC を自動切替する。"

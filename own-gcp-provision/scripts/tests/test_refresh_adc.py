@@ -18,6 +18,13 @@
   7. 環境別ファイル（`.mise.<env>.toml` / `mise.<env>.toml`）の SA と ADC の組も作る
   8. 同じ ADC のパスに別々の SA が当たるときは、何も書かずに止まる
   9. 展開できないパスの宣言は、何も書かずに止まる
+
+2026-12-17 に分かった不具合: 疎通確認の失敗表示が「IAM 反映待ち or TokenCreator 未付与」の 1 種類だけで、
+ユーザー認証の失効（invalid_rapt / invalid_grant）と区別せず、失効のままでも「完了」で終わった
+（成功に見えて誤る）。次を固定する:
+  10. 失効（RAPT・invalid_grant）は、失効と判定し、やり直しの手順を出して exit 1（「完了」と言わない）
+  11. 権限の問題（getAccessToken の拒否）は、これまでどおり警告で終わり、失効とは言わない
+  12. 判別できない失敗は、警告で終わり、gcloud のエラーの先頭行を出す
 """
 import json
 import os
@@ -55,6 +62,18 @@ class RefreshAdcTest(unittest.TestCase):
 
     def tearDown(self):
         self._tmp.cleanup()
+
+    def _fake_gcloud_failing(self, mode):
+        """疎通確認の print-access-token だけを、指定の失敗にする偽の gcloud。"""
+        messages = {
+            "rapt": "Reauthentication failed. cannot prompt during non-interactive execution.",
+            "grant": 'unable to impersonate: {"error":"invalid_grant","error_subtype":"invalid_rapt"}',
+            "perm": "PERMISSION_DENIED: Permission 'iam.serviceAccounts.getAccessToken' denied",
+            "other": "something unexpected happened here",
+        }
+        fake = _write(self.bin / "gcloud",
+                      f'#!/bin/sh\necho "ERROR: {messages[mode]}" >&2\nexit 1\n')
+        fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
 
     def _run(self, *args, source_adc=True):
         if source_adc:
@@ -221,6 +240,52 @@ class RefreshAdcTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIn("tmpl", r.stdout + r.stderr)
         self.assertEqual(self._snapshot(), before)
+
+    def _one_repo(self):
+        _write(self.code / "chk" / ".mise.toml",
+               f'[env]\nCLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT = "{SA_A}"\n'
+               'GOOGLE_APPLICATION_CREDENTIALS = "{{env.HOME}}/.config/gcloud/chk_adc.json"\n')
+
+    # 10
+    def test_expired_login_is_reported_as_expired_and_exits_nonzero(self):
+        for mode in ("rapt", "grant"):
+            with self.subTest(mode=mode):
+                self._one_repo()
+                self._fake_gcloud_failing(mode)
+
+                r = self._run()
+                out = r.stdout + r.stderr
+
+                self.assertEqual(r.returncode, 1, out)
+                self.assertIn("失効", out)
+                self.assertIn("re-auth.sh --force", out)
+                self.assertNotIn("完了。", out, "失効したまま「完了」と言った")
+                self.assertNotIn("IAM 反映待ち", out, "失効を IAM の問題として見せた")
+
+    # 11
+    def test_permission_problem_stays_a_warning_and_is_not_called_expired(self):
+        self._one_repo()
+        self._fake_gcloud_failing("perm")
+
+        r = self._run()
+        out = r.stdout + r.stderr
+
+        self.assertEqual(r.returncode, 0, out)
+        self.assertIn("TokenCreator", out)
+        self.assertNotIn("失効", out)
+
+    # 12
+    def test_unrecognised_failure_warns_and_shows_the_gcloud_error(self):
+        self._one_repo()
+        self._fake_gcloud_failing("other")
+
+        r = self._run()
+        out = r.stdout + r.stderr
+
+        self.assertEqual(r.returncode, 0, out)
+        self.assertIn("判別できない", out)
+        self.assertIn("something unexpected happened here", out)
+        self.assertNotIn("失効", out)
 
 
 if __name__ == "__main__":
